@@ -377,6 +377,7 @@ it("denies independent R0 proof and watchpoint closure without a learner answer 
 		{ id: "plg-2-sub", role: "custom", customType: "plugin-problem-submission", timestamp: time + 4500,
 			details: { kind: "plugin-problem-submission", problemId: pluginSnapshot2.problemId, pluginId: "a03-plug", typeId: "code", contractVersion: 1, submission: "Na+", thinking: "", submittedAt: new Date(time + 4500).toISOString() } } as unknown as LhMessage,
 		call("pc2", "conclude", solved, 5000),
+		result("pc2", { problemCallId: "plg-2" }, "conclude"),
 	]));
 	recordTurnEvidence(stores.chatStore.getChat(solvedPluginChat.id)!);
 	const okEv = stores.learnerStore.readEvidence().find(e => e.toolCallId === "pc2")!;

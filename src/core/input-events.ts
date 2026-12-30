@@ -181,7 +181,7 @@ export function dismissAppends(record: { messages: LhMessage[] }, input: Dismiss
 	assertPluginQuestionInputAllowed(record.messages, input);
 	if (input.type === "dismiss-plugin-question") throw new ChatInputError("Plugin question dismissal requires canonical server validation");
 	if (input.type === "dismiss-problem") {
-		const active = activeProblemOf(record.messages);
+		const active = activeProblemOf(record.messages, false, input.problemCallId);
 		if (!active || active.toolCallId !== input.problemCallId) {
 			throw new ChatInputError("dismiss-problem input targets no active problem");
 		}
@@ -454,7 +454,7 @@ export function inputAppends(
 				throw new ChatInputError("This practice problem is no longer active.");
 			return [{ id: newMessageId(), role: "custom", customType: "practice-action", timestamp: Date.now(),
 				details: { type: "help", value: input.activity, problemCallId: active.toolCallId },
-				display: true, content: "[Practice help] " + support[input.activity] + " Keep the main problem open. Reply in text." +
+				display: true, content: "[Practice help] " + (openProblemsOf(record.messages).length > 1 ? `(${active.toolCallId}) ` : "") + support[input.activity] + " Keep the main problem open. Reply in text." +
 					(input.reply ? "\n" + input.reply : "") }];
 		}
 		case "interim-check": {
@@ -476,7 +476,7 @@ export function inputAppends(
 					images: input.images.map(img => ({ ...img })),
 				},
 				display: true,
-				content: `[Interim sheet check · ${label}] ${interimCheckIntents[input.intent]} Keep the problem open and do not conclude or grade it. Reply in text.${focusLine}`,
+				content: `[Interim sheet check · ${label}] ${openProblemsOf(record.messages).length > 1 ? `(${active.toolCallId}) ` : ""}${interimCheckIntents[input.intent]} Keep the problem open and do not conclude or grade it. Reply in text.${focusLine}`,
 			}];
 		}
 		case "worksheet-populate": {
@@ -552,7 +552,7 @@ export function inputAppends(
 					input.text,
 					input.images,
 					input.attachments,
-					input.protectedProblemIds?.length ? { protectedProblemIds: input.protectedProblemIds } : undefined,
+					{ worksheet: openProblemsOf(record.messages).length > 1, protectedProblemIds: input.protectedProblemIds },
 				),
 			];
 		}
@@ -604,8 +604,14 @@ export function assertNativeSubmissionTarget(messages: readonly LhMessage[], inp
 		if (kind !== undefined && kind !== "practice") {
 			throw new ChatInputError("Worksheet mode is only available in practice sessions.");
 		}
-		if (practiceProgress(messages).help) {
+		const progress = practiceProgress(messages);
+		if (progress.help || progress.anyHelp || progress.interimPending) {
 			throw new ChatInputError("Return to the problem before loading more worksheet problems.");
+		}
+		const open = openProblemsOf(messages);
+		if (open.some(entry => entry.pluginProblem)) throw new ChatInputError("Finish the plugin problem before loading worksheet problems.");
+		if (open.length >= MAX_WORKSHEET_OPEN) {
+			throw new ChatInputError("The worksheet is already full.");
 		}
 		return;
 	}
@@ -613,7 +619,8 @@ export function assertNativeSubmissionTarget(messages: readonly LhMessage[], inp
 		if (kind !== undefined && kind !== "practice") {
 			throw new ChatInputError("Batch submission is only available in practice sessions.");
 		}
-		if (practiceProgress(messages).help) {
+		const progress = practiceProgress(messages);
+		if (progress.help || progress.anyHelp || progress.interimPending) {
 			throw new ChatInputError("Return to the problem before submitting.");
 		}
 		const persisted = batchPersistedProblemIds(messages, input.batchId);

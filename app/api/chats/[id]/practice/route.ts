@@ -15,7 +15,8 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
 	}
 	const preferredId = typeof data?.problemCallId === "string" && data.problemCallId ? data.problemCallId : undefined;
 	const p = practiceProgress(messages, record.settings?.practice, preferredId);
-	const current = activeProblemOf(messages, false, preferredId);
+	const selected = activeProblemOf(messages, false, preferredId);
+	const current = preferredId && selected?.toolCallId !== preferredId ? null : selected;
 	const { type, value } = data ?? {};
 	let action: PracticeAction | undefined;
 	let problemCallId = current?.toolCallId ?? "";
@@ -40,9 +41,9 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
 			if (p.proposal && value === p.proposal.level) action = { type };
 			break;
 		case "resume": {
-			if (p.parked.has(value) && (!current || p.viewMode === "worksheet")) {
+			if (p.parked.has(value) && (p.openCount === 0 || p.viewMode === "worksheet")) {
 				const pose = originalProblem(messages, value);
-				if (!pose) break;
+				if (!pose || (p.openCount > 0 && (pose.pluginProblem || p.items.some(item => item.pluginProblem && p.openIds.includes(item.problemCallId))))) break;
 				problemCallId = value;
 				content = "[Resume the original problem, now active again] " + String((pose.input as { statement: string }).statement);
 				action = { type };

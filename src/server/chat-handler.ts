@@ -93,6 +93,7 @@ import { updateActivityIndexForChat } from "./activity-index.ts";
 import { QUESTION_TOOLS } from "../core/pending.ts";
 import {
 	ChatInputError,
+	MAX_WORKSHEET_OPEN,
 	assertPluginQuestionInputAllowed,
 	assertNativeSubmissionTarget,
 	batchPersistedProblemIds,
@@ -351,14 +352,21 @@ export async function handleChatInput(
 		if (err instanceof ChatInputError) return Response.json({ error: err.message }, { status: 400 });
 		throw err;
 	}
-	if (input.type === "thinking-batch") {
-		const persisted = batchPersistedProblemIds(record.messages, input.batchId);
-		if (input.items.every((item) => persisted.has(item.problemCallId))) {
-			const openIds = new Set(openProblemsOf(record.messages).map((entry) => entry.toolCallId));
-			if (input.items.every((item) => !openIds.has(item.problemCallId))) {
-				return settledTurnResponse();
-			}
+	const isSettledDuplicateBatch = (messages: readonly LhMessage[]): boolean => {
+		if (input.type !== "thinking-batch") return false;
+		const persisted = batchPersistedProblemIds(messages, input.batchId);
+		if (!input.items.every((item) => persisted.has(item.problemCallId))) return false;
+		const openIds = new Set(openProblemsOf(messages).map((entry) => entry.toolCallId));
+		return input.items.every((item) => !openIds.has(item.problemCallId));
+	};
+	if (input.type === "worksheet-populate") {
+		const progress = practiceProgress(record.messages, record.settings?.practice);
+		if (progress.openCount >= MAX_WORKSHEET_OPEN || progress.completed + progress.openCount >= progress.goal) {
+			return Response.json({ error: "No remaining worksheet problem slots are available." }, { status: 400 });
 		}
+	}
+	if (isSettledDuplicateBatch(record.messages)) {
+		return settledTurnResponse();
 	}
 	if ((input.type === "plugin-question-answer" || input.type === "plugin-problem-submission" || input.type === "continue") && isTurnRunning(chatId))
 		return Response.json({ error: "A turn is already running for this session" }, { status: 409 });
@@ -623,6 +631,15 @@ export async function handleChatInput(
 		} catch { return false; }
 		return true;
 	};
+	if (input.type === "worksheet-populate") {
+		const progress = practiceProgress(record.messages, record.settings?.practice);
+		if (progress.openCount >= MAX_WORKSHEET_OPEN || progress.completed + progress.openCount >= progress.goal) {
+			return Response.json({ error: "No remaining worksheet problem slots are available." }, { status: 400 });
+		}
+	}
+	if (isSettledDuplicateBatch(record.messages)) {
+		return settledTurnResponse();
+	}
 	if (!submissionIsCurrent()) return staleSubmission();
 	// Recompute Retry eligibility on current truth, still before beginTurn.
 	// A compaction marker or another writer may have landed during awaits.

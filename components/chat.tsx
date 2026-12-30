@@ -8,7 +8,7 @@ import Link from "next/link";
 import { type PracticeDraftSlot, composerDraft, DRAFT_LOGOUT, clearComposerDrafts } from "./composer-draft";
 import { useChatSession } from "@/components/session";
 import { usePlugins } from "./plugins";
-import { PluginSubmissionRunner, SubmissionModelEpoch, type SubmissionAttempt } from "./plugin-submission-runner";
+import { orderSubmissionInterceptors, PluginSubmissionRunner, SubmissionAttempt, SubmissionModelEpoch } from "./plugin-submission-runner";
 import { submissionImages, type BuiltinSubmissionCapture, type PrepareBuiltinSubmission, type PrepareThinkingSubmission, type PreparePluginQuestionSubmission, type PreparePluginProblemSubmission } from "./plugin-submission-adapters";
 import { SubmittedImages } from "./submitted-images";
 import { usePageSurfaceBoundary, SurfaceRegion } from "./plugin-surfaces";
@@ -21,7 +21,7 @@ import { findSurfaceBoundary, registerSurfaceInterimCheck, registerSurfaceStagin
 import { scheduleOpeningSubmission } from "./plugin-submission-opening";
 import { formatAttachmentUploadError, uploadAttachmentFile } from "./attachment-staging";
 import { registerBrowserFileDropHandler } from "@/components/file-path-drop-zone";
-import { activeProblemOccurrenceOf, buildAnswer, MAX_WORKSHEET_OPEN, openProblemsOf, randomUuid, toClientQuestion, type AttachmentRef, type InterimCheckIntent, type PluginSubmission, type PluginSubmissionTarget, type PracticeInterimCheckData, type PracticeViewMode, type QuestionData, type ThinkingBatchItem } from "@/src/core";
+import { activeProblemOccurrenceOf, buildAnswer, copyPluginSubmissionTarget, MAX_WORKSHEET_OPEN, openProblemsOf, randomUuid, toClientQuestion, type AttachmentRef, type InterimCheckIntent, type PluginSubmission, type PluginSubmissionTarget, type PracticeInterimCheckData, type PracticeViewMode, type QuestionData, type ThinkingBatchItem } from "@/src/core";
 import { PracticeWorksheetView, WorksheetBatchDialog, WorksheetTaskStrip, type WorksheetBatchEntry, type WorksheetDraftStatus } from "./practice-worksheet";
 import { validatePluginBuiltinSubmissionAnswer } from "@/src/core";
 import { visibleQueuedSteers } from "@/components/session-core";
@@ -663,7 +663,7 @@ export function Chat({
 	const unreadablePlugin = pluginQuestionCallsOf(canonicalMessages).find(call => call.status === "unreadable");
 	const pluginOwnsDock = !!pendingPlugin || !!unreadablePlugin;
 	const [pluginMicAvailable, setPluginMicAvailable] = useState(false);
-	const pluginProblemIdentity = activeProblemOf(canonicalMessages)?.pluginProblem?.problemId;
+	const pluginProblemIdentity = activeProblemOf(canonicalMessages, false, resolvedFocusedProblemId)?.pluginProblem?.problemId;
 	const pluginCanonicalIdentity = pendingPlugin?.questionId ?? (unreadablePlugin ? pluginQuestionOccurrenceKey(unreadablePlugin.occurrence) : pluginProblemIdentity ?? null);
 	useEffect(() => {
 		// Effect reconnection (including StrictMode replay) must renew the
@@ -1322,9 +1322,10 @@ export function Chat({
 
 	const sendWorksheetPopulate = useCallback(() => {
 		if (kind !== "practice" || !progress || busyRef.current || compactingRef.current || submissionRunner.occupied) return;
+		if (progress.help || progress.anyHelp || progress.interimPending) return;
 		if (zeroKeys) { setSetupOpen(true); return; }
 		if (selectedModelUnavailable(catalog, selectedModel)) { openModelPicker(); return; }
-		const remaining = Math.min(MAX_WORKSHEET_OPEN, Math.max(0, progress.goal - progress.completed - progress.openCount));
+		const remaining = Math.min(MAX_WORKSHEET_OPEN - progress.openCount, Math.max(0, progress.goal - progress.completed - progress.openCount));
 		if (remaining <= 0) return;
 		void send({ type: "worksheet-populate", count: remaining });
 	}, [kind, progress, submissionRunner, zeroKeys, catalog, selectedModel, send]);
@@ -1338,7 +1339,8 @@ export function Chat({
 		if (busyRef.current || compactingRef.current || !live.ready) {
 			throw new Error("Wait for the current response to finish before submitting.");
 		}
-		if (practiceProgress(live.nativeMessages, practiceConfig).help) {
+		const liveProgress = practiceProgress(live.nativeMessages, practiceConfig);
+		if (liveProgress.help || liveProgress.anyHelp || liveProgress.interimPending) {
 			throw new Error("Return to the problem before submitting.");
 		}
 		if (zeroKeys) {
@@ -1351,11 +1353,13 @@ export function Chat({
 		}
 		const liveOpen = openProblemsOf(live.nativeMessages);
 		const openById = new Map(liveOpen.map(e => [e.toolCallId, e]));
-		const controller = new AbortController();
+		const modelRevision = submissionModel.capture();
+		const capturedInterceptors = [...(pluginManager?.captureSubmissionInterceptors() ?? [])].sort(orderSubmissionInterceptors);
 		const batchItems: ThinkingBatchItem[] = [];
-		const cleanups: Array<() => void> = [];
+		const attempts: Array<{ attempt: SubmissionAttempt; stagedIds: string[]; cleanup: () => void }> = [];
 		interimCheckInFlightRef.current = true;
 		try {
+			await finishDictation();
 			for (const id of selectedIds) {
 				const entry = openById.get(id);
 				if (!entry || entry.pluginProblem) {
@@ -1366,40 +1370,86 @@ export function Chat({
 				const slot = storedDraft?.practice(occKey);
 				const saved = slot?.read();
 				const liveInput = id === focusedProblemIdRef.current ? inputViewReader.current?.() : null;
-				const text = (liveInput?.type === "thinking" ? liveInput.draft.thinking : saved?.text ?? "").trim();
+				let text = (liveInput?.type === "thinking" ? liveInput.draft.thinking : saved?.text ?? "").trim();
 				const staged = [...(stagedByTargetRef.current[practiceKey]?.items ?? saved?.attachments ?? [])];
+				const stagedIds = staged.map(a => a.id);
 				const target = thinkingTargetForEntry(entry);
-				const sheetItems = target ? (pluginManager?.describePendingSubmissionItems(target) ?? []) : [];
-				const images: import("@earendil-works/pi-ai").ImageContent[] = [];
-				for (const sheetEntry of sheetItems) {
-					if (!sheetEntry.item.included) continue;
-					const preview = sheetEntry.item.previewImage
-						? await sheetEntry.item.previewImage(controller.signal)
-						: sheetEntry.item.captureFullSheet
-							? await sheetEntry.item.captureFullSheet(controller.signal)
-							: null;
-					if (preview) {
-						images.push({ type: "image", mimeType: preview.mimeType, data: preview.data });
+				let preparedImages: import("@earendil-works/pi-ai").ImageContent[] | undefined;
+				let attempt: SubmissionAttempt | null = null;
+				if (target) {
+					const isCurrent = () =>
+						submissionMounted.current &&
+						submissionModel.isCurrent(modelRevision) &&
+						submissionLive.current.surfaceTarget === target.surfaceTarget &&
+						!!findSurfaceBoundary(target.surfaceTarget);
+					attempt = new SubmissionAttempt(
+						copyPluginSubmissionTarget(target),
+						capturedInterceptors,
+						isCurrent,
+						() => {},
+						() => {},
+					);
+					const prepared = await attempt.prepare({ type: "thinking", content: { text, images: [] } }, submissionLive.current.nativeMessages);
+					if (!prepared) {
+						attempt.cancel();
+						throw new Error("Submission was canceled. Your drafts have been kept.");
+					}
+					if (prepared.type === "thinking") {
+						text = prepared.content.text;
+						if (prepared.content.images.length) preparedImages = [...prepared.content.images];
 					}
 				}
-				if (!text && !images.length && !staged.length) {
+				if (!text && !preparedImages?.length && !staged.length) {
+					attempt?.cancel();
 					throw new Error("Each selected problem needs text, an attachment, or an included drawing sheet.");
 				}
 				batchItems.push({
 					problemCallId: id,
 					occurrence: entry.occurrence,
 					text,
-					...(images.length ? { images } : {}),
+					...(preparedImages?.length ? { images: preparedImages } : {}),
 					...(staged.length ? { attachments: staged } : {}),
 				});
-				const stagedIds = staged.map(a => a.id);
-				cleanups.push(() => {
+				const cleanup = () => {
 					if (slot && saved) slot.accept(saved);
 					if (stagedIds.length) clearTargetAttachments(practiceKey, stagedIds);
-				});
+				};
+				if (attempt) {
+					attempts.push({ attempt, stagedIds, cleanup });
+				} else {
+					attempts.push({
+						attempt: new SubmissionAttempt(
+							{
+								type: "thinking",
+								sessionId: chatId,
+								sessionKind: "practice",
+								surfaceTarget: surfaceTarget!,
+								stagedAttachmentIds: stagedIds,
+								channels: ["content"],
+								problem: { occurrence: entry.occurrence, statement: (entry.input as { statement: string }).statement },
+							},
+							[],
+							() => submissionMounted.current,
+							() => {},
+							() => {},
+						),
+						stagedIds,
+						cleanup,
+					});
+				}
 			}
-			if (!submissionMounted.current) throw new Error("This session is no longer active.");
-			const signature = batchItems.map(i => `${i.problemCallId}:${i.text.length}:${i.images?.length ?? 0}:${i.attachments?.length ?? 0}`).join("|");
+			if (!submissionMounted.current || !submissionModel.isCurrent(modelRevision)) {
+				throw new Error("This session or selected model changed. Your drafts have been kept.");
+			}
+			for (const entry of attempts) entry.attempt.deliver();
+			const signature = JSON.stringify(
+				batchItems.map(i => [
+					i.occurrence,
+					i.text,
+					(i.attachments ?? []).map(a => a.id),
+					(i.images ?? []).map(img => [img.mimeType, img.data]),
+				]),
+			);
 			const batchId = pendingBatchRef.current?.signature === signature
 				? pendingBatchRef.current.batchId
 				: `b_${randomUuid().replace(/-/g, "").slice(0, 16)}`;
@@ -1417,26 +1467,38 @@ export function Chat({
 					() => {
 						accepted = true;
 						pendingBatchRef.current = null;
-						for (const fn of cleanups) fn();
+						for (const entry of attempts) {
+							entry.attempt.accepted(entry.stagedIds);
+							entry.cleanup();
+						}
 						setWorksheetDraftTick(t => t + 1);
 						resolve();
 					},
 				).then(
 					(ok) => {
 						if (accepted || ok) { resolve(); return; }
+						for (const entry of attempts) entry.attempt.refused();
 						const serverMsg = getLastSendError();
 						const message = serverMsg && !parseModelsRefusal(serverMsg) && !parseProviderKeyRefusal(serverMsg)
 							? serverMsg
 							: "Could not submit batch. Your drafts have been kept.";
 						reject(new Error(message));
 					},
-					(err) => { if (!accepted) reject(err); },
+					(err) => {
+						if (!accepted) {
+							for (const entry of attempts) entry.attempt.refused();
+							reject(err);
+						}
+					},
 				);
 			});
+		} catch (err) {
+			for (const entry of attempts) entry.attempt.cancel();
+			throw err;
 		} finally {
 			interimCheckInFlightRef.current = false;
 		}
-	}, [kind, submissionRunner, practiceConfig, zeroKeys, catalog, selectedModel, storedDraft, inputViewReader, thinkingTargetForEntry, pluginManager, clearTargetAttachments, collectProtectedProblemIds, send, getLastSendError]);
+	}, [kind, submissionRunner, practiceConfig, zeroKeys, catalog, selectedModel, submissionModel, pluginManager, storedDraft, inputViewReader, thinkingTargetForEntry, clearTargetAttachments, chatId, surfaceTarget, collectProtectedProblemIds, send, getLastSendError]);
 	const pluginProblemTarget = (): Extract<PluginSubmissionTarget, { type: "plugin-problem-submission" }> | undefined => {
 		const original = activeProblem?.pluginProblem, occurrence = activeProblemOccurrence;
 		if (!surfaceTarget || !original || !occurrence) return;
@@ -2883,7 +2945,7 @@ export function Chat({
 									items={progress.items}
 									focusedId={resolvedFocusedProblemId}
 									draftStatuses={worksheetDraftStatuses}
-									remainingSlots={Math.max(0, Math.min(MAX_WORKSHEET_OPEN - progress.openCount, progress.goal - progress.completed - progress.openCount))}
+									remainingSlots={openProblems.some(entry => entry.pluginProblem) ? 0 : Math.max(0, Math.min(MAX_WORKSHEET_OPEN - progress.openCount, progress.goal - progress.completed - progress.openCount))}
 									busy={busy || compacting || reconciliation !== "ready" || submissionRunner.occupied}
 									onSelectProblem={(id) => {
 										setFocusedProblemId(id);

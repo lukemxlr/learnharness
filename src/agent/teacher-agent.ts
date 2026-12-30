@@ -351,14 +351,12 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
 				!turn.toolResults.some(result => (QUESTION_TOOLS as readonly string[]).includes(result.toolName)) &&
 				cleanProblemResults.every(result => Boolean((result.details as { replacesProblemCallId?: string } | null)?.replacesProblemCallId));
 			if (
-				!keepPopulatingWorksheet &&
-				!nonTerminatingAdaptiveReplace &&
-				(turn.toolResults.some(
+				turn.toolResults.some(
 					(result) =>
 						questionLedger?.isAcknowledgment(result) ||
 						(kind === "practice" && isPluginProblemPoseAcknowledgment(result)),
 				) ||
-				stopper(turn))
+				(!keepPopulatingWorksheet && !nonTerminatingAdaptiveReplace && stopper(turn))
 			) {
 				return { action: "end" };
 			}

@@ -16,6 +16,7 @@ const {
 	ChatInputError,
 	INTERIM_CHECK_LABELS,
 	activeProblemOf,
+	dismissAppends,
 	inputAppends,
 	interimCheckIntents,
 	parseChatInput,
@@ -490,6 +491,23 @@ describe("B06 interim-check core contract, gate, progress, and view", () => {
 			},
 		];
 		assert.ok(activeProblemOf(pluginMsgs)?.pluginProblem, "fixture must represent an active plugin problem");
+		assert.throws(() => inputAppends({ kind: "practice", messages: pluginMsgs }, { type: "worksheet-populate" }), /plugin/i);
+		const { POST } = await import("../app/api/chats/[id]/practice/route.ts");
+		for (const pluginFirst of [true, false]) {
+			const first = pluginFirst ? pluginMsgs : posedPracticeMessages();
+			const second = pluginFirst ? posedPracticeMessages() : pluginMsgs;
+			const value = activeProblemOf(first)!.toolCallId;
+			const history = [...first, ...dismissAppends({ messages: first }, { type: "dismiss-problem", problemCallId: value, reason: "later" }), ...second];
+			const { id } = stores.chatStore.createChat("Plugin resume", "practice");
+			stores.chatStore.saveSettings(id, { practice: { count: 3, difficulty: "Adaptive", source: "New", formats: ["Calculation"], viewMode: "worksheet" } });
+			stores.chatStore.saveMessages(id, history);
+			assert.ok(practiceProgress(history).parked.has(value));
+			const res = await POST(new Request("http://test/practice", {
+				method: "POST", body: JSON.stringify({ type: "resume", value, after: history.at(-1)!.id }),
+			}), { params: Promise.resolve({ id }) });
+			assert.equal(res.status, 400);
+			assert.equal(stores.chatStore.getChat(id)!.messages.length, history.length);
+		}
 		stores.chatStore.saveMessages(pluginChat.id, pluginMsgs);
 		const resPlugin = await handleChatRequest(
 			new Request("http://test/api/chat", {

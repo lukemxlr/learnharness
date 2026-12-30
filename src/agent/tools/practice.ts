@@ -169,7 +169,7 @@ export function createPracticeGate(ctx: PracticeToolContext): PracticeGate {
 	const maxOpenProblems = populatingWorksheet
 		? Math.min(MAX_WORKSHEET_OPEN, remainingGoal, openProblems.size + requestedPopulateCount)
 		: Math.max(1, openProblems.size);
-	const supportOnly = Boolean(progress?.help || progress?.interimPending);
+	const supportOnly = Boolean(progress?.help || progress?.anyHelp || progress?.interimPending);
 	return {
 		config,
 		progress,
@@ -180,7 +180,7 @@ export function createPracticeGate(ctx: PracticeToolContext): PracticeGate {
 		protectedProblems,
 		maxOpenProblems,
 		populatingWorksheet,
-		allowAdaptiveReplace: Boolean(progress && progress.difficulty === "Adaptive" && !supportOnly),
+		allowAdaptiveReplace: Boolean(progress && progress.difficulty === "Adaptive" && !supportOnly && !populatingWorksheet && !openList.some(entry => entry.pluginProblem)),
 		...(record && last?.role === "custom" && last.customType === "practice-next" ? { retest: pendingRetest(record.messages) } : {}),
 	};
 }
@@ -254,6 +254,9 @@ export function admitPracticeProblem(
 	toolCallId?: string,
 ) {
 	const { openProblems, concludedProblems, protectedProblems, maxOpenProblems } = gateState(gate);
+	if (toolName !== "problem" && (gate.populatingWorksheet || openProblems.size > 0)) {
+		return invalidInputResult(toolName, ["Plugin problems require a separate single-problem turn."]);
+	}
 	const replacesId = typeof input.replacesProblemCallId === "string" && input.replacesProblemCallId.trim()
 		? input.replacesProblemCallId.trim()
 		: undefined;
@@ -283,7 +286,10 @@ export function admitPracticeProblem(
 			return invalidInputResult(toolName, ["Invalid difficulty."]);
 		if (gate.progress.source !== "Mixed" && input.source !== gate.progress.source)
 			return invalidInputResult(toolName, ["Use source: " + gate.progress.source]);
-		if ((format && !gate.populatingWorksheet && !replacesId && input.format !== format) || (input.format && !formats.some(f => f === input.format)))
+		if (gate.progress.formats.length > 0 && (gate.populatingWorksheet || replacesId)) {
+			if (!input.format || !gate.progress.formats.includes(input.format as (typeof formats)[number]))
+				return invalidInputResult(toolName, ["Use format: " + gate.progress.formats.join(", ")]);
+		} else if ((format && !gate.populatingWorksheet && !replacesId && input.format !== format) || (input.format && !formats.some(f => f === input.format)))
 			return invalidInputResult(toolName, ["Use format: " + (format ?? formats.join(", "))]);
 		if (toolName !== "problem" && input.format?.endsWith("choice"))
 			return invalidInputResult(toolName, ["Use the native problem tool for choice formats."]);
@@ -374,6 +380,7 @@ export function concludeTool(gate: PracticeGate): AgentTool<typeof concludeInput
 		prepareArguments: (args: unknown) => healEncodedArguments(args, concludeInputObject) as never,
 		executionMode: "sequential",
 		execute: async (_toolCallId, input) => {
+			if (gate.populatingWorksheet) return invalidInputResult("conclude", ["Keep existing problems open while loading the worksheet."]);
 			if (gate.supportOnly) return invalidInputResult("conclude", ["Support only. Answer in text. Keep the original open."]);
 			const { openProblems, concludedProblems } = gateState(gate);
 			if (!gate.problemActive || openProblems.size === 0) {

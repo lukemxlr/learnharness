@@ -1,7 +1,7 @@
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { cleanToolCallIds, practiceProblemForCall, type LhMessage } from "./native-messages.ts";
 import { defaultPractice, levels, type Level, type PracticeConfig, type PracticeViewMode } from "./practice-config.ts";
-import type { PluginProblemSnapshot } from "./plugin-problems.ts";
+import { readPluginProblemSubmission, type PluginProblemSnapshot } from "./plugin-problems.ts";
 import type { PluginSubmissionOccurrence } from "./plugin-submissions.ts";
 
 export const interimCheckIntents = {
@@ -140,7 +140,7 @@ export function practiceProgress(
 	const targetOpen = (problemCallId?: string): InternalProblem | undefined => {
 		if (problemCallId) {
 			const direct = problems.get(problemCallId);
-			if (direct && direct.status === "open") return direct;
+			return direct && direct.status === "open" ? direct : undefined;
 		}
 		return newestOpen();
 	};
@@ -262,7 +262,11 @@ export function practiceProgress(
 				}
 			}
 			if (m.customType === "plugin-problem-submission") {
-				const target = newestOpen();
+				const submitted = readPluginProblemSubmission(m.details);
+				const matched = submitted
+					? openOrder.map(id => problems.get(id)).find(p => p?.status === "open" && p.pluginProblem?.problemId === submitted.problemId)
+					: undefined;
+				const target = matched ?? (submitted ? undefined : newestOpen());
 				if (target) { target.answered = true; target.submitted = true; target.touched = true; target.interimPending = false; }
 			}
 			if (m.customType === "side-question" && m.content) {
@@ -441,6 +445,9 @@ export function practiceProgress(
 	const touchedProblemIds = [...problems.values()].filter(p => p.touched || p.status === "concluded").map(p => p.id);
 	const allProtectedIds = [...new Set([...touchedProblemIds, ...protectedIds])];
 
+	const anyHelp = openIds.some(id => Boolean(problems.get(id)?.help));
+	const anyInterimPending = openIds.some(id => Boolean(problems.get(id)?.interimPending));
+
 	return {
 		replace,
 		level,
@@ -455,7 +462,8 @@ export function practiceProgress(
 		last: active?.id,
 		rating: active?.rating,
 		help: active?.help,
-		interimPending: active?.interimPending ?? openIds.some(id => problems.get(id)?.interimPending),
+		anyHelp,
+		interimPending: Boolean(active?.interimPending || anyInterimPending),
 		assisted: active?.assisted ?? false,
 		solution: active?.solution ?? false,
 		stuck: active?.stuck ?? false,
@@ -478,6 +486,7 @@ export function practiceBrief(config: PracticeConfig, messages: readonly LhMessa
 	const worksheetLines = p.viewMode === "worksheet" || p.openCount > 1
 		? [
 			"Worksheet mode: multiple open problems may coexist (free order, individual or batch submission).",
+			"Open worksheet problems: " + JSON.stringify(p.items.filter(i => i.status === "open" || i.status === "submitted").map(({ problemCallId, submitted }) => ({ problemCallId, submitted }))),
 			"When >1 problem is open, ALWAYS pass explicit problemCallId on conclude, and conclude ONLY problems the learner actually submitted.",
 			"Never replace or alter a problem the learner has already started (protected or touched). In Adaptive mode you may adaptively replace ONLY untouched remaining open problems via replacesProblemCallId.",
 		]

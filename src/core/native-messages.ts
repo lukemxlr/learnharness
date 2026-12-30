@@ -395,9 +395,9 @@ export function newThinkingMessage(
 	text: string,
 	images?: readonly ImageContent[],
 	attachments?: readonly AttachmentRef[],
-	meta?: { batchId?: string; protectedProblemIds?: readonly string[] },
+	meta?: { worksheet?: boolean; batchId?: string; protectedProblemIds?: readonly string[] },
 ): LhMarkerMessage {
-	const header = meta?.batchId ? `${THINKING_LABEL} (${problemCallId})` : THINKING_LABEL;
+	const header = meta?.batchId || meta?.worksheet ? `${THINKING_LABEL} (${problemCallId})` : THINKING_LABEL;
 	return {
 		id: newMessageId(),
 		role: "custom",
@@ -427,37 +427,51 @@ export function pendingRetest(messages: readonly LhMessage[]) {
 	const clean = cleanToolCallIds(messages);
 	// Admission compared canonical IDs. Preserve the original key when replaying a title-to-ID retest.
 	const retestTargets = new Map<string, string[]>();
+	const conclusionTargets = new Map<string, string>();
 	for (const result of messages) {
 		if (result.role !== "toolResult" || result.isError) continue;
+		const problemId = (result.details as { problemCallId?: unknown } | undefined)?.problemCallId;
+		if (result.toolName === "conclude" && typeof problemId === "string") conclusionTargets.set(result.toolCallId, problemId);
 		const target = (result.details as { retestTarget?: unknown } | undefined)?.retestTarget;
 		if (Array.isArray(target) && target.every(t => typeof t === "string")) retestTargets.set(result.toolCallId, target);
 	}
 	const pending = new Map<string, { statement: string; target: string[]; stuck?: boolean }>();
-	let pose: { statement: string; target: string[] } | undefined;
+	const poses = new Map<string, { statement: string; target: string[] }>();
+	const takePose = (id: unknown) => {
+		const key = typeof id === "string" ? id : [...poses.keys()].at(-1);
+		if (!key) return;
+		const pose = poses.get(key);
+		poses.delete(key);
+		return pose;
+	};
 	for (const msg of messages) {
 		const resumed = resumedId(msg);
 		if (resumed) {
 			const original = originalProblem(messages, resumed)?.input as { statement: string; target?: string[] } | undefined;
-			if (original) pose = { statement: original.statement.trim(), target: [...(original.target ?? [])].sort() };
+			if (original) poses.set(resumed, { statement: original.statement.trim(), target: [...(original.target ?? [])].sort() });
 		}
 		if (msg.role === "custom" && msg.customType === "problem-dismissed") {
-			if (pose && (msg.details as { reason?: string }).reason === "stuck") pending.set(JSON.stringify(pose.target), { ...pose, stuck: true });
-			pose = undefined;
+			const details = msg.details as { reason?: string; problemCallId?: string };
+			const pose = takePose(details.problemCallId);
+			if (pose && details.reason === "stuck") pending.set(JSON.stringify(pose.target), { ...pose, stuck: true });
 		}
 		if (msg.role !== "assistant" || msg.stopReason === "aborted" || msg.stopReason === "error") continue;
 		for (const [contentIndex, b] of msg.content.entries()) {
 			if (b.type !== "toolCall" || !clean.has(b.id)) continue;
 			if (b.name === "conclude") {
+				const pose = takePose(b.arguments.problemCallId ?? conclusionTargets.get(b.id));
 				if (pose && b.arguments.outcome !== "dismissed") {
 					const key = JSON.stringify(pose.target);
 					if (pending.get(key)?.statement !== pose.statement) pending.delete(key);
 					if (b.arguments.retest === true) pending.set(key, pose);
 				}
-				pose = undefined;
 				continue;
 			}
 			const input = practiceProblemForCall(messages,{messageId:msg.id,contentIndex,toolCallId:b.id,toolName:b.name})?.input as {statement?:string;target?:string[]} | undefined;
-			if (typeof input?.statement === "string") pose = { statement: input.statement.trim(), target: retestTargets.get(b.id) ?? (Array.isArray(input.target) ? input.target.map(String).sort() : []) };
+			if (typeof input?.statement === "string") {
+				if (typeof b.arguments.replacesProblemCallId === "string") poses.delete(b.arguments.replacesProblemCallId);
+				poses.set(b.id, { statement: input.statement.trim(), target: retestTargets.get(b.id) ?? (Array.isArray(input.target) ? input.target.map(String).sort() : []) });
+			}
 		}
 	}
 	return pending.values().next().value;

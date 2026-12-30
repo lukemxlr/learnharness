@@ -251,6 +251,7 @@ type Message = ChatRecord["messages"][number];
 type Owner = Extract<Message, { role: "assistant" }>;
 type Call = Extract<Owner["content"][number], { type: "toolCall" }>;
 type Attempt = {
+	callId: string;
 	id: string; start: number; statement: string; solution?: string; mode?: string; target?: string[];
 	plugin?: NonNullable<ReturnType<typeof readPluginProblemSnapshot>>;
 	answer?: string; answered?: boolean; hints: string[]; supportRequested?: boolean; interimCheckRequested?: boolean; supported?: boolean; uncertain?: boolean; revealed?: boolean;
@@ -293,7 +294,7 @@ function evidenceAttempts(chat: ChatRecord) {
 		return undefined;
 	};
 	const targetOpen = (problemCallId?: string): Attempt | null | undefined => {
-		if (problemCallId && openAttempts.has(problemCallId)) return openAttempts.get(problemCallId)!;
+		if (problemCallId) return openAttempts.get(problemCallId) ?? null;
 		return newestOpen();
 	};
 	const removeOpen = (id: string) => {
@@ -405,9 +406,9 @@ function evidenceAttempts(chat: ChatRecord) {
 				event.problem = hasSnapshot ? null : target;
 				if (target) {
 					if ((call.arguments as { outcome?: string })?.outcome !== "dismissed") {
-						concludedProblemIds.add(target.id);
+						concludedProblemIds.add(target.callId);
 					}
-					removeOpen(target.id);
+					removeOpen(target.callId);
 				}
 				if (openOrder.length === 0) unresolvedActivation = false;
 			} else if (hasSnapshot || call.name === "problem") {
@@ -423,15 +424,15 @@ function evidenceAttempts(chat: ChatRecord) {
 						: undefined);
 				if (replacesId) removeOpen(replacesId);
 				const attempt: Attempt = {
-					id: plugin?.problemId ?? call.id, plugin: plugin ?? undefined, start: owner.timestamp,
+					callId: call.id, id: plugin?.problemId ?? call.id, plugin: plugin ?? undefined, start: owner.timestamp,
 					statement: input.statement.trim(), hints: [],
 					solution: typeof input.modelSolution === "string" ? input.modelSolution.trim() : undefined,
 					mode: typeof input.mode === "string" ? input.mode : undefined,
 					target: Array.isArray(input.target) ? input.target.map(String) : undefined,
 				};
 				unresolvedActivation = false;
-				openAttempts.set(attempt.id, attempt);
-				if (!openOrder.includes(attempt.id)) openOrder.push(attempt.id);
+				openAttempts.set(attempt.callId, attempt);
+				if (!openOrder.includes(attempt.callId)) openOrder.push(attempt.callId);
 			} else if (!nonPoseTools.has(call.name)) {
 				unresolvedActivation = true;
 			}
@@ -446,8 +447,8 @@ function evidenceAttempts(chat: ChatRecord) {
 					const resumed = parked.get(action.problemCallId);
 					if (resumed) {
 						resumed.interimCheckRequested = false;
-						openAttempts.set(resumed.id, resumed);
-						if (!openOrder.includes(resumed.id)) openOrder.push(resumed.id);
+						openAttempts.set(resumed.callId, resumed);
+						if (!openOrder.includes(resumed.callId)) openOrder.push(resumed.callId);
 					}
 					parked.delete(action.problemCallId);
 				} else {
@@ -467,7 +468,7 @@ function evidenceAttempts(chat: ChatRecord) {
 					target.interimCheckRequested = false;
 					dismissals.set(msg, target);
 					if (detail?.reason === "later") parked.set(detail.problemCallId ?? target.id, target);
-					removeOpen(target.id);
+					removeOpen(target.callId);
 				}
 			} else if (msg.customType === "practice-thinking") {
 				const draft = msg.details as { problemCallId?: string; text?: string; images?: unknown[]; attachments?: unknown[] };
@@ -483,7 +484,7 @@ function evidenceAttempts(chat: ChatRecord) {
 				}
 			} else if (msg.customType === "plugin-problem-submission") {
 				const sub = readPluginProblemSubmission(msg.details);
-				const target = sub ? openAttempts.get(sub.problemId) : newestOpen();
+				const target = sub ? [...openAttempts.values()].find(att => att.plugin?.problemId === sub.problemId) : newestOpen();
 				if (target?.plugin && sub && sub.problemId === target.id && sub.pluginId === target.plugin.pluginId &&
 					sub.typeId === target.plugin.typeId && sub.contractVersion === target.plugin.contractVersion) {
 					target.interimCheckRequested = false;

@@ -40,7 +40,7 @@ export function pluginProblemTools(contributions: readonly NativePluginProblemCo
         });
         contribution.requireActive();
         const retestTarget = gate.retest?.target;
-        const refused = admitPracticeProblem(gate, accepted.value, targets, definition.tool.toolName);
+        const refused = admitPracticeProblem(gate, accepted.value, targets, definition.tool.toolName, _toolCallId);
         return refused ?? { ...problemResult(), details: { pluginProblem, ...(retestTarget ? { retestTarget } : {}) } };
       },
     };

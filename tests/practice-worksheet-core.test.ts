@@ -15,6 +15,7 @@ process.env.OPENROUTER_API_KEY ??= "test-key-presence-gate";
 const {
 	ChatInputError,
 	activeProblemOf,
+	dismissAppends,
 	inputAppends,
 	modelSolutionForConclude,
 	openProblemsOf,
@@ -210,6 +211,15 @@ describe("B07 multi-problem worksheet core model, gate, batch idempotency, and e
 		assert.equal(prog.items.find(i => i.problemCallId === "p1")?.status, "open");
 	});
 
+	it("keeps retests and stuck dismissals on the selected older task", async () => {
+		const { pendingRetest } = await import("../src/core/native-messages.ts");
+		const base = poseBatch([{ id: "a", statement: "Older", solution: "1", target: ["A"] }, { id: "b", statement: "Newest", solution: "2", target: ["B"] }]);
+		const end = concludeMessage("end", "a", "solved", "msg-end");
+		for (const m of end) if (m.role === "assistant") for (const b of m.content) if (b.type === "toolCall") b.arguments.retest = true;
+		assert.equal(pendingRetest([...base, ...end])?.statement, "Older");
+		assert.equal(pendingRetest([...base, { role: "custom", id: "stuck", timestamp: 4000, customType: "problem-dismissed", content: "", display: true, details: { reason: "stuck", problemCallId: "a" } }])?.statement, "Older");
+	});
+
 	it("protects started/drafted problems from adaptive replacement while allowing adaptive replacement of untouched open problems", async () => {
 		const base = poseBatch([
 			{ id: "p1", statement: "Problem 1", solution: "1" },
@@ -227,6 +237,12 @@ describe("B07 multi-problem worksheet core model, gate, batch idempotency, and e
 				protectedProblemIds: ["p2"],
 			}),
 		);
+		assert.match(JSON.stringify(submitP1.map(m => "content" in m && m.content)), /p1/);
+		const populate = inputAppends({ kind: "practice", messages: base }, { type: "worksheet-populate", count: 1 });
+		const loading = createPracticeGate({ chatId: "load", chatStore: { getChat: () => ({
+			messages: [...base, ...populate], kind: "practice", settings: { practice: { count: 5, difficulty: "Adaptive", source: "New", formats: ["Calculation"] } },
+		}) } });
+		assert.equal(loading.allowAdaptiveReplace, false);
 		const afterSub = [...base, ...submitP1, ...concludeMessage("c-p1", "p1", "solved", "msg-c1")];
 
 		// Adaptive mode gate
@@ -460,5 +476,160 @@ describe("B07 multi-problem worksheet core model, gate, batch idempotency, and e
 				{ problemCallId: "vp1", occurrence: occV, text: "b" },
 			],
 		}), ChatInputError);
+	});
+
+	it("preserves sibling worksheet problems across parking/dismissal synthesis, enforces non-newest supportOnly/interim gates, honors formats allowlist, and rejects full worksheet-populate", async () => {
+		const nowIso = new Date().toISOString();
+		const comp = stores.learnerStore.upsertCompetency({
+			id: "comp_b07_review_hardening",
+			subject: "Math",
+			topic: "Algebra",
+			title: "Worksheet hardening",
+			aliases: [],
+			goalIds: [],
+			roadmapNodeIds: [],
+			createdAt: nowIso,
+			updatedAt: nowIso,
+		});
+		const base = poseBatch([
+			{ id: "hp1", statement: "Task 1", solution: "1", target: [comp.id] },
+			{ id: "hp2", statement: "Task 2", solution: "2", target: [comp.id] },
+			{ id: "hp3", statement: "Task 3", solution: "3", target: [comp.id] },
+		], "msg-pose-h");
+		const [occ1, occ2] = openProblemsOf(base).map(o => o.occurrence);
+
+		// I1: dismissAppends can park non-newest problem hp1 directly
+		const parkP1 = dismissAppends({ messages: base }, { type: "dismiss-problem", problemCallId: "hp1", reason: "later" });
+		assert.equal(parkP1.length, 1);
+
+		// C1: Park hp3, then submit hp1 (which prepends dismissalConclusion("hp3")).
+		// Neither practiceProgress nor learner-memory may fall back to newestOpen() and destroy sibling hp2!
+		const parkedP3 = [...base, ...dismissAppends({ messages: base }, { type: "dismiss-problem", problemCallId: "hp3", reason: "later" })];
+		const parkedChat = stores.chatStore.createChat("B07 parked action", "practice");
+		stores.chatStore.saveMessages(parkedChat.id, parkedP3);
+		for (const type of ["rating", "return", "solution", "stuck"]) {
+			const res = await practiceRoutePost(new Request("http://test/practice", {
+				method: "POST", body: JSON.stringify({ type, value: "Too easy", problemCallId: "hp3", after: parkedP3.at(-1)!.id }),
+			}), { params: Promise.resolve({ id: parkedChat.id }) });
+			assert.equal(res.status, 400);
+		}
+		assert.equal(stores.chatStore.getChat(parkedChat.id)!.messages.length, parkedP3.length);
+		const afterSubmitP1 = [
+			...parkedP3,
+			...inputAppends({ kind: "practice", messages: parkedP3 }, {
+				type: "thinking",
+				problemCallId: "hp1",
+				occurrence: occ1!,
+				text: "1",
+			}),
+		];
+		const progAfterParkAndSubmit = practiceProgress(afterSubmitP1, { count: 3, difficulty: "Adaptive", source: "New", formats: ["Calculation"], viewMode: "worksheet" });
+		assert.deepEqual(progAfterParkAndSubmit.openIds, ["hp1", "hp2"], "hp2 must remain open when hp3 dismissal synthesis replays");
+		assert.equal(progAfterParkAndSubmit.parked.has("hp3"), true);
+
+		// Submit and conclude hp2 -> hp2 evidence MUST be recorded cleanly (attempt was not wiped by hp3 dismissal!)
+		const afterConcludeP2 = [
+			...afterSubmitP1,
+			...inputAppends({ kind: "practice", messages: afterSubmitP1 }, {
+				type: "thinking",
+				problemCallId: "hp2",
+				occurrence: occ2!,
+				text: "2",
+			}),
+			...concludeMessage("c-hp2", "hp2", "solved", "msg-c-hp2"),
+		];
+		const chatC1 = stores.chatStore.createChat("B07 C1 Sibling Preservation", "practice");
+		stores.chatStore.saveMessages(chatC1.id, afterConcludeP2);
+		recordTurnEvidence(stores.chatStore.getChat(chatC1.id)!);
+		const evC1 = stores.learnerStore.readEvidence().filter(e => e.chatId === chatC1.id);
+		assert.equal(evC1.length, 1);
+		assert.equal(evC1[0]!.toolCallId, "c-hp2");
+		assert.equal(evC1[0]!.original.outcome, "solved");
+
+		// C2: B04 help or B06 interim-check on non-newest hp1 sets supportOnly=true, blocks conclude/adaptive replace, and rejects batch/populate with 400
+		const helpOnP1 = [
+			...base,
+			...inputAppends({ kind: "practice", messages: base }, { type: "practice-help", activity: "Warm-up", problemCallId: "hp1" }),
+		];
+		const helpGate = createPracticeGate({
+			chatId: "c-help-p1",
+			chatStore: { getChat: () => ({ messages: helpOnP1, kind: "practice", settings: { practice: { count: 3, difficulty: "Adaptive", source: "New", formats: ["Calculation"], viewMode: "worksheet" } } }) },
+		});
+		assert.equal(helpGate.supportOnly, true);
+		assert.equal(helpGate.allowAdaptiveReplace, false);
+		const blockedConclude = await concludeTool(helpGate).execute("c-blk", {
+			problemCallId: "hp3",
+			outcome: "solved",
+			verdict: "Should fail",
+			rung: "R0",
+			missClass: null,
+			retest: false,
+		});
+		assert.equal(blockedConclude.isError, true);
+
+		const interimOnP1 = [
+			...base,
+			...inputAppends({ kind: "practice", messages: base }, {
+				type: "interim-check",
+				problemCallId: "hp1",
+				occurrence: occ1!,
+				intent: "hint",
+				images: [PNG_IMG],
+			}),
+		];
+		const interimProg = practiceProgress(interimOnP1, { count: 3, difficulty: "Adaptive", source: "New", formats: ["Calculation"], viewMode: "worksheet" });
+		assert.equal(interimProg.interimPending, true, "interimPending must be true even when non-newest problem hp1 has an active interim check");
+		const interimGate = createPracticeGate({
+			chatId: "c-interim-p1",
+			chatStore: { getChat: () => ({ messages: interimOnP1, kind: "practice", settings: { practice: { count: 3, difficulty: "Adaptive", source: "New", formats: ["Calculation"], viewMode: "worksheet" } } }) },
+		});
+		assert.equal(interimGate.supportOnly, true);
+		assert.equal(interimGate.allowAdaptiveReplace, false);
+
+		const chatC2 = stores.chatStore.createChat("B07 C2 Non-Newest Help", "practice");
+		stores.chatStore.saveMessages(chatC2.id, helpOnP1);
+		stores.chatStore.saveSettings(chatC2.id, { practice: { count: 5, difficulty: "Adaptive", source: "New", formats: ["Calculation"], viewMode: "worksheet" } });
+		const batchDuringP1Help = await handleChatRequest(
+			new Request("http://test/api/chat", {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({
+					chatId: chatC2.id,
+					input: { type: "thinking-batch", batchId: "b-c2", items: [{ problemCallId: "hp2", occurrence: occ2!, text: "2" }] },
+				}),
+			}),
+		);
+		assert.equal(batchDuringP1Help.status, 400);
+
+		// I3: formats allowlist enforced during both worksheet population AND adaptive replacement
+		const formatGate = createPracticeGate({
+			chatId: "c-fmt",
+			chatStore: { getChat: () => ({ messages: base, kind: "practice", settings: { practice: { count: 5, difficulty: "Adaptive", source: "New", formats: ["Calculation", "Transfer"], viewMode: "worksheet" } } }) },
+		});
+		const badFormatAdapt = await problemTool(formatGate).execute("hp3-bad-fmt", {
+			statement: "Wrong format",
+			modelSolution: "A",
+			mode: "recall",
+			difficulty: "Hard",
+			source: "New",
+			format: "Single choice",
+			choices: ["A", "B"],
+			replacesProblemCallId: "hp3",
+		});
+		assert.equal(badFormatAdapt.isError, true, "adaptive replacement must honor configured formats allowlist");
+
+		// I4: worksheet-populate rejected with 400 when no remaining slots exist (completed + openCount >= goal)
+		const fullChat = stores.chatStore.createChat("B07 Full Worksheet", "practice");
+		stores.chatStore.saveMessages(fullChat.id, base);
+		stores.chatStore.saveSettings(fullChat.id, { practice: { count: 3, difficulty: "Adaptive", source: "New", formats: ["Calculation"], viewMode: "worksheet" } });
+		const fullPopRes = await handleChatRequest(
+			new Request("http://test/api/chat", {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ chatId: fullChat.id, input: { type: "worksheet-populate", count: 1 } }),
+			}),
+		);
+		assert.equal(fullPopRes.status, 400);
+		assert.equal(stores.chatStore.getChat(fullChat.id)!.messages.length, base.length);
 	});
 });
