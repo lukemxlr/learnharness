@@ -79,7 +79,10 @@ function snapshot(db: DatabaseSync, id: string, compareId?: string) {
 		comparison = { ...option(prior), subject, topic, spanMs, total, counts };
 	}
 	const evidence = practiceEvidence(db, id);
-	const report = buildPracticeReport(current, evidence);
+	const report = buildPracticeReport(current, evidence, key => {
+		const skill = stores.learnerStore.getCompetency(key);
+		return !!skill && !skill.archived && !skill.mergedIntoId;
+	});
 	report.strengths = report.strengths.flatMap(key => {
 		const title = stores.learnerStore.getCompetency(key)?.title;
 		return title ? [title] : [];

@@ -218,7 +218,7 @@ function OpenReport({ chatId, onOpenChange, onResume, navigate }: PracticeReport
 							</button>
 							<button className={button} disabled={pending} data-testid="report-retry"
 								onClick={() => followUp(item.key, "retry")}>Retry this problem</button>
-							{item.competencyIds.length === 1 && <button className={button} disabled={pending} data-testid="report-practice"
+							{item.canPractice && <button className={button} disabled={pending} data-testid="report-practice"
 								onClick={() => followUp(item.key, "practice")}>Practice this skill</button>}
 							{item.status !== "concluded" && <button className={button} disabled={pending} data-testid="report-resume"
 								onClick={() => canLeave() && void run(async () => { await onResume(item.key); onOpenChange(false); })}>

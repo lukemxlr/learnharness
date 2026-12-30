@@ -166,3 +166,18 @@ test("retry refuses unusable choice options before creating a session", async ()
 	await post(id, {}, 409);
 	assert.equal(chatStore.listChats().length, count);
 });
+
+test("historical single skills keep their label but cannot be practised once archived or excluded", () => {
+	const id = graded(["parity"]);
+	const skill = learnerStore.getCompetency("parity")!;
+	assert.equal(readPracticeReport(id).report.next?.action,"practice");
+	learnerStore.upsertCompetency({...skill,archived:true});
+	const history = readPracticeReport(id).report;
+	assert.equal(history.next,null);
+	assert.equal(history.items[0]?.canPractice,false);
+	assert.deepEqual(history.items[0]?.competencyIds,["parity"]);
+	learnerStore.upsertCompetency(skill);
+	learnerStore.appendEvidenceAdjustment(id,{id:"exclude",at:new Date().toISOString(),action:"exclude",
+		reasonCategory:"other",actor:"learner",isManualOverride:false});
+	assert.equal(readPracticeReport(id).report.items[0]?.canPractice,false);
+});

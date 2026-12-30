@@ -42,6 +42,7 @@ export interface PracticeReportItem {
 	solution?: string;
 	missClass?: MissClass;
 	competencyIds: string[];
+	canPractice?: boolean;
 	activeMs: number | null;
 }
 export interface PracticeComparisonOption {
@@ -116,7 +117,11 @@ interface History {
 	close?: { id: string; at: number; correctedFrom?: unknown; miss?: unknown };
 }
 
-export function buildPracticeReport(chat: ChatRecord, evidence: readonly EvidenceEntry[]): PracticeReport {
+export function buildPracticeReport(
+	chat: ChatRecord,
+	evidence: readonly EvidenceEntry[],
+	isActiveSkill: (id: string) => boolean = () => false,
+): PracticeReport {
 	const histories = new Map<string, History>();
 	const receipts = new Map<string, string[]>();
 	const owners = new Map<string, number>();
@@ -226,6 +231,7 @@ export function buildPracticeReport(chat: ChatRecord, evidence: readonly Evidenc
 			activeMs: null,
 			adjusted: !!effective?.wasAdjusted,
 			competencyIds: entry?.competencyIds ?? [],
+			canPractice: group !== "excluded" && entry?.competencyIds.length === 1 && isActiveSkill(entry.competencyIds[0]!),
 			...(close
 				? {
 						verdict: assessment?.verdict ?? p.verdict,
@@ -252,7 +258,7 @@ export function buildPracticeReport(chat: ChatRecord, evidence: readonly Evidenc
 	ranked.sort((a, b) => score(b) - score(a) || b.at - a.at);
 	const priorityKey = ranked[0]?.item.key ?? null;
 	const open = items.find((i) => i.group === "open");
-	const practice = items.find((i) => i.competencyIds.length === 1 && i.group !== "excluded");
+	const practice = items.find((i) => i.canPractice);
 	const times = chat.messages
 		.filter((m) =>
 			m.role === "toolResult"

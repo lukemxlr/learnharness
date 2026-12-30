@@ -61,8 +61,8 @@ export async function createPracticeFollowUp(id: string, input: unknown) {
 		});
 		const access = source.settings?.libraryAccess;
 		if (mode === "practice") {
-			const skill = item.competencyIds.length === 1 && stores.learnerStore.getCompetency(item.competencyIds[0]!);
-			if (!skill || skill.archived || skill.mergedIntoId || item.group === "excluded")
+			const skill = item.canPractice && stores.learnerStore.getCompetency(item.competencyIds[0]!);
+			if (!skill)
 				throw new PracticeReportError(409, "No single active skill is available. Try the original problem instead.");
 			const chat = createConfiguredChat("Practice " + skill.title, "practice",
 				{ ...source.learningContext, sessionIntent: "practice", competencyIds: [skill.id] },
@@ -77,7 +77,7 @@ export async function createPracticeFollowUp(id: string, input: unknown) {
 		const resolution = saved && host?.resolveProblemType(saved.pluginId, saved.typeId, saved.contractVersion);
 		if (saved && resolution?.status !== "available") {
 			throw new PracticeReportError(409, "This plugin is unavailable. Enable it to retry." +
-				(item.competencyIds.length === 1 ? " Or choose Practice this skill." : ""));
+				(item.canPractice ? " Or choose Practice this skill." : ""));
 		}
 		const { replacesProblemCallId: _, ...args } = original.input;
 		const chat = createConfiguredChat("Retry problem", "practice", { ...source.learningContext, sessionIntent: "practice" },

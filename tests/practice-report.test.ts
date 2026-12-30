@@ -261,6 +261,9 @@ test("unknown time and absent solutions stay unknown, ties choose the latest mis
 test("a recommendation never directs the learner to an ambiguous skill", () => {
 	const entry = proof("a");
 	entry.competencyIds = ["skill1", "skill2"];
-	const r = report([...pose("a"), newThinkingMessage("a", "12"), ...end("a")], [entry]);
+	const r = buildPracticeReport({
+		id: "chat", createdAt: "", updatedAt: "", title: "Test", kind: "practice",
+		messages: [...pose("a"), newThinkingMessage("a", "12"), ...end("a")],
+	}, [entry], () => true);
 	assert.equal(r.next, null);
 });
