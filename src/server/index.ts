@@ -75,6 +75,7 @@ export * from "./material-bundle.ts";
 export * from "./attachment-delivery.ts";
 export * from "./pdf-page-inspector.ts";
 export * from "./role-engine.ts";
+export * from "./background-policy.ts";
 export * from "./learner-memory.ts";
 export * from "./personal-profile.ts";
 export * from "./tutor-context.ts";

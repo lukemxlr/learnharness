@@ -119,7 +119,7 @@ interface LoopContext {
 	 * LH_PROVIDER_EVENTS=1 — forwarded into every subagent run). */
 	chatId?: string;
 	/** Fold one model call's usage into the job record (progress write). */
-	onUsage: (step: UsageStepLike) => void;
+	onUsage: (step: UsageStepLike, actualModel?: string) => void;
 }
 
 /** The kind→role table (model slots wave, 2026-09-20): which ModelRole's
@@ -151,8 +151,8 @@ export function createJobRunner(deps: JobRunnerDeps): JobRunner {
 		return {
 			abortSignal: controller.signal,
 			chatId,
-			onUsage: (step) => {
-				const next = accumulateJobUsage(usageTotals.get(jobId), model, step);
+			onUsage: (step, actualModel) => {
+				const next = accumulateJobUsage(usageTotals.get(jobId), actualModel ?? model, step);
 				usageTotals.set(jobId, next);
 				jobStore.updateJob(jobId, { usage: next }); // merge patch — status untouched
 			},
@@ -401,7 +401,7 @@ export function createJobRunner(deps: JobRunnerDeps): JobRunner {
 				chatId: loop.chatId,
 				// Money channel: each agent step is one model call — fold its
 				// usage into the record as it completes (progress write).
-				onUsage: (usage) => loop.onUsage(piUsageToStep(usage)),
+				onUsage: (usage, actualModel) => loop.onUsage(piUsageToStep(usage), actualModel),
 					onToolStart: (toolName, args) => {
 					const input = args as { query?: string; url?: string } | undefined;
 					if (typeof input?.url === "string" && (toolName === "web_fetch" || toolName === "web_fetch_pdf")) {
@@ -450,7 +450,7 @@ export function createJobRunner(deps: JobRunnerDeps): JobRunner {
 					engine: model,
 					abortSignal: loop.abortSignal,
 					chatId: loop.chatId,
-					onUsage: (usage) => loop.onUsage(piUsageToStep(usage)),
+					onUsage: (usage, actualModel) => loop.onUsage(piUsageToStep(usage), actualModel),
 					onActivity: (line) => jobStore.updateJob(jobId, { activity: line }),
 				},
 			);
@@ -505,7 +505,7 @@ export function createJobRunner(deps: JobRunnerDeps): JobRunner {
 						engine: model,
 						abortSignal: loop.abortSignal,
 						chatId: loop.chatId,
-						onUsage: (usage) => loop.onUsage(piUsageToStep(usage)),
+						onUsage: (usage, actualModel) => loop.onUsage(piUsageToStep(usage), actualModel),
 						onActivity: (line) => jobStore.updateJob(jobId, { activity: line }),
 					},
 				);
@@ -551,7 +551,7 @@ export function createJobRunner(deps: JobRunnerDeps): JobRunner {
 				engine: model,
 				abortSignal: loop.abortSignal,
 				chatId: loop.chatId,
-				onUsage: (usage) => loop.onUsage(piUsageToStep(usage)),
+				onUsage: (usage, actualModel) => loop.onUsage(piUsageToStep(usage), actualModel),
 				onActivity: (line) => jobStore.updateJob(jobId, { activity: line }),
 			},
 			);

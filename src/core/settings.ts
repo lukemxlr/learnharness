@@ -42,6 +42,12 @@ import { isDictationLanguage, type DictationLanguage } from "./dictation.ts";
 import { parseFileAccessSettings, type FileAccessSettings } from "./file-access.ts";
 import { COLOR_OVERRIDE_KEYS, isThemeId, type AppearanceColorOverrides } from "./themes.ts";
 import { MAX_FAVORITE_SETTINGS, MAX_RECENT_SETTINGS, type RecentSettingChange } from "./settings-catalog.ts";
+import {
+	sanitizeBackgroundPolicy,
+	sanitizeFavoriteModels,
+	type BackgroundPolicySettings,
+	type FavoriteModelRef,
+} from "./background-policy.ts";
 
 /** The schema version this code understands. Bump ONLY for breaking shape
  *  changes (a field renamed/meaning changed); pure additions never bump. */
@@ -245,6 +251,8 @@ export interface ModelsSettings {
 	strong?: ModelSlot;
 	cheap?: ModelSlot;
 	vision?: ModelSlot;
+	/** User-starred favorite models surfaced at the top of model menus (C05). */
+	favorites?: readonly FavoriteModelRef[];
 }
 
 // ─── Custom OpenAI-compatible endpoint ───────────────────────────────────────
@@ -444,6 +452,8 @@ export interface AgentSettings {
 	 *  the current policy is read per new tool call/job start. Existing
 	 *  sensitive-location/credential denials always win, not a whole-data ban. */
 	fileAccess?: FileAccessSettings;
+	/** C05 centralized policy for background tasks, allowed providers, fallbacks, and daily limits. */
+	backgroundPolicy?: BackgroundPolicySettings;
 }
 
 /** Markdown-rendering knobs — the bare-bones set (owner decision). */
@@ -809,6 +819,8 @@ function sanitizeModels(raw: Record<string, unknown>): ModelsSettings {
 		}
 		if (Object.keys(cleaned).length) out[slot] = cleaned;
 	}
+	const favorites = sanitizeFavoriteModels(raw.favorites);
+	if (favorites) out.favorites = favorites;
 	return out;
 }
 
@@ -937,6 +949,8 @@ function sanitizeAgent(raw: Record<string, unknown>): AgentSettings {
 		const parsed = parseFileAccessSettings(raw.fileAccess);
 		out.fileAccess = parsed.ok ? parsed.settings : { restricted: true, folders: [] };
 	}
+	const backgroundPolicy = sanitizeBackgroundPolicy(raw.backgroundPolicy, BACKGROUND_MODEL_ROLES);
+	if (backgroundPolicy) out.backgroundPolicy = backgroundPolicy;
 	return out;
 }
 

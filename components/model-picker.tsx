@@ -5,7 +5,7 @@ import type { ChatSettings, ModelCatalogEntry, ModelCatalogResponse, ModelsSetti
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { prettyModel } from "@/components/usage-format";
 import { ModelMenuList, ThinkingMenuList } from "@/components/settings/model-menu";
-import { composeSlotModel } from "@/components/settings/agent-section";
+import { composeFavoriteModelToggle, composeSlotModel } from "@/components/settings/agent-section";
 import { MenuShell } from "@/components/menu-shell";
 import { useInteractionLayers } from "@/components/interaction-layers";
 import { isInputShortcutScopeEligible } from "@/components/plugin-input-focus";
@@ -272,6 +272,23 @@ export function ModelControl({ chatId, onModelChange, coach }: {
 	// Stale-while-revalidate on manual open too (⌘K covers the keyboard
 	// path above): the cached list shows instantly, the fresh federation
 	// swaps in when it lands.
+	const toggleFavorite = async (entry: ModelCatalogEntry) => {
+		const next = composeFavoriteModelToggle(models, entry);
+		try {
+			const res = await fetch("/api/settings/models", {
+				method: "PUT",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify(next),
+			});
+			if (!res.ok) return;
+			const body = (await res.json()) as { settings: UserSettings };
+			setModels(body.settings.models);
+			notifySettingsSaved("models");
+		} catch {
+			// Ignore transient favorite toggle network errors.
+		}
+	};
+
 	const openMenu = (kind: "model" | "thinking") => {
 		setOpen((o) => (o === kind ? null : kind));
 		setError(null);
@@ -325,6 +342,8 @@ export function ModelControl({ chatId, onModelChange, coach }: {
 						models={catalog?.models}
 						effectiveId={effectiveId}
 						effectiveProvider={effectiveProvider}
+						favorites={models?.favorites}
+						onToggleFavorite={(m) => void toggleFavorite(m)}
 						onPick={pickModel}
 						footer={
 							catalog && catalog.models.length === 0

@@ -38,8 +38,8 @@ export interface SubagentRunOptions {
 	maxTurns?: number;
 	/** Abort mid-model-call (the real-kill semantics). */
 	abortSignal?: AbortSignal;
-	/** Money channel: one call per model request. */
-	onUsage?: (usage: Usage) => void;
+	/** Money channel: one call per model request (includes actual executed model for fallback attribution). */
+	onUsage?: (usage: Usage, actualModel?: string) => void;
 	/** Activity line per tool execution (job record progress). */
 	onToolStart?: (toolName: string, args: unknown) => void;
 	/** Awaited native checkpoint barrier, before other observers or tool execution. */
@@ -88,7 +88,7 @@ export async function runSubagent(tools: AgentTool<any, any>[], opts: SubagentRu
 	// role; do not misattribute them or invent a new capture product surface.
 	const capture = opts.role ? createBackgroundCapture({ role: opts.role, runId: sessionId, sourceId: opts.chatId }) : undefined;
 	const nativeAcp = engine.model.provider === ANTIGRAVITY_PROVIDER;
-	const requests = opts.bypassWorkerRequestAdmission || nativeAcp ? undefined : createWorkerRequestScope(engine.streamFn, opts.abortSignal);
+	const requests = opts.bypassWorkerRequestAdmission || nativeAcp ? undefined : createWorkerRequestScope(engine.streamFn, opts.abortSignal, opts.beforeRequest);
 	const acpSessionKey = nativeAcp ? `subagent:${sessionId}` : undefined;
 	const agent = createAppAgent({
 		identity: APP_IDENTITY,
@@ -117,7 +117,9 @@ export async function runSubagent(tools: AgentTool<any, any>[], opts: SubagentRu
 		},
 	}, {
 		chatId: acpSessionKey,
-		acquireRequest: opts.bypassWorkerRequestAdmission ? undefined : acquireNativeWorkerRequest,
+		acquireRequest: opts.bypassWorkerRequestAdmission
+			? undefined
+			: (signal) => acquireNativeWorkerRequest(signal, opts.beforeRequest),
 		onUsage: opts.onUsage,
 		runAcp: opts.runAcp,
 	});
@@ -147,7 +149,7 @@ export async function runSubagent(tools: AgentTool<any, any>[], opts: SubagentRu
 						}
 						if (!usageWasAdmitted(m.usage)) { if (m.stopReason === "error") errorMessage = m.errorMessage ?? "Subagent provider error"; break; }
 						step++;
-						if (!nativeAcp) opts.onUsage?.(m.usage);
+						if (!nativeAcp) opts.onUsage?.(m.usage, `${m.provider}:${m.model}`);
 						opts.onAssistantMessage?.(m, step);
 						if (m.stopReason === "error") errorMessage = m.errorMessage ?? "Subagent provider error";
 					} else if (event.message.role === "toolResult") {

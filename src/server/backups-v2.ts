@@ -43,6 +43,13 @@ import type {
 import type { LibraryCatalog } from "../core/contracts/library.ts";
 import { parsePersonalProfileBody, PERSONAL_PROFILE_VERSION } from "../core/learner/personal-profile.ts";
 import { PERSONAL_PROFILE_KV_KEY } from "../store/sqlite/personal-profile.ts";
+import {
+	BACKGROUND_USAGE_KV_KEY,
+	isValidBackgroundUsagePayload,
+	mergeBackgroundUsageLedgers,
+	readBackgroundUsageLedger,
+	writeBackgroundUsageLedger,
+} from "../store/sqlite/background-usage.ts";
 import { isContextKey, validContextData, readRules, writeContext, RECEIPTS, RULES } from "../store/sqlite/tutor-context.ts";
 import {
 	canonicalBundlePathKey,
@@ -1084,6 +1091,10 @@ function validateKvStateJsonColumns(db: DatabaseSync, dbPath: string): void {
 			}
 			if (payload.updatedAt !== row.updated_at) {
 				stagedSemanticFailure(dbPath, location, "personal_profile.updatedAt disagrees with kv_state.updated_at");
+			}
+		} else if (key === BACKGROUND_USAGE_KV_KEY) {
+			if (!isStrictIsoUtcTimestamp(row.updated_at) || !isValidBackgroundUsagePayload(payload)) {
+				stagedSemanticFailure(dbPath, location, "background_usage_ledger payload or timestamp is invalid");
 			}
 		}
 	}
@@ -2950,6 +2961,11 @@ function mergeSqliteDatabasesInStaging(mergedDbPath: string, incomingDbPath: str
 					...local, share: false, expiry: incoming.expiry,
 					excluded: [...new Set([...local.excluded, ...incoming.excluded])],
 				});
+			}
+			const incBgUsage = readBackgroundUsageLedger(incomingDb);
+			if (incBgUsage.length > 0) {
+				const mergedUsage = mergeBackgroundUsageLedgers(readBackgroundUsageLedger(targetDb), incBgUsage);
+				writeBackgroundUsageLedger(targetDb, mergedUsage);
 			}
 			// Always invalidate rebuildable activity_index after merge so /activity reflects merged data cleanly.
 			targetDb.prepare("DELETE FROM kv_state WHERE key = 'activity_index'").run();

@@ -41,7 +41,7 @@ export interface DemoBuilderOptions {
 	/** Kills the run mid-model-call (2026-09 real-kill abort semantics). */
 	abortSignal?: AbortSignal;
 	/** Money channel: one call per agent step, folded into JobRecord.usage. */
-	onUsage?: (usage: Usage) => void;
+	onUsage?: (usage: Usage, actualModel?: string) => void;
 	/** Debug: raw provider-event recording key (LH_PROVIDER_EVENTS=1). */
 	chatId?: string;
 }
@@ -211,7 +211,7 @@ export async function runDemoBuilder(input: DemoBuilderInput, opts: DemoBuilderO
 			prompt,
 			maxTurns: opts.maxSteps,
 			abortSignal: opts.abortSignal,
-			onUsage: (usage) => opts.onUsage?.(usage),
+			onUsage: (usage, actualModel) => opts.onUsage?.(usage, actualModel),
 			onToolStart: (toolName) => opts.onActivity?.(toolName),
 			chatId: opts.chatId,
 		});

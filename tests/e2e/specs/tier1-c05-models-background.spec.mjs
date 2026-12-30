@@ -1,0 +1,78 @@
+import { expect, test } from "@playwright/test";
+import { bootStack, loginBrowser } from "../helpers/e2e-session.mjs";
+
+test("C05: background task toggles, allowed providers, daily limits, favorites and honest usage overview", async ({ page }) => {
+	test.setTimeout(180_000);
+	const stack = await bootStack();
+	try {
+		await loginBrowser(page, stack.baseUrl);
+		await page.goto(stack.baseUrl + "/chat/new");
+		await page.getByRole("button", { name: "Settings", exact: true }).click();
+		const dialog = page.getByTestId("settings-dialog");
+
+		// Search in German for C05 provider allowlist / fallback controls
+		await dialog.getByTestId("settings-search-input").fill("Ersatzmodelle");
+		await dialog.getByTestId("settings-result-agent.allowed-providers").locator("button").first().click();
+
+		// 1. Toggle automatic extraction off
+		const bgTasks = dialog.getByTestId("row-background-tasks");
+		await expect(bgTasks).toBeVisible();
+		const extractionToggle = bgTasks.getByTestId("toggle-bg-task-extraction");
+		await expect(extractionToggle).toHaveAttribute("aria-checked", "true");
+		await extractionToggle.click();
+		await expect(extractionToggle).toHaveAttribute("aria-checked", "false");
+
+		// 2. Enable provider allowlist restriction and toggle custom provider
+		const providersRow = dialog.getByTestId("row-allowed-providers");
+		await expect(providersRow).toBeVisible();
+		const restrictToggle = providersRow.getByTestId("toggle-restrict-background-providers");
+		await restrictToggle.click();
+		await expect(restrictToggle).toHaveAttribute("aria-checked", "true");
+		const customChip = providersRow.getByTestId("allowed-provider-custom");
+		await expect(customChip).toHaveAttribute("aria-checked", "true");
+
+		// 3. Set daily call limit and daily API USD budget
+		const callsInput = dialog.getByTestId("input-bg-daily-calls");
+		await callsInput.fill("12");
+		await callsInput.blur();
+		const budgetInput = dialog.getByTestId("input-bg-daily-budget");
+		await budgetInput.fill("2.5");
+		await budgetInput.blur();
+
+		// 4. Star a favorite model in Main Tutor slot dropdown (MenuShell portals to document.body)
+		await dialog.getByTestId("slot-model-strong").click();
+		const slotMenu = page.getByTestId("slot-model-menu-strong");
+		await expect(slotMenu).toBeVisible();
+		const favBtn = slotMenu.locator('[data-testid^="model-fav-"]').first();
+		await expect(favBtn).toBeVisible();
+		await favBtn.click();
+		await expect(favBtn).toHaveAttribute("aria-pressed", "true");
+		await page.keyboard.press("Escape");
+
+		// 5. Usage overview renders honest data (no fake USD)
+		const usageRow = dialog.getByTestId("row-usage-overview");
+		await expect(usageRow).toBeVisible();
+		await expect(usageRow).toContainText("background calls");
+		await expect(usageRow).toContainText("Known API:");
+
+		// 6. Reload and confirm all C05 settings persisted cleanly
+		await page.reload();
+		await page.getByRole("button", { name: "Settings", exact: true }).click();
+		const reloaded = page.getByTestId("settings-dialog");
+		await reloaded.getByTestId("settings-search-input").fill("Tageslimit");
+		await reloaded.getByTestId("settings-result-agent.daily-limits").locator("button").first().click();
+		await expect(reloaded.getByTestId("toggle-bg-task-extraction")).toHaveAttribute("aria-checked", "false");
+		await expect(reloaded.getByTestId("toggle-restrict-background-providers")).toHaveAttribute("aria-checked", "true");
+		await expect(reloaded.getByTestId("input-bg-daily-calls")).toHaveValue("12");
+		await expect(reloaded.getByTestId("input-bg-daily-budget")).toHaveValue("2.5");
+
+		const settingsRes = await page.request.get(stack.baseUrl + "/api/settings");
+		expect(settingsRes.ok()).toBe(true);
+		const settingsJson = await settingsRes.json();
+		expect(settingsJson.settings.models.favorites.length).toBeGreaterThanOrEqual(1);
+		expect(settingsJson.settings.agent.backgroundPolicy.dailyCallLimit).toBe(12);
+		expect(settingsJson.settings.agent.backgroundPolicy.dailyApiBudgetUsd).toBe(2.5);
+	} finally {
+		await stack.cleanup();
+	}
+});

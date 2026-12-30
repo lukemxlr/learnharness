@@ -4,8 +4,18 @@ import { markUnadmittedUsage } from "./subscription-request-cycle.ts";
 
 const POOL_KEY = Symbol.for("lh.worker-request-admission.pool.v1");
 const WRAPPED_KEY = Symbol.for("lh.worker-request-admission.wrapped.v1");
+/** Optional pre-admission guard attached to policy-managed background stream functions (C05).
+ *  Re-evaluated both while queued (on settings change) and right after permit grant,
+ *  before any provider request is dispatched. */
+export const WORKER_BEFORE_ADMIT_KEY = Symbol.for("lh.worker-request-admission.beforeAdmit.v1");
 const DEFAULT_LIMIT = 8;
-type Waiter = { state: "queued" | "active" | "cancelled"; grant: (release: () => void) => void; release?: () => void };
+type Waiter = {
+	state: "queued" | "active" | "cancelled";
+	grant: (release: () => void) => void;
+	release?: () => void;
+	checkRevoked?: () => void;
+	reject?: (error: unknown) => void;
+};
 type Pool = { getLimit: () => number; limit: number; active: number; queue: Waiter[] };
 const shared = globalThis as typeof globalThis & { [POOL_KEY]?: Pool };
 // Resolve at use time as well as across module copies; tests can replace this seam
@@ -37,15 +47,35 @@ function drain(state: Pool): void {
 		queueMicrotask(() => waiter.grant(release));
 	}
 }
-function acquire(state: Pool, grant: Waiter["grant"]): () => void {
-	const waiter: Waiter = { state: "queued", grant };
+function evictRevokedWaiters(state: Pool): void {
+	const snapshot = [...state.queue];
+	for (const waiter of snapshot) {
+		if (waiter.state !== "queued" || !waiter.checkRevoked) continue;
+		try {
+			waiter.checkRevoked();
+		} catch (error) {
+			if (waiter.state !== "queued") continue;
+			waiter.state = "cancelled";
+			const idx = state.queue.indexOf(waiter);
+			if (idx >= 0) state.queue.splice(idx, 1);
+			queueMicrotask(() => waiter.reject?.(error));
+		}
+	}
+}
+function acquire(
+	state: Pool,
+	grant: Waiter["grant"],
+	hooks?: { checkRevoked?: () => void; reject?: (error: unknown) => void },
+): () => void {
+	const waiter: Waiter = { state: "queued", grant, checkRevoked: hooks?.checkRevoked, reject: hooks?.reject };
 	state.queue.push(waiter);
 	drain(state);
 	return () => {
 		if (waiter.state === "active") waiter.release!();
 		else if (waiter.state === "queued") {
 			waiter.state = "cancelled";
-			state.queue.splice(state.queue.indexOf(waiter), 1);
+			const idx = state.queue.indexOf(waiter);
+			if (idx >= 0) state.queue.splice(idx, 1);
 		}
 	};
 }
@@ -53,7 +83,10 @@ function acquire(state: Pool, grant: Waiter["grant"]): () => void {
 /** Native ACP owns its internal model requests. Its adapter uses the same
  * FIFO pool for each observable active span, releasing it while host tools
  * run and before settling a prompt. Never reserve a second logical lane. */
-export function acquireNativeWorkerRequest(signal: AbortSignal): Promise<() => void> {
+export function acquireNativeWorkerRequest(
+	signal: AbortSignal,
+	beforeAdmit?: () => void | Promise<void>,
+): Promise<() => void> {
 	return new Promise((resolve, reject) => {
 		const cancelled = () => new DOMException("Worker model request cancelled", "AbortError");
 		if (signal.aborted) { reject(cancelled()); return; }
@@ -63,10 +96,36 @@ export function acquireNativeWorkerRequest(signal: AbortSignal): Promise<() => v
 			cancelAdmission();
 		};
 		const abort = () => { release(); reject(cancelled()); };
-		cancelAdmission = acquire(pool(), () => {
-			if (signal.aborted) { abort(); return; }
-			resolve(release);
-		});
+		cancelAdmission = acquire(
+			pool(),
+			() => {
+				if (signal.aborted) { abort(); return; }
+				void Promise.resolve()
+					.then(() => beforeAdmit?.())
+					.then(() => {
+						if (signal.aborted) { abort(); return; }
+						resolve(release);
+					})
+					.catch((err) => {
+						release();
+						reject(err);
+					});
+			},
+			beforeAdmit
+				? {
+						checkRevoked: () => {
+							const res = beforeAdmit();
+							if (res && typeof (res as Promise<void>).catch === "function") {
+								void (res as Promise<void>).catch(() => {});
+							}
+						},
+						reject: (err) => {
+							signal.removeEventListener("abort", abort);
+							reject(err);
+						},
+					}
+				: undefined,
+		);
 		signal.addEventListener("abort", abort, { once: true });
 	});
 }
@@ -77,14 +136,21 @@ export function configureWorkerRequestAdmission(getLimit: () => number): void {
 	const state = pool();
 	state.getLimit = getLimit;
 	state.limit = limit;
+	evictRevokedWaiters(state);
 	drain(state);
 }
-/** Increase drains immediately; decrease never cancels work already admitted. */
+/** Increase drains immediately; decrease never cancels work already admitted.
+ *  Queued waiters whose policy was revoked are evicted before draining permits. */
 export function refreshWorkerRequestAdmission(): void {
 	const state = pool();
 	const limit = validLimit(state.getLimit());
 	state.limit = limit;
+	evictRevokedWaiters(state);
 	drain(state);
+}
+/** Re-check all queued background waiters against current policy without changing concurrency. */
+export function recheckQueuedWorkerRequests(): void {
+	evictRevokedWaiters(pool());
 }
 
 type StreamArgs = Parameters<StreamFunction>;
@@ -124,17 +190,46 @@ class WorkerRequestStream extends AssistantMessageEventStream {
 	private readonly signal?: AbortSignal;
 	private readonly onAbort = () => this.cancel();
 
-	constructor(private readonly streamFn: StreamFunction, private readonly args: StreamArgs, private readonly owner?: AbortSignal) {
+	constructor(
+		private readonly streamFn: StreamFunction,
+		private readonly args: StreamArgs,
+		private readonly owner?: AbortSignal,
+		private readonly beforeAdmit?: () => void | Promise<void>,
+	) {
 		super();
+		const attachedGuard = (streamFn as StreamFunction & { [WORKER_BEFORE_ADMIT_KEY]?: () => void })[WORKER_BEFORE_ADMIT_KEY];
+		const runSyncGuard = attachedGuard || beforeAdmit
+			? () => {
+					attachedGuard?.();
+					if (beforeAdmit) {
+						const r = beforeAdmit();
+						if (r && typeof (r as Promise<void>).catch === "function") {
+							void (r as Promise<void>).catch(() => {});
+						}
+					}
+				}
+			: undefined;
 		this.ready = new Promise((resolve) => { this.resolveReady = resolve; });
 		this.signal = args[2]?.signal;
 		this.signal?.addEventListener("abort", this.onAbort, { once: true });
 		if (this.signal?.aborted) this.cancel();
-		else this.cancelAdmission = acquire(pool(), (release) => {
-			if (this.final) { release(); return; }
-			// acquire's cancellation function owns this same idempotent release.
-			void this.start();
-		});
+		else this.cancelAdmission = acquire(
+			pool(),
+			(release) => {
+				if (this.final) { release(); return; }
+				// acquire's cancellation function owns this same idempotent release.
+				void this.start();
+			},
+			runSyncGuard
+				? {
+						checkRevoked: runSyncGuard,
+						reject: (error) => {
+							if (!this.final) this.finish(this.failure(false, error), true);
+							this.resolveReady();
+						},
+					}
+				: undefined,
+		);
 	}
 
 	private failure(aborted: boolean, error?: unknown): AssistantMessage {
@@ -197,6 +292,13 @@ class WorkerRequestStream extends AssistantMessageEventStream {
 	private async start(): Promise<void> {
 		try {
 			if (this.final) return;
+			const attachedGuard = (this.streamFn as StreamFunction & { [WORKER_BEFORE_ADMIT_KEY]?: () => void })[WORKER_BEFORE_ADMIT_KEY];
+			attachedGuard?.();
+			await this.beforeAdmit?.();
+			if (this.final || this.signal?.aborted || this.controller.signal.aborted) {
+				if (!this.final) this.finish(this.failure(true), true);
+				return;
+			}
 			this.invoked = true;
 			const [model, context, options] = this.args;
 			if (this.owner) continuations.set(this.controller.signal, {});
@@ -315,17 +417,25 @@ class WorkerRequestStream extends AssistantMessageEventStream {
 }
 
 /** Idempotent across duplicated Next modules, with explicit shared metadata. */
-export function workerRequestStream(streamFn: StreamFunction, owner?: AbortSignal): StreamFunction {
+export function workerRequestStream(
+	streamFn: StreamFunction,
+	owner?: AbortSignal,
+	beforeAdmit?: () => void | Promise<void>,
+): StreamFunction {
 	if ((streamFn as StreamFunction & { [WRAPPED_KEY]?: boolean })[WRAPPED_KEY]) return streamFn;
-	const wrapped: StreamFunction = (...args) => new WorkerRequestStream(streamFn, args, owner);
+	const wrapped: StreamFunction = (...args) => new WorkerRequestStream(streamFn, args, owner, beforeAdmit);
 	Object.defineProperty(wrapped, WRAPPED_KEY, { value: true });
 	return wrapped;
 }
 
 /** One owner per background run, not per admitted model request. Closing the
  * scope also retires a parked child when the job exits on a tool turn. */
-export function createWorkerRequestScope(streamFn: StreamFunction, signal?: AbortSignal) {
+export function createWorkerRequestScope(
+	streamFn: StreamFunction,
+	signal?: AbortSignal,
+	beforeAdmit?: () => void | Promise<void>,
+) {
 	const scope = new AbortController();
 	const owner = signal ? AbortSignal.any([signal, scope.signal]) : scope.signal;
-	return { streamFn: workerRequestStream(streamFn, owner), close: () => scope.abort() };
+	return { streamFn: workerRequestStream(streamFn, owner, beforeAdmit), close: () => scope.abort() };
 }

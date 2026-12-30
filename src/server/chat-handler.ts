@@ -64,7 +64,8 @@ import {
 	resolveConversationSpec,
 	resolveRoleSpec,
 } from "../core/settings-resolution.ts";
-import { modelsNotConfigured, providerKeyMissing as providerKeyMissingEnvelope, ROLE_SLOT, type ModelSlotName, type ProviderKeyMissing } from "../core/settings.ts";
+import { modelsNotConfigured, ModelsNotConfiguredError, providerKeyMissing as providerKeyMissingEnvelope, ROLE_SLOT, type ModelSlotName, type ProviderKeyMissing } from "../core/settings.ts";
+import { createGuardedBackgroundEngine, isAutomaticBackgroundRoleAllowed } from "./background-policy.ts";
 import { beginTurn, endTurn, isTurnRunning } from "./turn-liveness.ts";
 import { claimPreparingTurn, type TurnPreparation } from "./turn-preparation.ts";
 import { applyParkedDismissal } from "./dismissal-park.ts";
@@ -217,8 +218,10 @@ export const extraction = createExtractionPipeline({
 	// role override → slot → NOTHING — read FRESH per stage call; an empty
 	// chain flows through as undefined and the pipeline refuses the run
 	// with the typed ModelsNotConfiguredError. Direct test values still win.
+	// Manual extraction stays permitted even when automatic extraction is off,
+	// while still enforcing C05 provider allowlist, fallbacks, and daily limits.
 	engineFor: (role) =>
-		resolveEngine(role),
+		resolveEngine(role, false),
 	// Key-presence gate (provider-key interlude, 2026-09-25): same check
 	// the job runner gets — a stage engine whose provider key is gone
 	// refuses BEFORE any batch runs (the typed throw), never mid-run.
@@ -242,9 +245,13 @@ setTurnRunner(async (chatId, input) => {
  *  the chain (role override → slot → NOTHING) may end empty, and undefined
  *  flows through to the per-need refusal gates (runner/extraction), read
  *  FRESH so a settings PUT between dispatch and spawn lands. */
-function resolveEngine(role: ModelRole): PiEngine | undefined {
-	const spec = resolveRoleSpec(role, stores.settingsStore.readSettings());
-	return spec ? piEngineForSpec(spec, true, undefined, retentionForSlot(ROLE_SLOT[role])) : undefined;
+function resolveEngine(role: ModelRole, automatic = true): PiEngine | undefined {
+	try {
+		return createGuardedBackgroundEngine(role, { automatic, background: true });
+	} catch (err) {
+		if (err instanceof ModelsNotConfiguredError) return undefined;
+		throw err;
+	}
 }
 
 /** Slot policy is independent of model overrides. Read fresh per operation,
@@ -1240,7 +1247,12 @@ export async function handleChatInput(
 				// PRACTICE (owner, 2026-10-04): practice sessions write nothing —
 				// no extraction, no graph, no coverage (v1: the session itself
 				// is the deliverable).
-				if ((!requestCycle || requestCycle.dispatched) && record.kind !== "practice" && extractionEnabled(effective.graph)) {
+				if (
+					(!requestCycle || requestCycle.dispatched) &&
+					record.kind !== "practice" &&
+					extractionEnabled(effective.graph) &&
+					isAutomaticBackgroundRoleAllowed("extractor")
+				) {
 					// Fresh per-turn read of the graph section's chunk budget
 					// (extraction-UX redesign, 2026-09-24): the trigger compares
 					// against it and the pipeline's batches share it.

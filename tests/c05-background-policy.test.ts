@@ -1,0 +1,466 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { after, beforeEach, describe, it } from "node:test";
+import { normalizeContext, type Api, type AssistantMessage, type Model, type StreamFunction } from "@earendil-works/pi-ai";
+import { AssistantMessageEventStream } from "@earendil-works/pi-ai/utils/event-stream";
+
+const TEST_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), "lh-c05-policy-"));
+const DATA_DIR = path.join(TEST_ROOT, "profile");
+const AUTH_FILE = path.join(TEST_ROOT, "auth.json");
+fs.mkdirSync(DATA_DIR, { recursive: true });
+process.env.LH_DATA_DIR = DATA_DIR;
+process.env.LH_AUTH_FILE = AUTH_FILE;
+process.env.LH_IGNORE_ENV_KEYS = "1";
+(process.env as Record<string, string | undefined>).NODE_ENV = "test";
+
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { stores } = await import("../src/server/stores.ts");
+const { saveKey } = await import("../src/server/keys.ts");
+const { persistCustomAuth } = await import("../src/server/custom-provider-auth.ts");
+const { syncCustomProvider } = await import("../src/server/custom-provider.ts");
+const { closeAppDb, withAppTransaction } = await import("../src/store/sqlite/db.ts");
+const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
+const {
+	BACKGROUND_USAGE_KV_KEY,
+	isValidBackgroundUsagePayload,
+	mergeBackgroundUsageLedgers,
+	readBackgroundUsageLedger,
+} = await import("../src/store/sqlite/background-usage.ts");
+const {
+	BackgroundPolicyBlockedError,
+	buildModelUsageOverview,
+	createGuardedBackgroundEngine,
+	recordBackgroundUsage,
+	specSupportsVision,
+} = await import("../src/server/background-policy.ts");
+const { VisionCapabilityRequiredError } = await import("../src/server/role-engine.ts");
+const {
+	configureWorkerRequestAdmission,
+	createWorkerRequestScope,
+	refreshWorkerRequestAdmission,
+} = await import("../src/agent/worker-request-admission.ts");
+const { buildSettingsCatalog, searchSettingsCatalog } = await import("../src/core/settings-catalog.ts");
+const { parseAgentSettingsBody, parseModelsSettingsBody } = await import("../src/server/settings-body.ts");
+const { GET: usageGet } = await import("../app/api/models/usage/route.ts");
+const { PUT: settingsPut } = await import("../app/api/settings/[section]/route.ts");
+
+bootstrapProfileStorage(DATA_DIR);
+
+const CRED_BINDING = "11223344556677889900aabbccddeeff";
+const CUSTOM_URL = "http://127.0.0.1:19999/v1";
+
+function setupProviders(customImage = false) {
+	saveKey("OPENAI_API_KEY", "sk-test-c05-openai-123456");
+	saveKey("ANTHROPIC_API_KEY", "sk-ant-test-c05-anthropic-123456");
+	persistCustomAuth({ version: 1, id: CRED_BINDING, baseUrl: CUSTOM_URL, authMode: "keyless" }, undefined);
+	stores.settingsStore.writeSettings({
+		version: 2,
+		customProvider: {
+			baseUrl: CUSTOM_URL,
+			authMode: "keyless",
+			credentialBindingId: CRED_BINDING,
+			models: [
+				{ id: "local-text", reasoning: false },
+				{ id: "local-vision", image: customImage, reasoning: false },
+			],
+		},
+		models: {
+			strong: { model: { provider: "openai", id: "gpt-4o-mini" } },
+			cheap: { model: { provider: "openai", id: "gpt-4o-mini" } },
+			vision: { model: { provider: "custom", id: "local-vision" } },
+		},
+	});
+	syncCustomProvider();
+}
+
+function clearLedger() {
+	withAppTransaction((db) => {
+		db.prepare("DELETE FROM kv_state WHERE key = ?").run(BACKGROUND_USAGE_KV_KEY);
+	});
+}
+
+function fakeModel(provider: string, id: string, image = false): Model<Api> {
+	return {
+		id,
+		name: id,
+		api: "openai-completions",
+		provider,
+		baseUrl: "http://127.0.0.1:1",
+		reasoning: false,
+		input: image ? ["text", "image"] : ["text"],
+		cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 },
+		contextWindow: 8192,
+		maxTokens: 1024,
+	};
+}
+
+function okMessage(model: Model<Api>, text: string, input = 1000, output = 500): AssistantMessage {
+	return {
+		role: "assistant",
+		api: model.api,
+		provider: model.provider,
+		model: model.id,
+		content: [{ type: "text", text }],
+		timestamp: Date.now(),
+		usage: {
+			input,
+			output,
+			cacheRead: 0,
+			cacheWrite: 0,
+			totalTokens: input + output,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		},
+		stopReason: "stop",
+	};
+}
+
+beforeEach(() => {
+	clearLedger();
+	setupProviders(false);
+	configureWorkerRequestAdmission(() => 8);
+});
+
+after(() => {
+	configureWorkerRequestAdmission(() => 8);
+	closeAppDb();
+	releaseAllProfileLocks();
+	fs.rmSync(TEST_ROOT, { recursive: true, force: true });
+});
+
+describe("C05 · models, background tasks, fallbacks, limits & usage", () => {
+	it("validates backgroundPolicy and models.favorites strictly and round-trips through PUT /api/settings", async () => {
+		const badPolicy = parseAgentSettingsBody({ backgroundPolicy: { dailyCallLimit: 0 } });
+		assert.equal(badPolicy.ok, false);
+		const badBudget = parseAgentSettingsBody({ backgroundPolicy: { dailyApiBudgetUsd: -5 } });
+		assert.equal(badBudget.ok, false);
+		const badRole = parseAgentSettingsBody({
+			backgroundPolicy: { fallbacks: { unknownRole: [{ provider: "openai", id: "gpt-4o-mini" }] } },
+		});
+		assert.equal(badRole.ok, false);
+		const badFavs = parseModelsSettingsBody({ favorites: [{ provider: "", id: "x" }] });
+		assert.equal(badFavs.ok, false);
+
+		const agentRes = await settingsPut(
+			new Request("http://127.0.0.1:3000/api/settings/agent", {
+				method: "PUT",
+				headers: { "content-type": "application/json", "x-lh-track-recent": "1" },
+				body: JSON.stringify({
+					backgroundPolicy: {
+						allowedProviders: ["openai", "custom"],
+						autoTasks: { extraction: false },
+						dailyCallLimit: 25,
+						dailyApiBudgetUsd: 1.5,
+						fallbacks: {
+							researcher: [{ provider: "custom", id: "local-text" }],
+						},
+					},
+				}),
+			}),
+			{ params: Promise.resolve({ section: "agent" }) },
+		);
+		assert.equal(agentRes.status, 200);
+		const stored = stores.settingsStore.readSettings();
+		assert.deepEqual(stored?.agent?.backgroundPolicy?.allowedProviders, ["openai", "custom"]);
+		assert.equal(stored?.agent?.backgroundPolicy?.autoTasks?.extraction, false);
+		assert.equal(stored?.agent?.backgroundPolicy?.dailyCallLimit, 25);
+		assert.equal(stored?.agent?.backgroundPolicy?.dailyApiBudgetUsd, 1.5);
+		assert.equal(stored?.agent?.backgroundPolicy?.fallbacks?.researcher?.[0]?.id, "local-text");
+
+		const modelsRes = await settingsPut(
+			new Request("http://127.0.0.1:3000/api/settings/models", {
+				method: "PUT",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({
+					strong: { model: { provider: "openai", id: "gpt-4o-mini" } },
+					favorites: [{ provider: "openai", id: "gpt-4o-mini" }],
+				}),
+			}),
+			{ params: Promise.resolve({ section: "models" }) },
+		);
+		assert.equal(modelsRes.status, 200);
+		assert.deepEqual(stores.settingsStore.readSettings()?.models?.favorites, [
+			{ provider: "openai", id: "gpt-4o-mini" },
+		]);
+
+		// C01 settings search discovers all C05 targets in DE & EN
+		const catalog = buildSettingsCatalog({ enabledPluginIds: [] });
+		const deHit = searchSettingsCatalog(catalog, "Ersatzmodelle Anbieter");
+		assert.ok(deHit.some((h) => h.entry.id === "agent.allowed-providers"));
+		const limitHit = searchSettingsCatalog(catalog, "Tageslimit Hintergrundaufgaben");
+		assert.ok(limitHit.some((h) => h.entry.id === "agent.daily-limits"));
+		const usageHit = searchSettingsCatalog(catalog, "Verbrauch Kosten Modell");
+		assert.ok(usageHit.some((h) => h.entry.id === "agent.usage-overview"));
+	});
+
+	it("prevents a queued background request from calling the provider when revoked while waiting in the queue", async () => {
+		// Restrict pool to 1 concurrent background request so request #2 genuinely waits in FIFO queue.
+		let concurrency = 1;
+		configureWorkerRequestAdmission(() => concurrency);
+
+		let releaseBlocker!: () => void;
+		const blockerStarted = new Promise<void>((resolve) => {
+			const blockerStream: StreamFunction = (model) => {
+				resolve();
+				const s = new AssistantMessageEventStream();
+				new Promise<void>((r) => {
+					releaseBlocker = r;
+				}).then(() => {
+					const msg = okMessage(model, "blocker done");
+					s.push({ type: "done", reason: "stop", message: msg });
+					s.end(msg);
+				});
+				return s;
+			};
+			const blockerScope = createWorkerRequestScope(blockerStream);
+			const s1 = blockerScope.streamFn(fakeModel("openai", "gpt-4o-mini"), normalizeContext({ messages: [] }), {});
+			void s1.result();
+		});
+		await blockerStarted;
+
+		let providerCalls = 0;
+		const guarded = createGuardedBackgroundEngine("researcher", {
+			automatic: true,
+			background: true,
+			createEngine: (spec) => {
+				const m = fakeModel(spec.provider, spec.id);
+				return {
+					model: m,
+					level: "off",
+					streamFn: () => {
+						providerCalls += 1;
+						const s = new AssistantMessageEventStream();
+						const msg = okMessage(m, "should never run");
+						s.push({ type: "done", reason: "stop", message: msg });
+						s.end(msg);
+						return s;
+					},
+				};
+			},
+		});
+
+		const queuedScope = createWorkerRequestScope(guarded.streamFn);
+		const queuedStream = queuedScope.streamFn(guarded.model, normalizeContext({ messages: [] }), {});
+
+		// Revoke automatic research WHILE request #2 is sitting in the FIFO queue!
+		const current = stores.settingsStore.readSettings()!;
+		stores.settingsStore.writeSettings({
+			...current,
+			agent: {
+				...current.agent,
+				backgroundPolicy: { autoTasks: { research: false } },
+			},
+		});
+		refreshWorkerRequestAdmission();
+
+		releaseBlocker();
+		const finalMsg = await queuedStream.result();
+		assert.equal(finalMsg.stopReason, "error");
+		assert.match(finalMsg.errorMessage ?? "", /disabled/i);
+		assert.equal(providerCalls, 0, "revoked queued request must never invoke provider");
+	});
+
+	it("never lets a blocked provider jump in as fallback, skips it to next allowed fallback, and records provenance", async () => {
+		const current = stores.settingsStore.readSettings()!;
+		stores.settingsStore.writeSettings({
+			...current,
+			agent: {
+				...current.agent,
+				backgroundPolicy: {
+					allowedProviders: ["openai", "custom"], // anthropic is explicitly BLOCKED
+					fallbacks: {
+						researcher: [
+							{ provider: "anthropic", id: "claude-sonnet-4-5" },
+							{ provider: "custom", id: "local-text" },
+						],
+					},
+				},
+			},
+		});
+
+		const attempted: string[] = [];
+		const guarded = createGuardedBackgroundEngine("researcher", {
+			automatic: true,
+			background: true,
+			createEngine: (spec) => {
+				const m = fakeModel(spec.provider, spec.id);
+				return {
+					model: m,
+					level: "off",
+					streamFn: () => {
+						attempted.push(`${spec.provider}:${spec.id}`);
+						const s = new AssistantMessageEventStream();
+						if (spec.provider === "openai") {
+							const errMsg: AssistantMessage = {
+								...okMessage(m, ""),
+								stopReason: "error",
+								errorMessage: "simulated upstream 503",
+							};
+							s.push({ type: "error", reason: "error", error: errMsg });
+							s.end(errMsg);
+							return s;
+						}
+						const msg = okMessage(m, "fallback answer", 250, 120);
+						s.push({ type: "done", reason: "stop", message: msg });
+						s.end(msg);
+						return s;
+					},
+				};
+			},
+		});
+
+		const result = await guarded.streamFn(guarded.model, normalizeContext({ messages: [] }), {}).result();
+		assert.equal(result.stopReason, "stop");
+		assert.equal(result.provider, "custom");
+		assert.equal(result.model, "local-text");
+		assert.deepEqual(attempted, ["openai:gpt-4o-mini", "custom:local-text"]);
+		assert.equal(attempted.some((id) => id.startsWith("anthropic:")), false, "blocked provider must NEVER run");
+
+		const ledger = withAppTransaction((db) => readBackgroundUsageLedger(db));
+		assert.equal(ledger.length, 1);
+		assert.equal(ledger[0]?.model, "custom:local-text");
+		assert.equal(ledger[0]?.fallbackFrom, "openai:gpt-4o-mini");
+
+		// When ALL configured candidates belong to blocked providers, fail closed with BackgroundPolicyBlockedError.
+		stores.settingsStore.writeSettings({
+			...current,
+			agent: {
+				...current.agent,
+				backgroundPolicy: {
+					allowedProviders: ["anthropic"], // neither openai primary nor custom fallback allowed
+					fallbacks: { researcher: [{ provider: "custom", id: "local-text" }] },
+				},
+			},
+		});
+		assert.throws(
+			() => createGuardedBackgroundEngine("researcher", { automatic: true, background: true }),
+			(err: unknown) => err instanceof BackgroundPolicyBlockedError && err.code === "provider_blocked",
+		);
+	});
+
+	it("enforces declared vision capability on local/custom models honestly", () => {
+		setupProviders(false);
+		const record = stores.settingsStore.readSettings();
+		assert.equal(specSupportsVision({ provider: "custom", id: "local-vision" }, record), false);
+		assert.throws(
+			() => createGuardedBackgroundEngine("examGrader", { automatic: false, requireVision: true, model: { provider: "custom", id: "local-vision" } }),
+			(err: unknown) => err instanceof VisionCapabilityRequiredError,
+		);
+
+		setupProviders(true);
+		const recordWithVision = stores.settingsStore.readSettings();
+		assert.equal(specSupportsVision({ provider: "custom", id: "local-vision" }, recordWithVision), true);
+	});
+
+	it("enforces daily call limits and API USD budget without fabricating subscription or local costs", async () => {
+		const current = stores.settingsStore.readSettings()!;
+		stores.settingsStore.writeSettings({
+			...current,
+			agent: {
+				...current.agent,
+				backgroundPolicy: {
+					dailyCallLimit: 3,
+					dailyApiBudgetUsd: 0.0001,
+				},
+			},
+		});
+
+		// Record 1 priced API call (openai:gpt-4o-mini) exceeding $0.0001, and 1 subscription call (chatgpt).
+		recordBackgroundUsage({
+			role: "researcher",
+			category: "research",
+			model: "openai:gpt-4o-mini",
+			automatic: true,
+			inputTokens: 5000,
+			outputTokens: 2000,
+		});
+		recordBackgroundUsage({
+			role: "memoryCurator",
+			category: "memoryCurator",
+			model: "chatgpt:gpt-5",
+			automatic: true,
+			inputTokens: 2000,
+			outputTokens: 800,
+		});
+
+		// API model is now blocked by dailyApiBudgetUsd
+		assert.throws(
+			() => createGuardedBackgroundEngine("researcher", { automatic: true }),
+			(err: unknown) => err instanceof BackgroundPolicyBlockedError && err.code === "budget_limit",
+		);
+
+		// Local/custom model is NOT blocked by API USD budget (still has 1 call remaining out of 3)
+		const localEngine = createGuardedBackgroundEngine("researcher", {
+			automatic: true,
+			model: { provider: "custom", id: "local-text" },
+		});
+		assert.equal(localEngine.model.provider, "custom");
+
+		// Record 3rd call -> now dailyCallLimit (3/3) blocks even local/custom models!
+		recordBackgroundUsage({
+			role: "demoBuilder",
+			category: "demo",
+			model: "custom:local-text",
+			automatic: true,
+			inputTokens: 100,
+			outputTokens: 50,
+		});
+		assert.throws(
+			() =>
+				createGuardedBackgroundEngine("researcher", {
+					automatic: true,
+					model: { provider: "custom", id: "local-text" },
+				}),
+			(err: unknown) => err instanceof BackgroundPolicyBlockedError && err.code === "call_limit",
+		);
+
+		// Verify GET /api/models/usage exposes honest breakdown (known API USD vs null for subscription & local)
+		const res = await usageGet();
+		assert.equal(res.status, 200);
+		assert.equal(res.headers.get("cache-control"), "no-store");
+		const overview = buildModelUsageOverview();
+		assert.equal(overview.today.calls, 3);
+		assert.equal(overview.today.subscriptionCalls, 1);
+		assert.equal(overview.today.unpricedCalls, 1);
+		assert.ok(overview.today.knownApiUsd > 0);
+		assert.equal(overview.today.limits.callLimitReached, true);
+		assert.equal(overview.today.limits.budgetLimitReached, true);
+		const subModel = overview.byModel.find((m) => m.model === "chatgpt:gpt-5");
+		assert.equal(subModel?.billing, "subscription");
+		assert.equal(subModel?.knownApiUsd, null, "subscription costs must remain open (null), never invented");
+		const localModel = overview.byModel.find((m) => m.model === "custom:local-text");
+		assert.equal(localModel?.billing, "local_or_unpriced");
+		assert.equal(localModel?.knownApiUsd, null);
+	});
+
+	it("validates and merges background usage ledgers cleanly for V2 backups", () => {
+		const a = {
+			id: "e1",
+			at: "2026-12-30T10:00:00.000Z",
+			day: "2026-12-30",
+			role: "researcher",
+			category: "research" as const,
+			model: "openai:gpt-4o-mini",
+			automatic: true,
+		};
+		const b = {
+			id: "e2",
+			at: "2026-12-30T11:00:00.000Z",
+			day: "2026-12-30",
+			role: "memoryCurator",
+			category: "memoryCurator" as const,
+			model: "custom:local-text",
+			fallbackFrom: "openai:gpt-4o-mini",
+			automatic: true,
+		};
+		assert.equal(isValidBackgroundUsagePayload({ version: 1, entries: [a, b] }), true);
+		assert.equal(isValidBackgroundUsagePayload({ version: 2, entries: [a] }), false);
+		assert.equal(isValidBackgroundUsagePayload({ version: 1, entries: [{ id: "" }] }), false);
+		const merged = mergeBackgroundUsageLedgers([a], [a, b]);
+		assert.deepEqual(
+			merged.map((e) => e.id),
+			["e1", "e2"],
+		);
+	});
+});

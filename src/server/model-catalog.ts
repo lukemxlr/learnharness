@@ -420,6 +420,7 @@ export function clampModelsLevels(settings: ModelsSettings): ModelsSettings {
 					}
 				: slot;
 	}
+	if (settings.favorites?.length) out.favorites = settings.favorites;
 	return out;
 }
 

@@ -505,6 +505,73 @@ export const SETTINGS_CATALOG: readonly SettingsTargetEntry[] = [
 		advanced: true,
 	},
 	{
+		id: "agent.background-tasks",
+		section: "agent",
+		sectionLabel: "AI & Tools",
+		label: "Automatic background tasks",
+		description: "Choose which AI background tasks may run automatically without widening document permissions.",
+		domTarget: "row-background-tasks",
+		keywords: [
+			"background", "tasks", "auto", "automatic", "extraction", "curator", "research", "demo", "visual", "pdf",
+			"hintergrund", "hintergrundaufgaben", "automatisch", "aufgaben", "kurator", "extraktion",
+		],
+		questions: [
+			"Welche KI-Hintergrundaufgaben dürfen automatisch laufen?",
+			"Disable automatic background AI tasks",
+		],
+		defaultSummary: "Enabled per task",
+	},
+	{
+		id: "agent.allowed-providers",
+		section: "agent",
+		sectionLabel: "AI & Tools",
+		label: "Allowed providers & fallbacks",
+		description: "Restrict which AI providers may run background tasks or act as fallback models.",
+		domTarget: "row-allowed-providers",
+		keywords: [
+			"provider", "providers", "allowlist", "allowed", "fallback", "fallbacks", "block", "blocked", "background",
+			"anbieter", "erlaubt", "gesperrt", "ersatzmodell", "ersatzmodelle", "fallback", "ausfall",
+		],
+		questions: [
+			"Welche Anbieter dürfen für Hintergrundaufgaben und Ersatzmodelle einspringen?",
+			"Block a provider from background tasks and fallbacks",
+		],
+		defaultSummary: "All connected providers",
+	},
+	{
+		id: "agent.daily-limits",
+		section: "agent",
+		sectionLabel: "AI & Tools",
+		label: "Daily background limits",
+		description: "Limit daily background calls and known API USD spend (subscriptions and CLIs count toward calls only).",
+		domTarget: "row-daily-limits",
+		keywords: [
+			"limit", "limits", "daily", "budget", "usd", "cost", "cap", "quota", "background",
+			"tageslimit", "limits", "nutzungslimit", "kosten", "budget", "ausgaben", "aufrufe",
+		],
+		questions: [
+			"Wie setze ich ein Tageslimit oder Kostenlimit für Hintergrundaufgaben?",
+			"Set daily call limit or API budget for background tasks",
+		],
+		defaultSummary: "Unlimited",
+	},
+	{
+		id: "agent.usage-overview",
+		section: "agent",
+		sectionLabel: "AI & Tools",
+		label: "Usage & cost overview",
+		description: "Inspect tokens, executed models, fallbacks, known API costs, and subscription/CLI runs by task.",
+		domTarget: "row-usage-overview",
+		keywords: [
+			"usage", "cost", "costs", "spend", "tokens", "billing", "subscription", "cli", "model",
+			"verbrauch", "kosten", "ausgaben", "abo", "tokens", "modell", "übersicht",
+		],
+		questions: [
+			"Wo sehe ich Verbrauch, genutzte Modelle und Kosten?",
+			"View AI usage, executed models, and API costs",
+		],
+	},
+	{
 		id: "agent.file-access",
 		section: "agent",
 		sectionLabel: "AI & Tools",
@@ -1232,6 +1299,29 @@ export function diffChangedSettingIds(
 	);
 	check("agent.role-models", prev?.agent?.models, next.agent?.models);
 	check("agent.worker-concurrency", prev?.agent?.workerRequestConcurrency, next.agent?.workerRequestConcurrency);
+	check("agent.background-tasks", prev?.agent?.backgroundPolicy?.autoTasks, next.agent?.backgroundPolicy?.autoTasks);
+	check(
+		"agent.allowed-providers",
+		{
+			allowedProviders: prev?.agent?.backgroundPolicy?.allowedProviders,
+			fallbacks: prev?.agent?.backgroundPolicy?.fallbacks,
+		},
+		{
+			allowedProviders: next.agent?.backgroundPolicy?.allowedProviders,
+			fallbacks: next.agent?.backgroundPolicy?.fallbacks,
+		},
+	);
+	check(
+		"agent.daily-limits",
+		{
+			dailyCallLimit: prev?.agent?.backgroundPolicy?.dailyCallLimit,
+			dailyApiBudgetUsd: prev?.agent?.backgroundPolicy?.dailyApiBudgetUsd,
+		},
+		{
+			dailyCallLimit: next.agent?.backgroundPolicy?.dailyCallLimit,
+			dailyApiBudgetUsd: next.agent?.backgroundPolicy?.dailyApiBudgetUsd,
+		},
+	);
 	check("agent.file-access", prev?.agent?.fileAccess, next.agent?.fileAccess);
 	check("agent.compaction", prev?.compaction, next.compaction);
 	check("agent.prompts", prev?.agent?.prompts, next.agent?.prompts);

@@ -63,18 +63,21 @@ import { PromptSegmentDialog, type PromptDeleteOutcome, type PromptSaveOutcome }
 import { PromptSegmentRow, promptSegmentName } from "./prompt-segment-row";
 import type React from "react";
 import {
+	BACKGROUND_MODEL_ROLES,
 	COMPACTION_THRESHOLD_FLOOR,
-	EXAM_PLATFORM_MODEL_ROLES,
+	MAX_FAVORITE_MODELS,
+	MAX_ROLE_FALLBACKS,
 	MODEL_SLOTS,
 	ROLE_SLOT,
 	SEARCH_ENGINES,
 	resolveSettings,
 	isFileAccessFolder,
 	type AgentSettings,
+	type BackgroundModelRole,
 	type CompactionSettings,
-	type ExamPlatformModelRole,
 	type GraphSettings,
 	type LearnerMemorySettings,
+	type ModelCatalogEntry,
 	type ModelSlotName,
 	type ModelsSettings,
 	type RoleModelOverride,
@@ -85,6 +88,7 @@ import { prettyModel } from "@/components/usage-format";
 import { cn } from "@/lib/utils";
 import { SettingsGroup, SettingsRow, SettingsMenuTrigger, SettingsSegmentedControl, Toggle, CommitInput } from "./controls.tsx";
 import { ModelMenuList, ThinkingMenuList } from "./model-menu";
+import { BackgroundPolicyPanel, composeBackgroundPolicy } from "./background-policy-panel";
 import { ChatGPTBackgroundAccess } from "./chatgpt-connection";
 import { NativeSubscriptionBackgroundAccess } from "./subscription-connections";
 
@@ -103,17 +107,23 @@ const TOOL_META: Record<(typeof TOGGLE_TOOLS)[number], { label: string; hint: st
 	pdf: { label: "PDF & document reading", hint: "Inspect uploaded syllabi, slides, and worksheets" },
 };
 
-const EXAM_ROLE_META: Record<ExamPlatformModelRole, { label: string; hint: string }> = {
+const ROLE_META: Record<BackgroundModelRole, { label: string; hint: string; vision?: boolean }> = {
+	researcher: { label: "Web Research", hint: "Searches references and summarizes sources in the background" },
+	demoBuilder: { label: "Interactive Demos", hint: "Creates interactive HTML/JS explanations and simulations" },
+	visualMaker: { label: "Visual Diagrams", hint: "Generates SVG diagrams and visual explanations", vision: true },
+	sideQuestion: { label: "Side Questions", hint: "Answers inline side questions beside the main lesson" },
+	extractor: { label: "Knowledge Graph Extractor", hint: "Extracts propositions and concepts from sessions & notes" },
+	auditor: { label: "Knowledge Graph Auditor", hint: "Verifies and reconciles extracted knowledge graph links" },
 	memoryCurator: { label: "Learning Profile Curator", hint: "Summarizes study patterns and topics to improve" },
 	memoryReevaluator: { label: "Assessment Re-checker", hint: "Re-evaluates learning history entries when you ask" },
 	scopeArchitect: { label: "Study Plan Setup", hint: "Builds study plans and clarifying questions from your syllabus" },
 	examGenerator: { label: "Practice Exam Generator", hint: "Creates realistic practice exams and grading rubrics" },
-	examGrader: { label: "Practice Exam Grader", hint: "Grades typed answers and handwritten GoodNotes PDFs" },
+	examGrader: { label: "Practice Exam Grader", hint: "Grades typed answers and handwritten GoodNotes PDFs", vision: true },
 };
 
 export function composeRoleOverride(
 	agent: AgentSettings | undefined,
-	role: ExamPlatformModelRole,
+	role: BackgroundModelRole,
 	override: RoleModelOverride | null,
 ): AgentSettings {
 	const models = { ...(agent?.models ?? {}) };
@@ -123,6 +133,21 @@ export function composeRoleOverride(
 		models[role] = override;
 	}
 	return { ...agent, models };
+}
+
+export function composeFavoriteModelToggle(
+	models: ModelsSettings | undefined,
+	entry: Pick<ModelCatalogEntry, "provider" | "id">,
+): ModelsSettings {
+	const current = models?.favorites ?? [];
+	const exists = current.some((f) => f.provider === entry.provider && f.id === entry.id);
+	const nextFavorites = exists
+		? current.filter((f) => !(f.provider === entry.provider && f.id === entry.id))
+		: [{ provider: entry.provider, id: entry.id }, ...current].slice(0, MAX_FAVORITE_MODELS);
+	const next = { ...models };
+	if (nextFavorites.length) next.favorites = nextFavorites;
+	else delete next.favorites;
+	return next;
 }
 
 /** The owner's final toggleable-tool list (confirm with the user before
@@ -452,15 +477,15 @@ export function AgentSection({
 	/** One open dropdown for the whole section: which slot (or the search
 	 *  row), which kind. */
 	const [openMenu, setOpenMenu] = useState<{
-		target: ModelSlotName | ExamPlatformModelRole | "search";
-		kind: "model" | "thinking" | "engine" | "cache" | "slot";
+		target: ModelSlotName | BackgroundModelRole | "search";
+		kind: "model" | "thinking" | "engine" | "cache" | "slot" | "fallback";
 	} | null>(null);
 	const [advancedModels, setAdvancedModels] = useState(false);
 	const [roleModelsOpen, setRoleModelsOpen] = useState(false);
 	const advancedModelsDetailsRef = useRef<HTMLDetailsElement | null>(null);
 	const advancedSystemDetailsRef = useRef<HTMLDetailsElement | null>(null);
 	const [workerConcurrencyError, setWorkerConcurrencyError] = useState<string | null>(null);
-	const menuAnchorRef = useRef<HTMLSpanElement>(null);
+	const menuAnchorRef = useRef<HTMLDivElement & HTMLSpanElement>(null);
 	const interactions = useInteractionLayers();
 	const discovery = useSettingsDiscovery();
 
@@ -892,6 +917,8 @@ export function AgentSection({
 											effectiveId={modelId}
 											effectiveProvider={provider}
 											vision={slot === "vision"}
+											favorites={models?.favorites}
+											onToggleFavorite={(entry) => onModelsChange(composeFavoriteModelToggle(models, entry))}
 											onPick={(entry) => {
 												const next = populateLevel(thinking || undefined, entry.supportedLevels);
 												onModelsChange(composeSlotModel(models, slot, entry.provider, entry.id, next));
@@ -943,9 +970,9 @@ export function AgentSection({
 					{roleModelsOpen && (
 						<div data-testid="exam-role-models" className="mt-2 flex flex-col gap-2 rounded-xl border border-border/60 bg-muted/20 p-3">
 							<p className="text-xs text-muted-foreground">
-								Each study and exam assistant uses Main Tutor or Fast Assistants above by default. Override any role below if needed.
+								Each background and study assistant inherits its slot above by default. Override any role or configure ordered fallback models below.
 							</p>
-							{EXAM_PLATFORM_MODEL_ROLES.map((role) => {
+							{BACKGROUND_MODEL_ROLES.map((role) => {
 								const override = agent?.models?.[role];
 								const defaultSlot = ROLE_SLOT[role];
 								const activeSlot = override?.slot ?? defaultSlot;
@@ -954,6 +981,8 @@ export function AgentSection({
 								const chosen = coord ? catalog?.find((m) => m.id === coord.id && m.provider === coord.provider) : undefined;
 								const levels = chosen ? chosen.supportedLevels : THINKING_LEVELS;
 								const roleMenu = openMenu?.target === role ? openMenu.kind : null;
+								const fallbacks = agent?.backgroundPolicy?.fallbacks?.[role] ?? [];
+								const meta = ROLE_META[role];
 								const modeLabel = explicitModel
 									? prettyModel(explicitModel.id)
 									: override?.slot
@@ -962,54 +991,98 @@ export function AgentSection({
 								return (
 									<SettingsRow
 										key={role}
-										label={EXAM_ROLE_META[role].label}
-										hint={EXAM_ROLE_META[role].hint}
+										label={meta.label}
+										hint={meta.hint}
 										testid={`role-row-${role}`}
 									>
-										<span
+										<div
 											ref={roleMenu ? menuAnchorRef : undefined}
-											className="relative flex flex-wrap items-center justify-end gap-1.5"
+											className="relative flex flex-col items-end gap-1.5"
 										>
-											<MenuTrigger
-												value={override?.slot ? SLOT_META[override.slot].label : ""}
-												emptyLabel={explicitModel ? "Custom" : `Default (${SLOT_META[defaultSlot].label})`}
-												ariaLabel={`${EXAM_ROLE_META[role].label} slot`}
-												testid={`role-slot-${role}`}
-												open={roleMenu === "slot"}
-												onClick={() => setOpenMenu(roleMenu === "slot" ? null : { target: role, kind: "slot" })}
-												widthClass="min-w-28"
-											/>
-											<MenuTrigger
-												value={explicitModel ? prettyModel(explicitModel.id) : ""}
-												hint={explicitModel ? `${explicitModel.provider}:${explicitModel.id}` : modeLabel}
-												emptyLabel="Specific model…"
-												ariaLabel={`${EXAM_ROLE_META[role].label} model`}
-												testid={`role-model-${role}`}
-												open={roleMenu === "model"}
-												onClick={() => setOpenMenu(roleMenu === "model" ? null : { target: role, kind: "model" })}
-												widthClass="min-w-28"
-											/>
-											<MenuTrigger
-												value={override?.thinkingLevel ?? ""}
-												emptyLabel="Auto"
-												ariaLabel={`${EXAM_ROLE_META[role].label} thinking`}
-												testid={`role-thinking-${role}`}
-												open={roleMenu === "thinking"}
-												onClick={() => setOpenMenu(roleMenu === "thinking" ? null : { target: role, kind: "thinking" })}
-												widthClass="w-20"
-											/>
-											{override && (
-												<button
-													type="button"
-													data-testid={`role-reset-${role}`}
-													onClick={() => {
-														void onSectionChange(composeRoleOverride(agent, role, null));
-														setOpenMenu(null);
-													}}
-													className="rounded-sm px-1.5 py-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
-												>
-													Reset
-												</button>
+											<span className="flex flex-wrap items-center justify-end gap-1.5">
+												<MenuTrigger
+													value={override?.slot ? SLOT_META[override.slot].label : ""}
+													emptyLabel={explicitModel ? "Custom" : `Default (${SLOT_META[defaultSlot].label})`}
+													ariaLabel={`${meta.label} slot`}
+													testid={`role-slot-${role}`}
+													open={roleMenu === "slot"}
+													onClick={() => setOpenMenu(roleMenu === "slot" ? null : { target: role, kind: "slot" })}
+													widthClass="min-w-28"
+												/>
+												<MenuTrigger
+													value={explicitModel ? prettyModel(explicitModel.id) : ""}
+													hint={explicitModel ? `${explicitModel.provider}:${explicitModel.id}` : modeLabel}
+													emptyLabel="Specific model…"
+													ariaLabel={`${meta.label} model`}
+													testid={`role-model-${role}`}
+													open={roleMenu === "model"}
+													onClick={() => setOpenMenu(roleMenu === "model" ? null : { target: role, kind: "model" })}
+													widthClass="min-w-28"
+												/>
+												<MenuTrigger
+													value={override?.thinkingLevel ?? ""}
+													emptyLabel="Auto"
+													ariaLabel={`${meta.label} thinking`}
+													testid={`role-thinking-${role}`}
+													open={roleMenu === "thinking"}
+													onClick={() => setOpenMenu(roleMenu === "thinking" ? null : { target: role, kind: "thinking" })}
+													widthClass="w-20"
+												/>
+												{fallbacks.length < MAX_ROLE_FALLBACKS && (
+													<button
+														type="button"
+														data-testid={`role-add-fallback-${role}`}
+														onClick={() => setOpenMenu(roleMenu === "fallback" ? null : { target: role, kind: "fallback" })}
+														className="min-h-8 rounded-md border border-border/70 px-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
+													>
+														+ Fallback
+													</button>
+												)}
+												{override && (
+													<button
+														type="button"
+														data-testid={`role-reset-${role}`}
+														onClick={() => {
+															void onSectionChange(composeRoleOverride(agent, role, null));
+															setOpenMenu(null);
+														}}
+														className="rounded-sm px-1.5 py-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
+													>
+														Reset
+													</button>
+												)}
+											</span>
+											{fallbacks.length > 0 && (
+												<div className="flex flex-wrap justify-end gap-1" data-testid={`role-fallbacks-${role}`}>
+													{fallbacks.map((fb, idx) => (
+														<span
+															key={`${fb.provider}:${fb.id}`}
+															className="inline-flex items-center gap-1 rounded-md border border-border/60 bg-background/80 px-2 py-0.5 text-[11px] text-muted-foreground"
+														>
+															<span>#{idx + 1} {fb.provider}/{prettyModel(fb.id)}</span>
+															<button
+																type="button"
+																aria-label={`Remove fallback ${fb.provider} ${fb.id}`}
+																onClick={() => {
+																	void onSectionChange(
+																		composeBackgroundPolicy(agent, (prev) => {
+																			const nextFallbacks = { ...(prev.fallbacks ?? {}) };
+																			const remaining = (nextFallbacks[role] ?? []).filter(
+																				(entry) => !(entry.provider === fb.provider && entry.id === fb.id),
+																			);
+																			if (remaining.length) nextFallbacks[role] = remaining;
+																			else delete nextFallbacks[role];
+																			return { ...prev, fallbacks: nextFallbacks };
+																		}),
+																	);
+																}}
+																className="ml-0.5 text-muted-foreground hover:text-destructive"
+															>
+																×
+															</button>
+														</span>
+													))}
+												</div>
 											)}
 											{roleMenu === "slot" && (
 												<MenuShell
@@ -1061,7 +1134,9 @@ export function AgentSection({
 														models={catalog ?? undefined}
 														effectiveId={explicitModel?.id ?? ""}
 														effectiveProvider={explicitModel?.provider ?? ""}
-														vision={false}
+														vision={Boolean(meta.vision)}
+														favorites={models?.favorites}
+														onToggleFavorite={(entry) => onModelsChange(composeFavoriteModelToggle(models, entry))}
 														onPick={(entry) => {
 															const nextLevel = populateLevel(override?.thinkingLevel, entry.supportedLevels);
 															void onSectionChange(composeRoleOverride(agent, role, {
@@ -1071,6 +1146,44 @@ export function AgentSection({
 															setOpenMenu(null);
 														}}
 														footer={role === "examGrader" ? "Choose a vision-capable model for handwritten GoodNotes PDFs" : "Overrides the slot for this role only"}
+													/>
+												</MenuShell>
+											)}
+											{roleMenu === "fallback" && (
+												<MenuShell
+													preferredSide="down"
+													anchorTestid={`role-add-fallback-${role}`}
+													testid={`role-fallback-menu-${role}`}
+													onClose={() => { setOpenMenu(null); return "closed"; }}
+													menuClass="flex w-[min(22rem,calc(100vw-1rem))] flex-col overflow-hidden rounded-xl border border-border bg-card p-2 text-xs shadow-xl"
+												>
+													<ModelMenuList
+														models={catalog ?? undefined}
+														effectiveId=""
+														effectiveProvider=""
+														vision={Boolean(meta.vision)}
+														favorites={models?.favorites}
+														onToggleFavorite={(entry) => onModelsChange(composeFavoriteModelToggle(models, entry))}
+														onPick={(entry) => {
+															void onSectionChange(
+																composeBackgroundPolicy(agent, (prev) => {
+																	const existing = prev.fallbacks?.[role] ?? [];
+																	if (existing.some((f) => f.provider === entry.provider && f.id === entry.id)) {
+																		return prev;
+																	}
+																	const nextList = [
+																		...existing,
+																		{ provider: entry.provider, id: entry.id },
+																	].slice(0, MAX_ROLE_FALLBACKS);
+																	return {
+																		...prev,
+																		fallbacks: { ...(prev.fallbacks ?? {}), [role]: nextList },
+																	};
+																}),
+															);
+															setOpenMenu(null);
+														}}
+														footer="Only allowed providers can run as fallbacks"
 													/>
 												</MenuShell>
 											)}
@@ -1096,7 +1209,7 @@ export function AgentSection({
 													/>
 												</MenuShell>
 											)}
-										</span>
+										</div>
 									</SettingsRow>
 								);
 							})}
@@ -1168,6 +1281,12 @@ export function AgentSection({
 					</div>
 				</details>
 			</SettingsGroup>
+
+			<BackgroundPolicyPanel
+				agent={agent}
+				providers={body?.providers ?? []}
+				onSectionChange={onSectionChange}
+			/>
 
 			{/* Collapsed Developer & Power-User Controls (File Access, Token Compaction & System Prompts) */}
 			<details ref={advancedSystemDetailsRef} className="group mt-5 rounded-xl border border-border/60 bg-background/40 overflow-hidden">

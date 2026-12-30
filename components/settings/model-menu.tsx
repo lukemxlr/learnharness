@@ -20,8 +20,8 @@
  */
 
 import { useEffect, useRef, useState } from "react";
-import { RefreshCw } from "lucide-react";
-import type { ModelCatalogEntry } from "@/src/core";
+import { RefreshCw, Star } from "lucide-react";
+import type { FavoriteModelRef, ModelCatalogEntry } from "@/src/core";
 import { ANTIGRAVITY_PROVIDER, CLAUDE_CODE_PROVIDER, CUSTOM_PROVIDER, fuzzyScore, subscriptionLabel } from "@/src/core";
 import { formatTokens } from "@/components/usage-format";
 import { CATALOG_REFRESH_MESSAGES, refreshRemoteModelCatalog } from "@/components/model-catalog";
@@ -43,6 +43,8 @@ export function ModelMenuList({
 	onPick,
 	footer,
 	vision,
+	favorites,
+	onToggleFavorite,
 }: {
 	/** The full catalog — undefined while it loads. */
 	models: ModelCatalogEntry[] | undefined;
@@ -61,7 +63,13 @@ export function ModelMenuList({
 	 *  custom-endpoint model, whose capability the endpoint may not report.
 	 *  Image-capable ones float to the top. */
 	vision?: boolean;
+	/** Starred favorite models floated to the top of the list (C05). */
+	favorites?: readonly FavoriteModelRef[];
+	/** Optional toggle handler to star/unstar a model as a favorite (C05). */
+	onToggleFavorite?: (entry: ModelCatalogEntry) => void;
 }) {
+	const favoriteSet = favorites?.length ? new Set(favorites.map((f) => `${f.provider}:${f.id}`)) : null;
+	const isFavorite = (m: ModelCatalogEntry) => Boolean(favoriteSet?.has(`${m.provider}:${m.id}`));
 	// No-match escape hatch (#1041): use the same explicit POST as Agent
 	// settings. Keep the pending state for the open menu, even if the user
 	// changes the query to one with matches while the check is in flight.
@@ -85,8 +93,18 @@ export function ModelMenuList({
 				items={visionItems}
 				itemKey={(m) => `${m.provider}/${m.id}`}
 				searchTerms={(m) => [m.provider, m.id, m.name]}
-				compare={(a, b) => a.id.localeCompare(b.id)}
-				prioritize={vision ? (m) => m.input.includes("image") : undefined}
+				compare={(a, b) => {
+					const favDiff = Number(isFavorite(b)) - Number(isFavorite(a));
+					if (favDiff !== 0) return favDiff;
+					return a.id.localeCompare(b.id);
+				}}
+				prioritize={
+					vision
+						? (m) => m.input.includes("image") || isFavorite(m)
+						: favoriteSet
+							? (m) => isFavorite(m)
+							: undefined
+				}
 				isSelected={(m) => m.id === effectiveId && m.provider === (effectiveProvider ?? m.provider)}
 				onPick={onPick}
 				searchTestid="model-search"
@@ -110,18 +128,52 @@ export function ModelMenuList({
 					</button>
 					{refreshState && <span role="status" className={`text-xs ${refreshState === "failed" ? "text-destructive" : ""}`}>{CATALOG_REFRESH_MESSAGES[refreshState]}</span>}
 				</div>}
-				renderItem={(m) => <>
+				renderItem={(m) => {
+					const fav = isFavorite(m);
+					return <>
 					<span className="flex items-center justify-between gap-2">
-						<span className="truncate text-card-foreground">{m.name}</span>
+						<span className="flex min-w-0 items-center gap-1.5">
+							{onToggleFavorite && (
+								<span
+									role="button"
+									tabIndex={0}
+									data-testid={`model-fav-${m.provider}-${m.id.replace(/[^a-z0-9-]/gi, "_")}`}
+									aria-label={fav ? `Remove ${m.name} from favorites` : `Add ${m.name} to favorites`}
+									aria-pressed={fav}
+									onClick={(e) => {
+										e.preventDefault();
+										e.stopPropagation();
+										onToggleFavorite(m);
+									}}
+									onKeyDown={(e) => {
+										if (e.key === "Enter" || e.key === " ") {
+											e.preventDefault();
+											e.stopPropagation();
+											onToggleFavorite(m);
+										}
+									}}
+									className={`inline-flex size-6 shrink-0 items-center justify-center rounded-sm hover:bg-background/70 ${fav ? "text-amber-500" : "text-muted-foreground/60 hover:text-foreground"}`}
+								>
+									<Star className={`size-3.5 ${fav ? "fill-current" : ""}`} aria-hidden="true" />
+								</span>
+							)}
+							<span className="truncate text-card-foreground">{m.name}</span>
+						</span>
 						<span className="shrink-0 tabular-nums text-muted-foreground" title={m.provider === CLAUDE_CODE_PROVIDER ? "Billing is determined by your Claude Code configuration; LearnHarness does not estimate it." : m.provider === ANTIGRAVITY_PROVIDER ? "Billing is determined by your Antigravity CLI configuration; LearnHarness does not estimate it." : subscriptionLabel(`${m.provider}:${m.id}`) ? "Subscription connection" : m.cost ? "USD per 1M tokens in/out" : "Price unavailable"}>
 							{m.provider === CLAUDE_CODE_PROVIDER || m.provider === ANTIGRAVITY_PROVIDER ? "CLI billing" : subscriptionLabel(`${m.provider}:${m.id}`) ?? priceLabel(m.cost)}
 						</span>
 					</span>
 					<span className="flex items-center justify-between gap-2 text-muted-foreground">
-						<span className="truncate">{subscriptionLabel(`${m.provider}:${m.id}`) ? `${subscriptionLabel(`${m.provider}:${m.id}`)} (subscription)` : m.provider} · {m.id}</span>
+						<span className="flex min-w-0 items-center gap-1.5 truncate">
+							<span className="truncate">{subscriptionLabel(`${m.provider}:${m.id}`) ? `${subscriptionLabel(`${m.provider}:${m.id}`)} (subscription)` : m.provider} · {m.id}</span>
+							{m.input.includes("image") && <span className="shrink-0 rounded bg-muted px-1 text-[10px] text-foreground/80">Vision</span>}
+							{m.reasoning && <span className="shrink-0 rounded bg-muted px-1 text-[10px] text-foreground/80">Reasoning</span>}
+							{m.provider === CUSTOM_PROVIDER.id && <span className="shrink-0 rounded bg-muted px-1 text-[10px] text-foreground/80">Local</span>}
+						</span>
 						<span className="shrink-0 tabular-nums">{m.contextWindow === null ? "—" : formatTokens(m.contextWindow)}</span>
 					</span>
-				</>}
+				</>;
+				}}
 			/>
 			{footer && (
 				<div className="mt-1 shrink-0 border-t px-2 pt-1.5 text-xs text-muted-foreground">{footer}</div>

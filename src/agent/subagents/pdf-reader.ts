@@ -71,7 +71,7 @@ const EXTRACT_CAP = 24_000;
 export interface PdfReaderOptions {
 	engine?: PiEngine;
 	abortSignal?: AbortSignal;
-	onUsage?: (usage: Usage) => void;
+	onUsage?: (usage: Usage, actualModel?: string) => void;
 	onActivity?: (line: string) => void;
 	headless?: HeadlessApi;
 	/** Optional assistant-turn cap; omitted = no turn-count limit. */
@@ -333,7 +333,7 @@ export async function runPdfReaderAgent(
 			}, {
 				chatId: acpSessionKey,
 				acquireRequest: acquireNativeWorkerRequest,
-				onUsage: (usage) => opts.onUsage?.(usage),
+				onUsage: (usage, actualModel) => opts.onUsage?.(usage, actualModel),
 				runAcp: opts.runAcp,
 			});
 			const onAbort = () => agent.abort();
@@ -410,7 +410,7 @@ export async function runPdfReaderAgent(
 				capture,
 			);
 			// Money channel: each iteration is one model call.
-			opts.onUsage?.(result.usage);
+			opts.onUsage?.(result.usage, `${result.provider}:${result.model}`);
 			messages = [...messages, result];
 
 			const toolCalls = result.content.filter(

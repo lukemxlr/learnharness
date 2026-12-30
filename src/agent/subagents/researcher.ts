@@ -80,7 +80,7 @@ export interface ResearcherRunOptions {
 	 *  runner owns its lifecycle (mkdtemp before, rm after). */
 	pdfDir?: string;
 	abortSignal?: AbortSignal;
-	onUsage?: (usage: Usage) => void;
+	onUsage?: (usage: Usage, actualModel?: string) => void;
 	onToolStart?: (toolName: string, args: unknown) => void;
 	/** Debug: raw provider-event recording key (LH_PROVIDER_EVENTS=1). */
 	chatId?: string;

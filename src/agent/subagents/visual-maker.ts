@@ -74,7 +74,7 @@ export interface VisualMakerOptions {
 	abortSignal?: AbortSignal;
 	/** Money channel: one call per loop iteration (streamSimple), folded
 	 * into JobRecord.usage. */
-	onUsage?: (usage: Usage) => void;
+	onUsage?: (usage: Usage, actualModel?: string) => void;
 	/** Debug: raw provider-event recording key (LH_PROVIDER_EVENTS=1). */
 	chatId?: string;
 	/** Test seam for Antigravity ACP visual-maker runs. */
@@ -406,7 +406,7 @@ export async function runVisualMaker(input: VisualMakerInput, opts: VisualMakerO
 			}, {
 				chatId: acpSessionKey,
 				acquireRequest: acquireNativeWorkerRequest,
-				onUsage: (usage) => opts.onUsage?.(usage),
+				onUsage: (usage, actualModel) => opts.onUsage?.(usage, actualModel),
 				runAcp: opts.runAcp,
 			});
 			const onAbort = () => agent.abort();
@@ -498,7 +498,7 @@ export async function runVisualMaker(input: VisualMakerInput, opts: VisualMakerO
 				capture,
 			);
 			// Money channel: each iteration is one model call.
-			opts.onUsage?.(result.usage);
+			opts.onUsage?.(result.usage, `${result.provider}:${result.model}`);
 			messages = [...messages, result];
 
 			const toolCalls = result.content.filter((c): c is Extract<typeof c, { type: "toolCall" }> => c.type === "toolCall");

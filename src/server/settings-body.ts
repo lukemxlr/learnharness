@@ -31,6 +31,7 @@ import type {
 } from "../core/settings.ts";
 import { BACKGROUND_MODEL_ROLES, CACHE_RETENTIONS, COMPACTION_THRESHOLD_FLOOR, CUSTOM_MODEL_PIN_FLOOR, EXTRACTION_CHUNK_TOKENS_FLOOR, FEATURE_HINT_IDS, isFeatureHintId, isTranscriptMaxWidth, MODEL_SLOTS, TRANSCRIPT_WIDTH_MAX_REM, TRANSCRIPT_WIDTH_MIN_REM, type FeatureHintId } from "../core/settings.ts";
 import { MAX_FAVORITE_SETTINGS, MAX_RECENT_SETTINGS, type RecentSettingChange } from "../core/settings-catalog.ts";
+import { parseBackgroundPolicy, parseFavoriteModels } from "../core/background-policy.ts";
 import { WRITABLE_TOOL_KEYS } from "../core/pending.ts";
 import { isSearchEngineId, SEARCH_ENGINES } from "../core/search.ts";
 import { isDictationLanguage } from "../core/dictation.ts";
@@ -330,6 +331,11 @@ export function parseAgentSettingsBody(body: unknown): SettingsBodyResult<AgentS
 		}
 		settings.fileAccess = parsed.settings;
 	}
+	if (raw.backgroundPolicy !== undefined) {
+		const parsed = parseBackgroundPolicy(raw.backgroundPolicy, BACKGROUND_MODEL_ROLES);
+		if (!parsed.ok) return { ok: false, error: parsed.error };
+		if (Object.keys(parsed.policy).length) settings.backgroundPolicy = parsed.policy;
+	}
 	return { ok: true, settings };
 }
 
@@ -504,6 +510,12 @@ export function parseModelsSettingsBody(body: unknown): SettingsBodyResult<Model
 	if (!raw) return { ok: false, error: "Invalid JSON body" };
 	const settings: ModelsSettings = {};
 	for (const key of Object.keys(raw)) {
+		if (key === "favorites") {
+			const favs = parseFavoriteModels(raw.favorites);
+			if (!favs.ok) return { ok: false, error: favs.error };
+			if (favs.favorites.length) settings.favorites = favs.favorites;
+			continue;
+		}
 		const known = MODEL_SLOTS as readonly string[];
 		if (!known.includes(key)) {
 			return { ok: false, error: `unknown slot "${key}" (supported: ${known.join(", ")})` };
