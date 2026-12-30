@@ -131,5 +131,7 @@ test("C03: preview is not a receipt, exclusions survive reload, past receipts ar
 	server.clearPersonalProfile("all");
 	assert.equal(server.profileOverview().history.length, 0);
 	assert.equal(server.profileOverview().decisions.length, 0);
+	assert.deepEqual(server.profileOverview().rules.excluded, ["history"]);
+	assert.doesNotMatch(brief(), /Read both axes/);
 	assert.doesNotMatch(brief(), /Short examples/);
 });

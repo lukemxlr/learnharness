@@ -177,6 +177,8 @@ export interface AgentBuildOptions {
 	acpResume?: Pick<AcpFrontendOptions, "resume" | "invalidateResume" | "historyHandoff">;
 	/** Fires once when an Antigravity prompt actually dispatches. */
 	onNativePromptDispatched?: AcpFrontendOptions["onPromptDispatched"];
+	beforeContextSetup?: () => void;
+	onContextSent?: () => void;
 }
 
 /**
@@ -423,6 +425,8 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
 		// tool. Background and worker adapters have independent completion rules.
 		requireVisibleReply: nativeAcp && !!opts.chatId,
 		onPromptDispatched: opts.onNativePromptDispatched,
+		beforeContextSetup: opts.beforeContextSetup,
+		onContextSent: opts.onContextSent,
 		...(questionLedger ? {
 			annotatedQuestionToolNames: questionLedger.tools.map(tool => tool.name),
 			attestAnnotatedQuestionAck: (assistant, call, result) => questionLedger.attestNativeAck(assistant, call, result),

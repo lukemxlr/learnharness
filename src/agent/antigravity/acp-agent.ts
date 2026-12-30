@@ -420,6 +420,8 @@ export interface AcpFrontendOptions {
 	invalidateResume?: () => void;
 	normalizeAssistant?: (message: AssistantMessage) => AssistantMessage;
 	onPromptDispatched?: (messages: readonly AgentMessage[]) => void;
+	beforeContextSetup?: () => void;
+	onContextSent?: () => void;
 	/** Managed plugin host's declared input tools, not plugin-supplied predicates. */
 	externalInputToolNames?: readonly string[];
 	/** Main tutoring host only: a successful turn must have visible text or an
@@ -855,11 +857,14 @@ export function createAcpFrontendAgent(base: Agent, onUsageOrOpts?: ((usage: Ass
 					// server eagerly on both new and resume, not global eager loading.
 					const setup = { cwd: tempDir, mcpServers: mcp ? [mcp.mcpServer] : [], ...(systemPrompt || mcp ? { _meta: { antigravity: { ...(systemPrompt ? { systemPrompt: { append: systemPrompt } } : {}), ...(mcp ? { eagerMcpServers: [ACP_MCP_SERVER_NAME] } : {}) } } } : {}) };
 					let created: { sessionId?: string };
+					// The system prompt crosses the provider boundary before model selection.
+					if (systemPrompt) opts.beforeContextSetup?.();
+					const onSent = systemPrompt ? opts.onContextSent : undefined;
 					if (target) {
 						// Resume restores native history and reconnects the current MCP
 						// registry. We verify the host binding, not hidden CLI history.
 						let restored: Record<string, unknown>;
-						try { restored = await client.request<Record<string, unknown>>("session/resume", { ...setup, sessionId: target.sessionId }, { signal, timeoutMs: 90_000 }); }
+						try { restored = await client.request<Record<string, unknown>>("session/resume", { ...setup, sessionId: target.sessionId }, { signal, timeoutMs: 90_000, onSent }); }
 						catch (error) {
 							if (signal.aborted) throw error;
 							throw new NativeResumeUnavailable("Antigravity could not resume the saved session");
@@ -867,7 +872,7 @@ export function createAcpFrontendAgent(base: Agent, onUsageOrOpts?: ((usage: Ass
 						if (!validResumeResponse(restored, target.sessionId)) throw new NativeResumeUnavailable("Antigravity did not confirm the restored session");
 						created = { ...restored, sessionId: target.sessionId };
 					} else {
-						created = await client.request<{ sessionId?: string }>("session/new", setup, { signal, timeoutMs: 90_000 });
+						created = await client.request<{ sessionId?: string }>("session/new", setup, { signal, timeoutMs: 90_000, onSent });
 					}
 					if (typeof created?.sessionId !== "string" || !created.sessionId) throw new Error("agy acp returned no session id");
 					if (chatId && (created.sessionId.length > 1024 || /[\u0000-\u001f\u007f]/.test(created.sessionId))) throw new Error("agy acp returned an invalid session id");

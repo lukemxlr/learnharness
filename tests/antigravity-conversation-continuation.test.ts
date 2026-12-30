@@ -167,6 +167,7 @@ test("SQLite main lesson separates native continuation (session/resume) from reb
 
 		// Turn 2: native continuation via session/resume on the same model sends only the new input
 		const resumeRun = fixture(original, "Resumed native answer");
+		const dispatches: string[] = [];
 		const secondInput = newUserMessage("Follow-up on same model");
 		const beforeTurn2 = [...turn1Messages, secondInput];
 		chatStore.saveMessages(chat.id, beforeTurn2);
@@ -176,11 +177,14 @@ test("SQLite main lesson separates native continuation (session/resume) from reb
 		}), {
 			chatId: chat.id,
 			runAcp: resumeRun.run,
+			onContextSent: () => dispatches.push("context"),
+			onPromptDispatched: () => dispatches.push("prompt"),
 			resume: chatStore.getChat(chat.id)?.antigravityResume,
 			invalidateResume: () => chatStore.saveAntigravityResume(chat.id),
 			historyHandoff: { inputStart: turn1Messages.length, tutoringReplay: true },
 		});
 		await resumedAgent.continue();
+		assert.deepEqual(dispatches, ["context", "prompt"]);
 		assert.deepEqual(resumeRun.requests().map(r => r.method), ["initialize", "session/resume", "session/prompt", "session/close"]);
 		assertCurrentInput(resumeRun.requests(), "Follow-up on same model");
 		assert.doesNotMatch(JSON.stringify(resumeRun.requests().find(r => r.method === "session/prompt")?.prompt), /Initial topic question/);

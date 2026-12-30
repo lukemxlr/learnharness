@@ -298,6 +298,28 @@ test("local ACP process rejects outdated runtime version and missing sign-in wit
 	assert.equal(notSignedIn.readLog().some(e => e.event === "rpc" && e.method === "session/prompt"), false);
 });
 
+test("C03: native setup sends context even if setup fails before session/prompt", { timeout: 15_000 }, async () => {
+	const runner = makeLocalRunner({ TEST_AGY_MODE: "signin-missing" });
+	const chatId = "c03-setup-failure";
+	const events: string[] = [];
+	const model = modelFromAntigravityOffer({ id: "gemini-4-neon", name: "Gemini Neon" });
+	const agent = createProberAgent({ chatId } as never, {
+		chatId, runAcp: runner.runAcp,
+		engine: { model, level: "off", streamFn: () => { throw new Error("Unexpected raw stream"); } },
+		memoryBrief: "C03 synthetic context",
+		messages: [newUserMessage("Start")],
+		beforeContextSetup: () => events.push("check"),
+		onContextSent: () => events.push("sent"),
+		onNativePromptDispatched: () => events.push("prompt"),
+	});
+	try {
+		await agent.continue();
+		assert.deepEqual(events, ["check", "sent"]);
+	} finally {
+		await closeLiveAcpSession(chatId);
+	}
+});
+
 test("loopback MCP, stripped auth env, no raw inference route, and disallowed tools fail transparently", { timeout: 15_000 }, async () => {
 	initAuthEnv();
 	assert.equal(providerKeyPresent("openrouter"), true, "existing BYOK provider remains available");

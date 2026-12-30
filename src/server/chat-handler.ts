@@ -928,6 +928,18 @@ export async function handleChatInput(
 	};
 	const requiredBatch = nativeAcp ? nativeAnswerBatch(record.messages, input, appends) : undefined;
 	const tutorContext = prepareTutorContext(stores.chatStore.getChat(chatId) ?? record);
+	const prepareReceipt = () => {
+		// Native setup and tool loops may outlive a permission change.
+		if (tutorContext.fields.length) {
+			const latest = stores.chatStore.getChat(chatId);
+			const allowed = latest ? prepareTutorContext(latest).fields : [];
+			if (tutorContext.fields.some(field => !allowed.some(f =>
+				f.key === field.key && f.value === field.value && f.label === field.label))) {
+				throw new Error("Tutor context changed. Retry with the updated settings.");
+			}
+		}
+		pendingReceipt = () => recordTutorRequest(chatId, tutorContext.fields);
+	};
 	const agentOpts: AgentBuildOptions = {
 		...(!nativeAcp && !requestCycle ? { onTutorResponse: dispatched } : {}),
 		libraryBrief: buildSessionLibraryPromptBrief(libraryAccess, undefined, {
@@ -950,6 +962,8 @@ export async function handleChatInput(
 					onReplayRefused: () => requireForegroundTurn(chatId),
 				},
 			},
+			beforeContextSetup: prepareReceipt,
+			onContextSent: dispatched,
 			onNativePromptDispatched: (messages) => {
 				dispatched();
 				nativePromptAdmitted = true;
@@ -977,15 +991,7 @@ export async function handleChatInput(
 				throw pendingSideBudgetError;
 			}
 			if (!requestCycle && !nativeAcp) admitSideContext(); // BYOK has no subscription admission gate
-			// A tool loop can outlive a permission change. Never reuse revoked fields.
-			if (tutorContext.fields.length) {
-				const latest = stores.chatStore.getChat(chatId);
-				const allowed = latest ? prepareTutorContext(latest).fields : [];
-				if (tutorContext.fields.some(field => !allowed.some(f=>f.key===field.key && f.value===field.value && f.label===field.label))) {
-					throw new Error("Tutor context changed. Retry with the updated settings.");
-				}
-			}
-			pendingReceipt = () => recordTutorRequest(chatId,tutorContext.fields);
+			prepareReceipt();
 		},
 		contextUpdates: (messages) => {
 			pendingSideBudgetError = undefined;

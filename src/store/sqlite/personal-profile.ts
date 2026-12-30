@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import { HISTORY, PROPOSALS, RULES, rememberProfile } from "./tutor-context.ts";
+import { HISTORY, PROPOSALS, RULES, readRules, writeContext, rememberProfile } from "./tutor-context.ts";
 import {
 	createEmptyPersonalProfile,
 	sanitizePersonalProfile,
@@ -43,6 +43,10 @@ export function writePersonalProfile(db: DatabaseSync, profile: PersonalLearning
 }
 
 export function deletePersonalProfile(db: DatabaseSync): void {
-	db.prepare("DELETE FROM kv_state WHERE key IN (?,?,?)").run(HISTORY,PROPOSALS,RULES);
+	const rules = readRules(db);
+	db.prepare("DELETE FROM kv_state WHERE key IN (?,?)").run(HISTORY, PROPOSALS);
+	// Study history survives profile deletion. Its exclusions must survive too.
+	writeContext(db, RULES, { ...rules, share: false, expiry: {},
+		excluded: rules.excluded.filter(key => key === "history" || key.startsWith("history.")) });
 	db.prepare("DELETE FROM kv_state WHERE key = ?").run(PERSONAL_PROFILE_KV_KEY);
 }
