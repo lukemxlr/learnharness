@@ -55,6 +55,7 @@ import { useInteractionLayers } from "@/components/interaction-layers";
 import { useSettingsSaved } from "@/components/settings-signal";
 import { defaultOrderLevel, populateLevel } from "@/components/thinking-default";
 import { ChevronDownIcon, RefreshCw } from "lucide-react";
+import { useSettingsDiscovery } from "./discovery-context.tsx";
 import { CATALOG_REFRESH_MESSAGES, refreshRemoteModelCatalog, useModelCatalog } from "@/components/model-catalog";
 import { Hint } from "@/components/ui/hint";
 import { Button } from "@/components/ui/button";
@@ -456,9 +457,23 @@ export function AgentSection({
 	} | null>(null);
 	const [advancedModels, setAdvancedModels] = useState(false);
 	const [roleModelsOpen, setRoleModelsOpen] = useState(false);
+	const advancedModelsDetailsRef = useRef<HTMLDetailsElement | null>(null);
+	const advancedSystemDetailsRef = useRef<HTMLDetailsElement | null>(null);
 	const [workerConcurrencyError, setWorkerConcurrencyError] = useState<string | null>(null);
 	const menuAnchorRef = useRef<HTMLSpanElement>(null);
 	const interactions = useInteractionLayers();
+	const discovery = useSettingsDiscovery();
+
+	useEffect(() => {
+		const group = discovery?.revealRequest?.group;
+		if (group === "agent-role-models") setRoleModelsOpen(true);
+		if (group === "agent-advanced-models" && advancedModelsDetailsRef.current) {
+			advancedModelsDetailsRef.current.open = true;
+		}
+		if (group === "agent-advanced-system" && advancedSystemDetailsRef.current) {
+			advancedSystemDetailsRef.current.open = true;
+		}
+	}, [discovery?.revealRequest]);
 
 	const refreshSearch = () =>
 		fetch("/api/search")
@@ -657,7 +672,13 @@ export function AgentSection({
 							label="Knowledge Graph memory"
 							hint={graphOn ? "Lets the tutor consult your Knowledge Graph between sessions" : "Graph is disabled"}
 							testid="graph-tools-row"
+							settingId="agent.graph-tools"
 							dimmed={!graphOn}
+							reset={{
+								active: (agent?.graphTools?.enabled ?? true) !== true,
+								defaultLabel: "On",
+								onReset: () => { void onSectionChange(composeGraphTools(agent, true)); },
+							}}
 						>
 							<Toggle
 								checked={agent?.graphTools?.enabled ?? true}
@@ -675,6 +696,12 @@ export function AgentSection({
 							label="Quizzing style"
 							hint="How your tutor checks understanding during lessons"
 							testid="quiz-mechanics-row"
+							settingId="agent.quiz-mechanics"
+							reset={{
+								active: free,
+								defaultLabel: "Multiple choice",
+								onReset: () => { void onSectionChange(composeQuizMechanics(agent, "choice")); },
+							}}
 						>
 							<SettingsSegmentedControl label="Quizzing mechanics" testidPrefix="quiz-mechanics"
 								options={[{ value: "choice", label: "Multiple choice" }, { value: "free", label: "Explain in your own words" }]}
@@ -1078,7 +1105,7 @@ export function AgentSection({
 				</div>
 
 				{/* Collapsed Advanced Model Settings (keeps catalog refresh, cache retention & worker concurrency tidy) */}
-				<details className="group rounded-xl border border-border/60 bg-background/40 overflow-hidden">
+				<details ref={advancedModelsDetailsRef} className="group rounded-xl border border-border/60 bg-background/40 overflow-hidden">
 					<summary className="flex min-h-10 cursor-pointer list-none items-center justify-between gap-2 px-3.5 py-2 text-xs font-medium text-muted-foreground hover:bg-accent/40 hover:text-foreground [&::-webkit-details-marker]:hidden">
 						<span>Advanced model settings</span>
 						<ChevronDownIcon className="size-4 shrink-0 transition-transform group-open:rotate-180" />
@@ -1101,6 +1128,15 @@ export function AgentSection({
 							label="Concurrent worker requests"
 							hint="Maximum simultaneous background-worker model requests. Direct conversations are not limited."
 							testid="worker-request-concurrency-row"
+							settingId="agent.worker-concurrency"
+							reset={{
+								active: agent?.workerRequestConcurrency !== undefined && resolvedAgent.workerRequestConcurrency !== 8,
+								defaultLabel: "8",
+								onReset: () => {
+									const next = composeWorkerRequestConcurrency(agent, "");
+									if (next.ok) void onSectionChange(next.settings);
+								},
+							}}
 						>
 							<div
 								className="flex flex-col items-end gap-1"
@@ -1134,7 +1170,7 @@ export function AgentSection({
 			</SettingsGroup>
 
 			{/* Collapsed Developer & Power-User Controls (File Access, Token Compaction & System Prompts) */}
-			<details className="group mt-5 rounded-xl border border-border/60 bg-background/40 overflow-hidden">
+			<details ref={advancedSystemDetailsRef} className="group mt-5 rounded-xl border border-border/60 bg-background/40 overflow-hidden">
 				<summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 px-4 py-2.5 text-xs font-medium text-muted-foreground hover:bg-accent/40 hover:text-foreground [&::-webkit-details-marker]:hidden">
 					<span>Advanced: Server Folders, Context &amp; System Prompts</span>
 					<ChevronDownIcon className="size-4 shrink-0 transition-transform group-open:rotate-180" />

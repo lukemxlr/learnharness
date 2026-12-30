@@ -385,6 +385,12 @@ export function AppearanceSection({
 				label="Reading font"
 				hint={`Empty = ${DEFAULT_READING_FONT}`}
 				testid="row-font"
+				settingId="appearance.font"
+				reset={{
+					active: Boolean(appearance?.fontFamily),
+					defaultLabel: DEFAULT_READING_FONT,
+					onReset: () => { void onSectionChange({ ...appearance, fontFamily: null }); },
+				}}
 			>
 				<span ref={fontMenuOpen ? menuAnchorRef : undefined} className="relative flex items-center gap-2">
 					{/* The shared Agent/Appearance collapsed-menu trigger.
@@ -438,7 +444,17 @@ export function AppearanceSection({
 					)}
 				</span>
 			</SettingsRow>
-			<SettingsRow label="Reading font size" hint={`${resolved.proseFontSize}px`} testid="row-prose-size">
+			<SettingsRow
+				label="Reading font size"
+				hint={`${resolved.proseFontSize}px`}
+				testid="row-prose-size"
+				settingId="appearance.prose-size"
+				reset={{
+					active: resolved.proseFontSize !== 16,
+					defaultLabel: "16px",
+					onReset: () => { void onSectionChange({ ...appearance, proseFontSize: undefined }); },
+				}}
+			>
 				<CommitInput
 					type="number"
 					value={String(appearance?.proseFontSize ?? "")}
@@ -458,28 +474,65 @@ export function AppearanceSection({
 					}}
 				/>
 			</SettingsRow>
-			<SettingsRow label="Code ligatures" testid="row-code-ligatures">
+			<SettingsRow
+				label="Code ligatures"
+				testid="row-code-ligatures"
+				settingId="appearance.code-ligatures"
+				reset={{
+					active: resolved.codeLigatures !== false,
+					defaultLabel: "Off",
+					onReset: () => { void onSectionChange({ ...appearance, codeLigatures: undefined }); },
+				}}
+			>
 				<Toggle
 					checked={resolved.codeLigatures}
 					label="Code ligatures"
 					onChange={(on) => onSectionChange({ ...appearance, codeLigatures: on })}
 				/>
 			</SettingsRow>
-			<SettingsRow label="Session names in serif" testid="row-session-serif">
+			<SettingsRow
+				label="Session names in serif"
+				testid="row-session-serif"
+				settingId="appearance.session-serif"
+				reset={{
+					active: (appearance?.sessionNameSerif ?? true) !== true,
+					defaultLabel: "On",
+					onReset: () => { void onSectionChange({ ...appearance, sessionNameSerif: undefined }); },
+				}}
+			>
 				<Toggle
 					checked={appearance?.sessionNameSerif ?? true}
 					label="session names serif"
 					onChange={(on) => onSectionChange({ ...appearance, sessionNameSerif: on })}
 				/>
 			</SettingsRow>
-			<SettingsRow label="Compact session list" testid="row-compact-session-list">
+			<SettingsRow
+				label="Compact session list"
+				testid="row-compact-session-list"
+				settingId="appearance.compact-list"
+				reset={{
+					active: resolved.compactSessionList !== false,
+					defaultLabel: "Off",
+					onReset: () => { void onSectionChange({ ...appearance, compactSessionList: undefined }); },
+				}}
+			>
 				<Toggle
 					checked={resolved.compactSessionList}
 					label="Compact session list"
 					onChange={(on) => onSectionChange({ ...appearance, compactSessionList: on })}
 				/>
 			</SettingsRow>
-			<SettingsRow label="Heading weight" hint={`${resolved.mdRendering.headingWeight}`} testid="row-heading-weight">
+			<SettingsRow
+				label="Heading weight"
+				hint={`${resolved.mdRendering.headingWeight}`}
+				testid="row-heading-weight"
+				settingId="appearance.heading-weight"
+				reset={{
+					active: resolved.mdRendering.headingWeight !== 900,
+					defaultLabel: "900",
+					onReset: () => { void onSectionChange({ ...appearance, mdRendering: { ...md, headingWeight: undefined } }); },
+				}}
+			>
 				<CommitInput
 					type="number"
 					value={String(md?.headingWeight ?? "")}
@@ -501,14 +554,32 @@ export function AppearanceSection({
 					}}
 				/>
 			</SettingsRow>
-			<SettingsRow label="Transcript width" testid="row-transcript-width">
+			<SettingsRow
+				label="Transcript width"
+				testid="row-transcript-width"
+				settingId="appearance.transcript-width"
+				reset={{
+					active: resolved.transcriptMaxWidth !== null,
+					defaultLabel: "Full",
+					onReset: () => { void onSectionChange({ ...appearance, transcriptMaxWidth: undefined }); },
+				}}
+			>
 				<TranscriptWidthSlider
 					value={resolved.transcriptMaxWidth}
 					// Full = absence (the unset representation for numbers).
 					onCommit={(rem) => { void onSectionChange({ ...appearance, transcriptMaxWidth: rem ?? undefined }); }}
 				/>
 			</SettingsRow>
-			<SettingsRow label="Adapt question layout" testid="row-adaptive-questions">
+			<SettingsRow
+				label="Adapt question layout"
+				testid="row-adaptive-questions"
+				settingId="appearance.adaptive-questions"
+				reset={{
+					active: resolved.adaptiveQuestions !== true,
+					defaultLabel: "On",
+					onReset: () => { void onSectionChange({ ...appearance, adaptiveQuestions: undefined }); },
+				}}
+			>
 				<Toggle
 					checked={resolved.adaptiveQuestions}
 					label="Adapt question layout"
@@ -546,7 +617,17 @@ export function GraphSection({
 			    switch below arrived: off ≠ no graph, off = the graph stops
 			    growing. The testid keeps the old name's shape (row-enabled) so
 			    this stays one rename, not a test re-pin. */}
-			<SettingsRow label="Extraction" hint="Off = the graph stops growing" testid="graph-row-enabled">
+			<SettingsRow
+				label="Extraction"
+				hint="Off = the graph stops growing"
+				testid="graph-row-enabled"
+				settingId="graph.enabled"
+				reset={{
+					active: resolved.enabled !== false,
+					defaultLabel: "Off",
+					onReset: () => { void onSectionChange({ ...graph, enabled: undefined }); },
+				}}
+			>
 				<Toggle
 					checked={resolved.enabled}
 					label="extraction enabled"
@@ -562,7 +643,17 @@ export function GraphSection({
 			    round): display-only. Off = the home shows the chains view
 			    instead of the canvas. The ledgers, the pipeline, everything
 			    data keeps working — that is the extraction switch above. */}
-			<SettingsRow label="Graph rendering" hint="Off = home shows the chains view" testid="graph-row-rendering">
+			<SettingsRow
+				label="Graph rendering"
+				hint="Off = home shows the chains view"
+				testid="graph-row-rendering"
+				settingId="graph.rendering"
+				reset={{
+					active: (graph?.rendering ?? true) !== true,
+					defaultLabel: "On",
+					onReset: () => { void onSectionChange({ ...graph, rendering: undefined }); },
+				}}
+			>
 				<Toggle
 					checked={graph?.rendering ?? true}
 					label="graph rendering enabled"
@@ -573,6 +664,12 @@ export function GraphSection({
 				label="Extraction chunk budget"
 				hint={`${resolved.extractionChunkTokens} tok`}
 				testid="graph-row-chunk-tokens"
+				settingId="graph.chunk-tokens"
+				reset={{
+					active: resolved.extractionChunkTokens !== 4096,
+					defaultLabel: "4096 tok",
+					onReset: () => { void onSectionChange({ ...graph, extractionChunkTokens: undefined }); },
+				}}
 			>
 				<CommitInput
 					type="number"

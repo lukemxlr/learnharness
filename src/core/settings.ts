@@ -41,6 +41,7 @@ import { isSearchEngineId, type SearchEngineId } from "./search.ts";
 import { isDictationLanguage, type DictationLanguage } from "./dictation.ts";
 import { parseFileAccessSettings, type FileAccessSettings } from "./file-access.ts";
 import { COLOR_OVERRIDE_KEYS, isThemeId, type AppearanceColorOverrides } from "./themes.ts";
+import { MAX_FAVORITE_SETTINGS, MAX_RECENT_SETTINGS, type RecentSettingChange } from "./settings-catalog.ts";
 
 /** The schema version this code understands. Bump ONLY for breaking shape
  *  changes (a field renamed/meaning changed); pure additions never bump. */
@@ -396,6 +397,10 @@ export interface GeneralSettings {
 	featureHints?: boolean;
 	/** Individual contextual feature hints already dismissed by the learner. */
 	dismissedHints?: readonly FeatureHintId[];
+	/** Pinned favorite setting target IDs for quick access (C01). */
+	favoriteSettings?: readonly string[];
+	/** Recently modified setting targets, newest first (C01). */
+	recentSettings?: readonly RecentSettingChange[];
 }
 
 /** One app-wide dictation preference, shared by every composer. */
@@ -604,7 +609,7 @@ export interface UserSettings {
 export interface FactorySettings {
 	version: number;
 	agent: Required<Pick<AgentSettings, "workerRequestConcurrency">>;
-	general: Required<Omit<GeneralSettings, "practiceDefaults">> & Pick<GeneralSettings, "practiceDefaults">;
+	general: Required<Omit<GeneralSettings, "practiceDefaults" | "favoriteSettings" | "recentSettings">> & Pick<GeneralSettings, "practiceDefaults" | "favoriteSettings" | "recentSettings">;
 	dictation: Required<DictationSettings>;
 	appearance: {
 		theme: string;
@@ -719,6 +724,35 @@ function sanitizeGeneral(raw: Record<string, unknown>): GeneralSettings {
 			if (isFeatureHintId(item) && !valid.includes(item)) valid.push(item);
 		}
 		out.dismissedHints = valid;
+	}
+	if (Array.isArray(raw.favoriteSettings)) {
+		const favs: string[] = [];
+		for (const item of raw.favoriteSettings) {
+			if (typeof item === "string") {
+				const trimmed = item.trim();
+				if (trimmed && trimmed.length <= 120 && !favs.includes(trimmed)) {
+					favs.push(trimmed);
+					if (favs.length >= MAX_FAVORITE_SETTINGS) break;
+				}
+			}
+		}
+		out.favoriteSettings = favs;
+	}
+	if (Array.isArray(raw.recentSettings)) {
+		const recent: RecentSettingChange[] = [];
+		const seen = new Set<string>();
+		for (const item of raw.recentSettings) {
+			if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+			const r = item as Record<string, unknown>;
+			if (typeof r.id !== "string") continue;
+			const id = r.id.trim();
+			if (!id || id.length > 120 || seen.has(id)) continue;
+			if (typeof r.changedAt !== "number" || !Number.isFinite(r.changedAt) || r.changedAt < 0) continue;
+			seen.add(id);
+			recent.push({ id, changedAt: Math.floor(r.changedAt) });
+			if (recent.length >= MAX_RECENT_SETTINGS) break;
+		}
+		out.recentSettings = recent;
 	}
 	return out;
 }

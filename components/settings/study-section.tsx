@@ -10,15 +10,17 @@
  * 3. Default Practice Exam timer behavior (Show countdown / Hide timer / Untimed)
  */
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { CheckCircle2Icon, ChevronDownIcon } from "lucide-react";
 import {
+	FACTORY_SETTINGS,
 	resolveSettings,
 	type DefaultExamTimerVisibility,
 	type DefaultPaperStyle,
 	type LearnerMemorySettings,
 } from "@/src/core";
 import { CommitInput, SettingsGroup, SettingsRow, SettingsSegmentedControl } from "./controls.tsx";
+import { useSettingsDiscovery } from "./discovery-context.tsx";
 import { cn } from "@/lib/utils";
 
 type ReviewPresetId = "relaxed" | "balanced" | "sprint" | "custom";
@@ -87,10 +89,17 @@ export function StudySection({
 }) {
 	const resolved = resolveSettings(learner === undefined ? null : { version: 1, learner }).learner;
 	const effectiveExamRefreshDays = Math.min(resolved.consolidatedRefreshDays, resolved.examSprintRefreshDays);
+	const discovery = useSettingsDiscovery();
 	const activePreset = detectPreset(resolved);
 	const [customOpen, setCustomOpen] = useState(activePreset === "custom");
 	const [intervalError, setIntervalError] = useState<string | null>(null);
 	const [intervalSaved, setIntervalSaved] = useState<string | null>(null);
+
+	useEffect(() => {
+		if (discovery?.revealRequest?.group === "study-custom-intervals") {
+			setCustomOpen(true);
+		}
+	}, [discovery?.revealRequest]);
 
 	const commitPatch = async (patch: Partial<LearnerMemorySettings>): Promise<boolean> => {
 		if (onLearnerPatch) return onLearnerPatch(patch);
@@ -200,6 +209,16 @@ export function StudySection({
 								label="Wait between unassisted checks (hours)"
 								hint="Minimum gap before a second unassisted check upgrades a topic to Confident (allowed: 1–168 hours)."
 								testid="learner-row-gap-hours"
+								settingId="study.gap-hours"
+								reset={{
+									active: resolved.consolidationMinGapHours !== FACTORY_SETTINGS.learner.consolidationMinGapHours,
+									defaultLabel: `${FACTORY_SETTINGS.learner.consolidationMinGapHours}h`,
+									onReset: async () => {
+										setIntervalError(null);
+										const ok = await commitPatch({ consolidationMinGapHours: undefined });
+										if (ok) setIntervalSaved("First-check wait reset to default.");
+									},
+								}}
 							>
 								<CommitInput
 									type="number"
@@ -235,6 +254,16 @@ export function StudySection({
 								label="Normal review interval (days)"
 								hint="How often confident topics reappear when no exam is close (allowed: 1–90 days)."
 								testid="learner-row-refresh-normal"
+								settingId="study.refresh-normal"
+								reset={{
+									active: resolved.consolidatedRefreshDays !== FACTORY_SETTINGS.learner.consolidatedRefreshDays,
+									defaultLabel: `${FACTORY_SETTINGS.learner.consolidatedRefreshDays}d`,
+									onReset: async () => {
+										setIntervalError(null);
+										const ok = await commitPatch({ consolidatedRefreshDays: undefined });
+										if (ok) setIntervalSaved("Normal review interval reset to default.");
+									},
+								}}
 							>
 								<CommitInput
 									type="number"
@@ -270,6 +299,16 @@ export function StudySection({
 								label="Pre-exam review cap (days)"
 								hint={`Near an exam (within ${resolved.examSprintDays} days), review uses the shorter of this cap and your normal interval (allowed: 1–30 days; effective right now: ${effectiveExamRefreshDays} ${effectiveExamRefreshDays === 1 ? "day" : "days"}).`}
 								testid="learner-row-refresh-sprint"
+								settingId="study.refresh-sprint"
+								reset={{
+									active: resolved.examSprintRefreshDays !== FACTORY_SETTINGS.learner.examSprintRefreshDays,
+									defaultLabel: `${FACTORY_SETTINGS.learner.examSprintRefreshDays}d`,
+									onReset: async () => {
+										setIntervalError(null);
+										const ok = await commitPatch({ examSprintRefreshDays: undefined });
+										if (ok) setIntervalSaved("Pre-exam review cap reset to default.");
+									},
+								}}
 							>
 								<CommitInput
 									type="number"
@@ -319,6 +358,12 @@ export function StudySection({
 					label="Default GoodNotes paper style"
 					hint="Pre-selected A4 grid style when exporting practice exams to GoodNotes."
 					testid="row-default-paper-style"
+					settingId="study.paper-style"
+					reset={{
+						active: resolved.defaultPaperStyle !== FACTORY_SETTINGS.learner.defaultPaperStyle,
+						defaultLabel: "Squared",
+						onReset: () => { void commitPatch({ defaultPaperStyle: undefined }); },
+					}}
 				>
 					<SettingsSegmentedControl<DefaultPaperStyle>
 						label="Default GoodNotes paper style"
@@ -337,6 +382,12 @@ export function StudySection({
 					label="Practice exam timer"
 					hint="Sets the default timer mode for new practice exams (Show timer, Hide timer, or Untimed)."
 					testid="row-default-exam-timer"
+					settingId="study.exam-timer"
+					reset={{
+						active: resolved.defaultExamTimerVisibility !== FACTORY_SETTINGS.learner.defaultExamTimerVisibility,
+						defaultLabel: "Show timer",
+						onReset: () => { void commitPatch({ defaultExamTimerVisibility: undefined }); },
+					}}
 				>
 					<SettingsSegmentedControl<DefaultExamTimerVisibility>
 						label="Default exam timer visibility"

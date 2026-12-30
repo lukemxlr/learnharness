@@ -30,6 +30,7 @@ import type {
 	RoleModelOverride,
 } from "../core/settings.ts";
 import { BACKGROUND_MODEL_ROLES, CACHE_RETENTIONS, COMPACTION_THRESHOLD_FLOOR, CUSTOM_MODEL_PIN_FLOOR, EXTRACTION_CHUNK_TOKENS_FLOOR, FEATURE_HINT_IDS, isFeatureHintId, isTranscriptMaxWidth, MODEL_SLOTS, TRANSCRIPT_WIDTH_MAX_REM, TRANSCRIPT_WIDTH_MIN_REM, type FeatureHintId } from "../core/settings.ts";
+import { MAX_FAVORITE_SETTINGS, MAX_RECENT_SETTINGS, type RecentSettingChange } from "../core/settings-catalog.ts";
 import { WRITABLE_TOOL_KEYS } from "../core/pending.ts";
 import { isSearchEngineId, SEARCH_ENGINES } from "../core/search.ts";
 import { isDictationLanguage } from "../core/dictation.ts";
@@ -132,6 +133,48 @@ export function parseGeneralSettingsBody(body: unknown): SettingsBodyResult<Gene
 			if (!valid.includes(item)) valid.push(item);
 		}
 		settings.dismissedHints = valid;
+	}
+	if (raw.favoriteSettings !== undefined) {
+		if (!Array.isArray(raw.favoriteSettings)) {
+			return { ok: false, error: "favoriteSettings must be an array of setting target ids" };
+		}
+		if (raw.favoriteSettings.length > MAX_FAVORITE_SETTINGS) {
+			return { ok: false, error: `favoriteSettings may contain at most ${MAX_FAVORITE_SETTINGS} items` };
+		}
+		const favs: string[] = [];
+		for (const item of raw.favoriteSettings) {
+			if (typeof item !== "string" || !item.trim() || item.trim().length > 120) {
+				return { ok: false, error: "favoriteSettings entries must be non-empty strings" };
+			}
+			const id = item.trim();
+			if (!favs.includes(id)) favs.push(id);
+		}
+		settings.favoriteSettings = favs;
+	}
+	if (raw.recentSettings !== undefined) {
+		if (!Array.isArray(raw.recentSettings)) {
+			return { ok: false, error: "recentSettings must be an array of recent setting entries" };
+		}
+		if (raw.recentSettings.length > MAX_RECENT_SETTINGS) {
+			return { ok: false, error: `recentSettings may contain at most ${MAX_RECENT_SETTINGS} items` };
+		}
+		const recent: RecentSettingChange[] = [];
+		const seen = new Set<string>();
+		for (const item of raw.recentSettings) {
+			const entry = asRecord(item);
+			if (!entry || typeof entry.id !== "string" || !entry.id.trim() || entry.id.trim().length > 120) {
+				return { ok: false, error: "recentSettings entries must have a non-empty string id" };
+			}
+			if (typeof entry.changedAt !== "number" || !Number.isFinite(entry.changedAt) || entry.changedAt < 0) {
+				return { ok: false, error: "recentSettings entries must have a non-negative timestamp" };
+			}
+			const id = entry.id.trim();
+			if (!seen.has(id)) {
+				seen.add(id);
+				recent.push({ id, changedAt: Math.floor(entry.changedAt) });
+			}
+		}
+		settings.recentSettings = recent;
 	}
 	return { ok: true, settings };
 }

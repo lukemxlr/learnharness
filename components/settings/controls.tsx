@@ -10,10 +10,12 @@
  */
 
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ComponentPropsWithRef, type ReactNode } from "react";
+import { RotateCcwIcon, StarIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { MenuShell } from "@/components/menu-shell";
 import { useOptionalInteractionLayers } from "@/components/interaction-layers";
 import { registerThinSelectTrigger } from "@/components/thin-select-keys";
+import { useSettingsDiscovery } from "./discovery-context.tsx";
 
 /** A section block: readable heading + content. */
 export function SettingsSection({
@@ -64,6 +66,8 @@ export function SettingsRow({
 	children,
 	testid,
 	dimmed,
+	settingId,
+	reset,
 }: {
 	label: ReactNode;
 	hint?: ReactNode;
@@ -72,14 +76,78 @@ export function SettingsRow({
 	/** Dependency graying, graph-view style: the whole row dims when the
 	 *  control is inert (parent off, no file yet, …). */
 	dimmed?: boolean;
+	/** Optional catalog target id (C01) enabling favorite pinning & jump highlight. */
+	settingId?: string;
+	/** Optional single-setting reset to factory default (C01). */
+	reset?: {
+		active: boolean;
+		defaultLabel?: string;
+		onReset: () => void | Promise<void>;
+	};
 }) {
+	const discovery = useSettingsDiscovery();
+	const highlighted = Boolean(
+		discovery?.highlightedTarget &&
+			((settingId && discovery.highlightedTarget === settingId) ||
+				(testid && discovery.highlightedTarget === testid)),
+	);
+	const isFavorite = Boolean(settingId && discovery?.favorites.has(settingId));
+	const resetLabel = reset?.defaultLabel ? `Reset to default (${reset.defaultLabel})` : "Reset to default";
 	return (
-		<div data-testid={testid} className={cn("flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-4 gap-y-2 py-1", dimmed && "opacity-40")}>
+		<div
+			data-testid={testid}
+			data-setting-id={settingId}
+			data-setting-highlighted={highlighted ? "true" : undefined}
+			className={cn(
+				"flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-4 gap-y-2 py-1 transition-colors",
+				dimmed && "opacity-40",
+				highlighted && "rounded-lg bg-accent/55 ring-2 ring-primary/50 px-2 -mx-2",
+			)}
+		>
 			<span className="min-w-0">
-				<span className="block font-prose text-(length:--lh-prose-size)">{label}</span>
+				{discovery && settingId ? (
+					<span className="flex items-center gap-1.5 font-prose text-(length:--lh-prose-size)">
+						<span className="min-w-0">{label}</span>
+						<button
+							type="button"
+							data-testid={`setting-fav-${settingId}`}
+							aria-pressed={isFavorite}
+							aria-label={isFavorite ? "Remove from favorites" : "Add to favorites"}
+							title={isFavorite ? "Remove from favorites" : "Pin to favorites"}
+							onClick={() => discovery.toggleFavorite(settingId)}
+							className={cn(
+								"inline-flex size-6 [@media(pointer:coarse)]:size-11 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-accent",
+								isFavorite ? "text-warning" : "text-muted-foreground/45 hover:text-foreground",
+							)}
+						>
+							<StarIcon aria-hidden="true" className={cn("size-3.5", isFavorite && "fill-current")} />
+						</button>
+					</span>
+				) : (
+					<span className="block font-prose text-(length:--lh-prose-size)">{label}</span>
+				)}
 				{hint && <span className="block text-xs text-muted-foreground leading-relaxed">{hint}</span>}
 			</span>
-			{children}
+			{reset ? (
+				<div className="flex shrink-0 items-center gap-1.5">
+					{reset.active && (
+						<button
+							type="button"
+							data-testid={`setting-reset-${settingId ?? testid ?? "row"}`}
+							title={resetLabel}
+							aria-label={resetLabel}
+							onClick={() => void reset.onReset()}
+							className="inline-flex h-7 [@media(pointer:coarse)]:min-h-11 items-center gap-1 rounded-md border border-border/70 px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+						>
+							<RotateCcwIcon aria-hidden="true" className="size-3" />
+							<span>Reset</span>
+						</button>
+					)}
+					{children}
+				</div>
+			) : (
+				children
+			)}
 		</div>
 	);
 }

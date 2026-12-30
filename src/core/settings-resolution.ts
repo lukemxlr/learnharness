@@ -199,6 +199,8 @@ export function resolveSettings(record: UserSettings | null): EffectiveSettings 
 	return {
 		general: {
 			...(record?.general?.practiceDefaults ? { practiceDefaults: record.general.practiceDefaults } : {}),
+			...(record?.general?.favoriteSettings?.length ? { favoriteSettings: record.general.favoriteSettings } : {}),
+			...(record?.general?.recentSettings?.length ? { recentSettings: record.general.recentSettings } : {}),
 			autoUpdate: record?.general?.autoUpdate ?? FACTORY_SETTINGS.general.autoUpdate,
 			startPage: record?.general?.startPage ?? FACTORY_SETTINGS.general.startPage,
 			introDismissed: record?.general?.introDismissed ?? FACTORY_SETTINGS.general.introDismissed,

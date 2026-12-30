@@ -1,13 +1,44 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import type { PluginSettingsRow, PluginSettingsSchema } from "@/src/core";
 import { CommitInput, SettingsRow, SettingsSlider, ThinSelect, Toggle } from "@/components/settings/controls";
+import { notifyPluginSettingChanged, useSettingsDiscovery } from "@/components/settings/discovery-context";
+import { cn } from "@/lib/utils";
+
+const CORE_PLUGIN_DEFAULTS: Readonly<Record<string, { value: string | number | boolean; label: string }>> = {
+	"flashcards.newPerDay": { value: 20, label: "20" },
+	"flashcards.retention": { value: 90, label: "90%" },
+	"flashcards.learningSteps": { value: "1m 10m", label: "1m 10m" },
+	"flashcards.relearningSteps": { value: "10m", label: "10m" },
+	"flashcards.dayStart": { value: 4, label: "4" },
+	"flashcards.chunkBudget": { value: 4000, label: "4000" },
+	"drawing-pad.darkInkColor": { value: "#ffffff", label: "#ffffff" },
+	"drawing-pad.lightInkColor": { value: "#000000", label: "#000000" },
+	"drawing-pad.imageScale": { value: 50, label: "50%" },
+};
 
 function SchemaRow({ row, onError }: { row: PluginSettingsRow; onError?: (error: unknown) => void }) {
+	const discovery = useSettingsDiscovery();
 	const [error, setError] = useState<string>();
 	const [pending, setPending] = useState(false);
 	const changing = useRef(false);
+	const wrapperRef = useRef<HTMLDivElement | null>(null);
+	const [domPluginId, setDomPluginId] = useState<string | null>(null);
+	useLayoutEffect(() => {
+		if (discovery?.activePluginId) return;
+		const found =
+			wrapperRef.current?.closest<HTMLElement>('[data-testid^="section-plugin-"]')?.getAttribute("data-testid")?.slice("section-plugin-".length) ??
+			null;
+		if (found) setDomPluginId(found);
+	}, [discovery?.activePluginId]);
+	const resolvedPluginId = discovery?.activePluginId ?? domPluginId;
+	const settingId = resolvedPluginId ? `plugin.${resolvedPluginId}.${row.key}` : undefined;
+	const defaultSpec = resolvedPluginId ? CORE_PLUGIN_DEFAULTS[`${resolvedPluginId}.${row.key}`] : undefined;
+	const highlighted = Boolean(
+		discovery?.highlightedTarget &&
+			(discovery.highlightedTarget === row.key || (settingId && discovery.highlightedTarget === settingId)),
+	);
 	const change = async (value: string | number | boolean): Promise<boolean> => {
 		if (changing.current || row.disabled) return false;
 		try {
@@ -29,6 +60,11 @@ function SchemaRow({ row, onError }: { row: PluginSettingsRow; onError?: (error:
 				setPending(true);
 				await result;
 			}
+			const pluginId =
+				resolvedPluginId ??
+				wrapperRef.current?.closest<HTMLElement>('[data-testid^="section-plugin-"]')?.getAttribute("data-testid")?.slice("section-plugin-".length) ??
+				null;
+			if (pluginId) notifyPluginSettingChanged(pluginId, row.key);
 			return true;
 		} catch (error) {
 			setError(error instanceof Error ? error.message : String(error));
@@ -37,6 +73,7 @@ function SchemaRow({ row, onError }: { row: PluginSettingsRow; onError?: (error:
 		} finally { changing.current = false; setPending(false); }
 	};
 	const disabled = row.disabled || pending;
+	const canReset = Boolean(defaultSpec && !disabled && row.value !== defaultSpec.value);
 	let control;
 	switch (row.type) {
 		case "toggle": control = <Toggle label={row.label} checked={row.value} disabled={disabled} onChange={(value) => { void change(value); }} />; break;
@@ -45,8 +82,14 @@ function SchemaRow({ row, onError }: { row: PluginSettingsRow; onError?: (error:
 		case "number": control = <CommitInput ariaLabel={row.label} type="number" value={String(row.value)} min={row.min} max={row.max} step={row.step} disabled={disabled} onCommit={(value) => change(value.trim() ? Number(value) : NaN)} />; break;
 		case "text": control = <CommitInput ariaLabel={row.label} value={row.value} disabled={disabled} onCommit={(value) => change(value)} />; break;
 	}
-	return <div data-plugin-setting={row.key}>
-		<SettingsRow label={row.label} hint={row.description} dimmed={disabled}>{control}</SettingsRow>
+	return <div ref={wrapperRef} data-plugin-setting={row.key} data-setting-highlighted={highlighted ? "true" : undefined} className={cn(highlighted && "rounded-lg bg-accent/55 ring-2 ring-primary/50 px-2 -mx-2 transition-colors")}>
+		<SettingsRow
+			label={row.label}
+			hint={row.description}
+			dimmed={disabled}
+			settingId={settingId}
+			reset={defaultSpec ? { active: canReset, defaultLabel: defaultSpec.label, onReset: () => { void change(defaultSpec.value); } } : undefined}
+		>{control}</SettingsRow>
 		{error && <p role="alert" className="text-xs text-destructive">{error}</p>}
 	</div>;
 }

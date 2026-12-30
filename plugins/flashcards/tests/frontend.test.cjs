@@ -977,8 +977,13 @@ test('settings parse minutes/hours, retain failed drafts and use acknowledged va
     const rows = h.handles.find(handle => handle.kind === 'rows');
     assert.equal(rows.props.rows.some(row => row.key === 'fuzz'), false);
     const find = key => rows.props.rows.find(row => row.key === key);
+    assert.equal(find('newPerDay').label, 'Default new cards per day');
+    assert.equal(find('newPerDay').value, 20);
+    await find('newPerDay').onChange(15);
+    assert.equal(h.state.settings.newPerDay, 15);
+    assert.equal(find('newPerDay').value, 15);
     await find('learningSteps').onChange('1m, 1h');
-    assert.deepEqual(h.calls.find(([op]) => op === 'save-settings')[1].learningSteps, [1, 60]);
+    assert.deepEqual(h.calls.findLast(([op]) => op === 'save-settings')[1].learningSteps, [1, 60]);
     assert.equal(find('learningSteps').value, '1m 60m');
     await find('retention').onChange(95); assert.equal(h.state.settings.retention, .95);
     const before = h.calls.filter(([op]) => op === 'save-settings').length;

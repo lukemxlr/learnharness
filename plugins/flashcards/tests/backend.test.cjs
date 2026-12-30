@@ -1211,10 +1211,18 @@ test('settings validate atomically and model resolution fails explicitly without
   const h = harness(t);
   const before = h.state();
   for (const patch of [{ retention: .69 }, { retention: 1 }, { learningSteps: [] }, { relearningSteps: [10, 5] },
-    { learningSteps: [1440] }, { dayStart: 24 }, { chunkBudget: 0 }, { modelOverride: {} }, { thinkingOverride: 'invented' }, { unknown: true }]) {
+    { learningSteps: [1440] }, { dayStart: 24 }, { chunkBudget: 0 }, { newPerDay: -1 }, { newPerDay: 1.5 }, { newPerDay: '10' }, { modelOverride: {} }, { thinkingOverride: 'invented' }, { unknown: true }]) {
     await assert.rejects(h.call('save-settings', patch));
     assert.deepEqual(h.state(), before);
   }
+  await h.call('create-deck', { name: 'Existing deck' });
+  const existingId = h.state().decks[0].id;
+  assert.equal(h.state().decks[0].newLimit, 20);
+  await h.call('save-settings', { newPerDay: 12 });
+  assert.equal(h.state().settings.newPerDay, 12);
+  await h.call('create-deck', { name: 'New default deck' });
+  assert.equal(h.state().decks.find(d => d.id === existingId).newLimit, 20, 'existing deck keeps its own limit');
+  assert.equal(h.state().decks.find(d => d.name === 'New default deck').newLimit, 12, 'new deck inherits global newPerDay default');
   h.catalog.slots = {};
   await assert.rejects(h.call('preflight', { propositionIds: ['p1'] }), /Configure the cheap model slot/);
   assert.equal(h.workers.starts, 0);

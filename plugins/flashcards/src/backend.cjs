@@ -23,10 +23,11 @@ const reviewConfiguration = s => fingerprint({ retention: s.retention, learningS
 const fail = (message) => { throw new Error(message); };
 function requiredText(value, label) { if (typeof value !== 'string' || !value.trim()) fail(`${label} must not be blank.`); return value; }
 function validateSettings(patch, old) {
-  const allowed = new Set(['retention', 'learningSteps', 'relearningSteps', 'dayStart', 'chunkBudget', 'modelOverride', 'thinkingOverride']);
+  const allowed = new Set(['newPerDay', 'retention', 'learningSteps', 'relearningSteps', 'dayStart', 'chunkBudget', 'modelOverride', 'thinkingOverride']);
   for (const key of Object.keys(patch)) if (!allowed.has(key)) fail(`Unsupported setting: ${key}`);
-  const s = { ...old, ...patch };
+  const s = { newPerDay: 20, ...old, ...patch };
   if (s.thinkingOverride === null) delete s.thinkingOverride;
+  if (!Number.isSafeInteger(s.newPerDay) || s.newPerDay < 0) fail('Default new cards per day must be a nonnegative safe whole number.');
   if (!Number.isFinite(s.retention) || s.retention < .7 || s.retention > .99) fail('Desired retention must be between 70% and 99%.');
   for (const key of ['learningSteps', 'relearningSteps']) {
     if (!Array.isArray(s[key]) || !s[key].length || s[key].some((v, i, a) => !Number.isSafeInteger(v) || v < 1 || v >= 1440 || (i > 0 && v <= a[i - 1]))) fail('Use nonempty, increasing whole-minute steps shorter than one day.');
@@ -198,7 +199,7 @@ function activate(ctx) {
             const additions = row.cards.filter(card => { const q = card.question.trim(); if (seen.has(q)) return false; seen.add(q); return true; });
             if (!p && additions.length) {
               let destination = s.decks.find(d => d.sourceId === source.sourceId);
-              if (!destination) { destination = { id: randomUUID(), name: source.label, sourceId: source.sourceId, newLimit: 20, propositionIds: [] }; s.decks.push(destination); }
+              if (!destination) { destination = { id: randomUUID(), name: source.label, sourceId: source.sourceId, newLimit: s.settings.newPerDay ?? 20, propositionIds: [] }; s.decks.push(destination); }
               p = { id: row.propositionId, origin: 'graph', name: source.node.name, statement: source.node.statement, snapshot: source.node, cues: [], schedule: scheduler.createSchedule(), firstReviewedAt: null, learningCueId: null, version: 0 };
               s.propositions[p.id] = p; destination.propositionIds.push(p.id);
             }
@@ -259,7 +260,7 @@ function activate(ctx) {
   register('card-source', input => ctx.flashcardSource(input));
   register('get-catalog', () => ctx.inference.catalog());
   register('save-settings', patch => { change(s => { s.settings = validateSettings(patch, s.settings); }); return view(); });
-  register('create-deck', ({ name }) => { change(s => s.decks.push({ id: randomUUID(), name: requiredText(name, 'Deck name').trim(), newLimit: 20, propositionIds: [] })); return view(); });
+  register('create-deck', ({ name }) => { change(s => s.decks.push({ id: randomUUID(), name: requiredText(name, 'Deck name').trim(), newLimit: s.settings.newPerDay ?? 20, propositionIds: [] })); return view(); });
   const competencies = () => (ctx.learnerMemory?.snapshot().competencies ?? []).filter(c => !c.archived && !c.mergedIntoId);
   function checkSolution(id) {
     if (!id) return;
@@ -517,7 +518,7 @@ function activate(ctx) {
         if (activeBatch(s)) fail('A generation batch is already active.');
         if (plan.kind === 'file') {
           s.fileSources ??= {};
-          s.fileSources[plan.sourceId] ??= { id: plan.sourceId, name: plan.file.name, ...(plan.file.source ? { source: plan.file.source } : {}), fingerprint: plan.file.fingerprint, deckId: plan.deckId, deckName: plan.file.name, newLimit: 20 };
+          s.fileSources[plan.sourceId] ??= { id: plan.sourceId, name: plan.file.name, ...(plan.file.source ? { source: plan.file.source } : {}), fingerprint: plan.file.fingerprint, deckId: plan.deckId, deckName: plan.file.name, newLimit: s.settings.newPerDay ?? 20 };
           const source = fileSource(s, plan.sourceId);
           if (newSource) s.decks.push({ id: source.deckId, name: source.deckName, newLimit: source.newLimit, propositionIds: [] });
           else deck(s, source.deckId);

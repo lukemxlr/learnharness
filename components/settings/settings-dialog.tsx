@@ -28,22 +28,34 @@ import {
 	useContext,
 	useEffect,
 	useId,
+	useMemo,
 	useRef,
 	useState,
 	type ReactElement,
 	type ReactNode,
 	type RefObject,
 } from "react";
-import { BookOpenCheckIcon, BotIcon, KeyIcon, KeyboardIcon, PaletteIcon, PlugIcon, PuzzleIcon, SettingsIcon, WaypointsIcon, type LucideIcon } from "lucide-react";
+import { BookOpenCheckIcon, BotIcon, ClockIcon, KeyIcon, KeyboardIcon, PaletteIcon, PlugIcon, PuzzleIcon, SearchIcon, SettingsIcon, StarIcon, WaypointsIcon, XIcon, type LucideIcon } from "lucide-react";
 import { HostDialog } from "@/components/host-dialog";
 import { useInteractionLayers, type CloseOutcome } from "@/components/interaction-layers";
 import {
 	CURRENT_SETTINGS_VERSION,
+	buildSettingsCatalog,
+	diffChangedSettingIds,
+	findSettingsTarget,
+	recordRecentSetting,
+	recordRecentSettings,
+	searchSettingsCatalog,
+	toggleFavoriteSetting,
 	type AppearanceSettings,
 	type CompactionSettings,
+	type DynamicPluginSettingsSource,
 	type GeneralSettings,
 	type GraphSettings,
 	type LearnerMemorySettings,
+	type RecentSettingChange,
+	type SettingsRevealGroup,
+	type SettingsTargetEntry,
 	type UserSettings,
 } from "@/src/core";
 import { useAppearance } from "./appearance.tsx";
@@ -68,6 +80,8 @@ import { usePlugins } from "@/components/plugins";
 import { ChatGPTUIProvider } from "./chatgpt-connection.tsx";
 import { NativeSubscriptionUIProvider } from "./subscription-connections.tsx";
 import { IntroGuideDialog } from "@/components/onboarding/onboarding-guide";
+import { PLUGIN_SETTING_CHANGED_EVENT, SettingsDiscoveryContext } from "./discovery-context.tsx";
+import { SettingsQuickAccessPanel, SettingsSearchResults } from "./settings-discovery.tsx";
 
 /** Owner (2026-09-20): hints earn their place — mechanics-explaining
  *  prose is out; only the keyboard note stays (storage location is a
@@ -83,12 +97,10 @@ const SECTIONS = [
 ] as const;
 type SectionId = (typeof SECTIONS)[number]["id"] | "plugins" | "core-plugins" | `plugin:${string}`;
 
-/** `open(section?, row?)` — the optional ROW deep-links into the Keys
- *  section with that row unfolded (zero-keys wave: the dictation error's
- *  click lands on the Deepgram row). `row` is the KEY ID (the env-var
- *  name, e.g. DEEPGRAM_API_KEY — KeysSection's openRow state), not the
- *  row's testid. */
-const DialogContext = createContext<{ open: (section?: string, row?: string) => void }>({ open: () => {} });
+/** `open(section?, row?, targetId?)` — optional `row` unfolds a Keys row
+ *  (e.g. DEEPGRAM_API_KEY); optional `targetId` jumps to and highlights a
+ *  specific C01 catalog option without modifying its value. */
+const DialogContext = createContext<{ open: (section?: string, row?: string, targetId?: string, query?: string) => void }>({ open: () => {} });
 // Authority belongs to the persistent Settings host, not a particular field or
 // open/close lifetime: a delayed response must not roll back a newer ACK.
 interface SettingsWriteOrder {
@@ -123,8 +135,10 @@ export function SettingsDialogProvider({
 	const [show, setShow] = useState(false);
 	const [landOn, setLandOn] = useState<SectionId>("study");
 	const [landOnRow, setLandOnRow] = useState<string | null>(null);
+	const [landOnTarget, setLandOnTarget] = useState<string | null>(null);
+	const [landOnQuery, setLandOnQuery] = useState<string | null>(null);
 	const [navigationRequest, setNavigationRequest] = useState(0);
-	const open = useCallback((section?: string, row?: string) => {
+	const open = useCallback((section?: string, row?: string, targetId?: string, query?: string) => {
 		// Returning to this singleton is a bounded request, not a forced pop.
 		// Controlled layers may accept closure before React commits it.
 		if (interactions.getLayer(layerId) && interactions.popTo(layerId) !== "closed") return;
@@ -132,6 +146,8 @@ export function SettingsDialogProvider({
 		setNavigationRequest(request => request + 1);
 		setLandOn(section ? section as SectionId : "study");
 		setLandOnRow(row ?? null);
+		setLandOnTarget(targetId ?? null);
+		setLandOnQuery(query ?? null);
 		setShow(true);
 	}, [interactions, layerId]);
 	const close = useCallback((): CloseOutcome => { setShow(false); return "closed"; }, []);
@@ -144,11 +160,28 @@ export function SettingsDialogProvider({
 		window.addEventListener("lh:open-plugin-settings", onPluginSettings);
 		return () => window.removeEventListener("lh:open-plugin-settings", onPluginSettings);
 	}, [open]);
+	// Support /settings?section=...&target=...&q=... redirects cleanly via query params.
+	useEffect(() => {
+		if (typeof window === "undefined" || !window.location?.search) return;
+		const params = new URLSearchParams(window.location.search);
+		if (params.get("openSettings") !== "1") return;
+		const section = params.get("section") || undefined;
+		const target = params.get("target") || undefined;
+		const query = params.get("q") || undefined;
+		params.delete("openSettings");
+		params.delete("section");
+		params.delete("target");
+		params.delete("q");
+		const rest = params.toString();
+		const cleanUrl = `${window.location.pathname}${rest ? `?${rest}` : ""}${window.location.hash}`;
+		window.history?.replaceState?.(window.history.state, "", cleanUrl);
+		open(section, undefined, target, query);
+	}, [open]);
 	return (
 		<ChatGPTUIProvider><NativeSubscriptionUIProvider><WriteOrderContext.Provider value={writeOrder}><DialogContext.Provider value={{ open }}>
 			{children}
 			{show && (
-				<SettingsDialog onClose={close} initialSection={landOn} initialRow={landOnRow} navigationRequest={navigationRequest} layerId={layerId} />
+				<SettingsDialog onClose={close} initialSection={landOn} initialRow={landOnRow} initialTarget={landOnTarget} initialQuery={landOnQuery} navigationRequest={navigationRequest} layerId={layerId} />
 			)}
 		</DialogContext.Provider></WriteOrderContext.Provider></NativeSubscriptionUIProvider></ChatGPTUIProvider>
 	);
@@ -162,6 +195,8 @@ function SettingsDialog({
 	onClose,
 	initialSection,
 	initialRow,
+	initialTarget,
+	initialQuery,
 	navigationRequest,
 	layerId,
 }: {
@@ -171,13 +206,22 @@ function SettingsDialog({
 	layerId: string;
 	/** The keys-section row to unfold (see DialogContext above). */
 	initialRow: string | null;
+	/** Optional C01 catalog target id to jump to on arrival. */
+	initialTarget?: string | null;
+	/** Optional search query to prefill on arrival. */
+	initialQuery?: string | null;
 }) {
+	const escapeInterceptRef = useRef<(() => boolean) | null>(null);
 	// Keep the original visual frame and plain dim backdrop. The shared
 	// untransformed boundary also contains this modal's portaled menus.
 	return <SettingsDialogBody onClose={onClose} initialSection={initialSection}
-		initialRow={initialRow} navigationRequest={navigationRequest}
+		initialRow={initialRow} initialTarget={initialTarget} initialQuery={initialQuery} navigationRequest={navigationRequest}
+		escapeInterceptRef={escapeInterceptRef}
 		renderFrame={frame => <HostDialog open layerId={layerId} ownerId={null}
-			onClose={onClose} frame={frame} aria-label="Settings"
+			onClose={(reason) => {
+				if (reason === "escape" && escapeInterceptRef.current?.()) return "handled-without-close";
+				return onClose();
+			}} frame={frame} aria-label="Settings"
 			backdropProps={{
 				className: "fixed inset-0 z-50 flex items-center justify-center bg-background/80",
 				"data-testid": "settings-backdrop",
@@ -190,7 +234,10 @@ export function SettingsDialogBody({
 	onClose,
 	initialSection = "study",
 	initialRow = null,
+	initialTarget = null,
+	initialQuery = null,
 	navigationRequest = 0,
+	escapeInterceptRef,
 	renderFrame,
 }: {
 	onClose: () => void;
@@ -202,6 +249,12 @@ export function SettingsDialogBody({
 	/** The keys row to unfold on arrival (null = none). While-open
 	 *  retargets follow it exactly like initialSection below. */
 	initialRow?: string | null;
+	/** Optional C01 catalog target id to focus/highlight on open. */
+	initialTarget?: string | null;
+	/** Optional C01 search query to open with. */
+	initialQuery?: string | null;
+	/** Shared ref allowing HostDialog's Escape handler to dismiss search/quickView before closing Settings. */
+	escapeInterceptRef?: RefObject<(() => boolean) | null>;
 }) {
 	const { onAppearanceChange } = useAppearance();
 	const inheritedWriteOrder = useContext(WriteOrderContext);
@@ -255,9 +308,14 @@ export function SettingsDialogBody({
 	// nothing.
 	useEffect(() => {
 		setActive(initialSection);
-	}, [initialSection, navigationRequest]);
+		setSearchQuery(initialQuery ?? "");
+		setQuickView(null);
+	}, [initialSection, initialQuery, navigationRequest]);
 
-	const enabledPlugins = snapshot.plugins.filter(plugin => plugin.info.enabled);
+	const enabledPlugins = useMemo(
+		() => snapshot.plugins.filter((plugin) => plugin.info.enabled),
+		[snapshot.plugins],
+	);
 	const activePluginId = active.startsWith("plugin:") ? active.slice("plugin:".length) : null;
 	const activePlugin = enabledPlugins.find(plugin => plugin.info.id === activePluginId);
 	// Keep a deep link pending while discovery loads. Once discovery settles,
@@ -268,6 +326,168 @@ export function SettingsDialogBody({
 		if (missingPlugin) setActive(management);
 	}, [missingPlugin, management]);
 	const selected = missingPlugin ? management : active;
+
+	// C01 · Live searchable catalog (built-in + core + dynamic enabled plugin settings).
+	const catalog = useMemo(() => {
+		const enabledIds = enabledPlugins.map((plugin) => plugin.info.id);
+		const dynamicPlugins: DynamicPluginSettingsSource[] = enabledPlugins
+			.filter((plugin) => plugin.settings && typeof plugin.settings !== "function")
+			.map((plugin) => ({
+				id: plugin.info.id,
+				name: plugin.info.manifest?.name ?? plugin.info.id,
+				origin: plugin.info.origin,
+				enabled: true,
+				rows: (plugin.settings as { rows: readonly { key: string; label: string; description?: string }[] }).rows.map((row) => ({
+					key: row.key,
+					label: row.label,
+					description: row.description,
+				})),
+			}));
+		return buildSettingsCatalog({
+			enabledPluginIds: snapshot.loading ? undefined : enabledIds,
+			dynamicPlugins,
+		});
+	}, [enabledPlugins, snapshot.loading]);
+
+	const [searchQuery, setSearchQuery] = useState(initialQuery ?? "");
+	const [searchSelection, setSearchSelection] = useState(0);
+	const [quickView, setQuickView] = useState<"favorites" | "recent" | null>(null);
+	const [highlightedTarget, setHighlightedTarget] = useState<string | null>(null);
+	const [revealRequest, setRevealRequest] = useState<{ group: SettingsRevealGroup; nonce: number } | null>(null);
+	const [scrollRequest, setScrollRequest] = useState<{ entry: SettingsTargetEntry; nonce: number } | null>(null);
+	const [localRecentOverlay, setLocalRecentOverlay] = useState<readonly RecentSettingChange[]>(() => {
+		if (typeof window === "undefined") return [];
+		try {
+			const raw = window.localStorage?.getItem("lh:settings-recent-plugin-v1");
+			if (!raw) return [];
+			const parsed = JSON.parse(raw) as unknown;
+			if (!Array.isArray(parsed)) return [];
+			return parsed.filter(
+				(item): item is RecentSettingChange =>
+					Boolean(item) &&
+					typeof item === "object" &&
+					typeof (item as RecentSettingChange).id === "string" &&
+					typeof (item as RecentSettingChange).changedAt === "number",
+			);
+		} catch {
+			return [];
+		}
+	});
+	const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+	const searchHits = useMemo(() => searchSettingsCatalog(catalog, searchQuery), [catalog, searchQuery]);
+	useEffect(() => { setSearchSelection(0); }, [searchQuery]);
+
+	const jumpToTarget = useCallback((entry: SettingsTargetEntry) => {
+		const nonce = Date.now() + Math.random();
+		setSearchQuery("");
+		setQuickView(null);
+		setActive(entry.section as SectionId);
+		if (entry.revealGroup) {
+			setRevealRequest({ group: entry.revealGroup, nonce });
+		}
+		setHighlightedTarget(entry.id);
+		setScrollRequest({ entry, nonce });
+	}, []);
+
+	const catalogRef = useRef(catalog);
+	catalogRef.current = catalog;
+	const consumedTargetRef = useRef<string | null>(null);
+	useEffect(() => {
+		if (!initialTarget) return;
+		if (initialTarget.startsWith("plugin.") && snapshot.loading) return;
+		const key = `${navigationRequest}:${initialTarget}`;
+		if (consumedTargetRef.current === key) return;
+		const target = findSettingsTarget(catalogRef.current, initialTarget);
+		if (!target) return;
+		consumedTargetRef.current = key;
+		jumpToTarget(target);
+	}, [initialTarget, navigationRequest, snapshot.loading, jumpToTarget]);
+
+	useEffect(() => {
+		if (!escapeInterceptRef) return;
+		escapeInterceptRef.current = () => {
+			if (searchQuery.trim().length > 0 || quickView !== null) {
+				setSearchQuery("");
+				setQuickView(null);
+				return true;
+			}
+			return false;
+		};
+		return () => {
+			escapeInterceptRef.current = null;
+		};
+	}, [escapeInterceptRef, searchQuery, quickView]);
+
+	// Scroll to, highlight, and focus the jumped-to target once rendered (including
+	// asynchronously mounted plugin settings such as Flashcards).
+	useEffect(() => {
+		if (!scrollRequest) return;
+		const container = contentRef.current;
+		if (!container) return;
+		const { entry } = scrollRequest;
+		let cancelled = false;
+		let highlightEl: HTMLElement | null = null;
+		let clearTimer: ReturnType<typeof setTimeout> | undefined;
+		let giveUpTimer: ReturnType<typeof setTimeout> | undefined;
+		let observer: MutationObserver | undefined;
+
+		const esc = (v: string) =>
+			typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(v) : v.replace(/["\\]/g, "\\$&");
+
+		const locate = (): HTMLElement | null => {
+			if (entry.pluginSettingKey && !entry.pluginDisabled) {
+				const byPlugin = container.querySelector<HTMLElement>(`[data-plugin-setting="${esc(entry.pluginSettingKey)}"]`);
+				if (byPlugin) return byPlugin;
+			}
+			const bySettingId = container.querySelector<HTMLElement>(`[data-setting-id="${esc(entry.id)}"]`);
+			if (bySettingId) return bySettingId;
+			return container.querySelector<HTMLElement>(`[data-testid="${esc(entry.domTarget)}"]`);
+		};
+
+		const apply = (el: HTMLElement) => {
+			highlightEl = el;
+			el.scrollIntoView?.({ block: "center", behavior: "auto" });
+			el.setAttribute("data-setting-highlighted", "true");
+			el.classList.add("ring-2", "ring-primary/50", "rounded-lg");
+			const focusable = el.querySelector<HTMLElement>('input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled]):not([data-testid^="setting-fav-"])');
+			focusable?.focus?.({ preventScroll: true });
+			clearTimer = setTimeout(() => {
+				if (cancelled) return;
+				el.removeAttribute("data-setting-highlighted");
+				el.classList.remove("ring-2", "ring-primary/50", "rounded-lg");
+				setHighlightedTarget((current) => (current === entry.id ? null : current));
+			}, 3500);
+		};
+
+		const immediate = locate();
+		if (immediate) {
+			apply(immediate);
+		} else if (typeof MutationObserver !== "undefined") {
+			observer = new MutationObserver(() => {
+				if (cancelled) return;
+				const found = locate();
+				if (found) {
+					observer?.disconnect();
+					if (giveUpTimer) clearTimeout(giveUpTimer);
+					apply(found);
+				}
+			});
+			observer.observe(container, { childList: true, subtree: true });
+			giveUpTimer = setTimeout(() => { observer?.disconnect(); }, 2500);
+		}
+
+		return () => {
+			cancelled = true;
+			observer?.disconnect();
+			if (clearTimer) clearTimeout(clearTimer);
+			if (giveUpTimer) clearTimeout(giveUpTimer);
+			if (highlightEl) {
+				highlightEl.removeAttribute("data-setting-highlighted");
+				highlightEl.classList.remove("ring-2", "ring-primary/50", "rounded-lg");
+			}
+		};
+	}, [scrollRequest, selected]);
 	const navSections: { id: SectionId; label: string; icon?: LucideIcon }[] = [
 		...SECTIONS,
 		{ id: "core-plugins", label: "Core plugins", icon: PlugIcon },
@@ -328,13 +548,14 @@ export function SettingsDialogBody({
 		): Promise<boolean> => {
 			const authority = writeOrder.current;
 			while (authority.promptDeletion) await authority.promptDeletion;
+			const previousRecord = authority.record;
 			const ticket = ++authority.issued;
 			authority.pendingWrites++;
 			setError(null);
 			try {
 				const res = await fetch(`/api/settings/${section}`, {
 					method: "PUT",
-					headers: { "content-type": "application/json" },
+					headers: { "content-type": "application/json", "x-lh-track-recent": "1" },
 					body: JSON.stringify(body),
 				});
 				if (!res.ok) {
@@ -362,6 +583,10 @@ export function SettingsDialogBody({
 					// Every accepted response is a full canonical record, including
 					// appearance saved by an earlier, still-pending section request.
 					onAppearanceChange(stored.appearance);
+					const changedIds = diffChangedSettingIds(previousRecord, stored);
+					if (changedIds.length > 0 && !stored.general?.recentSettings?.some((item) => changedIds.includes(item.id))) {
+						setLocalRecentOverlay((prev) => recordRecentSettings(prev, changedIds));
+					}
 				}
 				notifySettingsSaved(section);
 				return confirms?.(stored) ?? true;
@@ -450,6 +675,61 @@ export function SettingsDialogBody({
 		}
 	}
 
+	const favoriteSet = useMemo(
+		() => new Set(record?.general?.favoriteSettings ?? []),
+		[record?.general?.favoriteSettings],
+	);
+	const recentList = useMemo(() => {
+		const stored = record?.general?.recentSettings ?? [];
+		if (localRecentOverlay.length === 0) return stored;
+		const merged = [...stored];
+		for (const item of localRecentOverlay) {
+			if (!merged.some((existing) => existing.id === item.id)) merged.push(item);
+		}
+		return merged.sort((a, b) => b.changedAt - a.changedAt);
+	}, [record?.general?.recentSettings, localRecentOverlay]);
+
+	const handleToggleFavorite = useCallback(
+		(id: string) => {
+			const next = toggleFavoriteSetting(
+				writeOrder.current.record?.general?.favoriteSettings ?? latestGeneralDraftRef.current.favoriteSettings,
+				id,
+			);
+			void patchGeneral({ favoriteSettings: next });
+		},
+		[patchGeneral, writeOrder],
+	);
+
+	// Track plugin setting saves (e.g., Flashcards newPerDay) locally so plugin
+	// writes never mutate core /api/settings/general while still surfacing in Recent.
+	useEffect(() => {
+		const onPluginChanged = (event: Event) => {
+			const detail = (event as CustomEvent<{ pluginId?: string; key?: string }>).detail;
+			if (!detail?.pluginId || !detail?.key) return;
+			const targetId = `plugin.${detail.pluginId}.${detail.key}`;
+			setLocalRecentOverlay((prev) => {
+				const next = recordRecentSetting(prev, targetId);
+				try {
+					window.localStorage?.setItem("lh:settings-recent-plugin-v1", JSON.stringify(next));
+				} catch { /* localStorage may be unavailable. */ }
+				return next;
+			});
+		};
+		window.addEventListener(PLUGIN_SETTING_CHANGED_EVENT, onPluginChanged);
+		return () => window.removeEventListener(PLUGIN_SETTING_CHANGED_EVENT, onPluginChanged);
+	}, []);
+
+	const discoveryValue = useMemo(
+		() => ({
+			favorites: favoriteSet,
+			toggleFavorite: handleToggleFavorite,
+			highlightedTarget,
+			revealRequest,
+			activePluginId,
+		}),
+		[favoriteSet, handleToggleFavorite, highlightedTarget, revealRequest, activePluginId],
+	);
+
 	const frame = (
 		<div
 			tabIndex={-1}
@@ -459,11 +739,103 @@ export function SettingsDialogBody({
 			data-testid="settings-dialog"
 			className="settings-dialog-pop flex h-[640px] max-md:h-[calc(100dvh-1rem)] max-h-[calc(100dvh-1rem)] w-[920px] max-w-[calc(100vw-1rem)] flex-col overflow-hidden rounded-xl border border-border bg-card font-sans shadow-xl"
 			onClick={(e) => e.stopPropagation()}
+			onKeyDown={(e) => {
+				if (e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+					const target = e.target as HTMLElement | null;
+					const tag = target?.tagName;
+					if (tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT" && !target?.isContentEditable) {
+						e.preventDefault();
+						searchInputRef.current?.focus();
+					}
+				}
+			}}
 		>
-			{/* Header — the app's quiet CMU title language. */}
-			<header className="flex h-15 shrink-0 items-center gap-3 border-b border-border px-5 max-sm:px-3">
-				<h2 className="font-title text-2xl tracking-tight">Settings</h2>
-				<Hint
+			{/* Header — the app's quiet CMU title language + C01 search & quick access. */}
+			<header className="flex shrink-0 flex-wrap items-center gap-2.5 border-b border-border px-5 py-2.5 max-sm:px-3">
+				<h2 className="font-title text-2xl tracking-tight shrink-0">Settings</h2>
+				<div className="relative flex min-w-[200px] flex-1 items-center">
+					<SearchIcon aria-hidden="true" className="pointer-events-none absolute left-2.5 size-3.5 text-muted-foreground" />
+					<input
+						ref={searchInputRef}
+						type="search"
+						value={searchQuery}
+						data-testid="settings-search-input"
+						aria-label="Search settings or ask a question"
+						placeholder="Search settings or ask a question…"
+						onChange={(e) => {
+							setSearchQuery(e.target.value);
+							if (e.target.value.trim()) setQuickView(null);
+						}}
+						onKeyDown={(e) => {
+							if (e.key === "ArrowDown" && searchHits.length > 0) {
+								e.preventDefault();
+								setSearchSelection((idx) => (idx + 1) % searchHits.length);
+							} else if (e.key === "ArrowUp" && searchHits.length > 0) {
+								e.preventDefault();
+								setSearchSelection((idx) => (idx - 1 + searchHits.length) % searchHits.length);
+							} else if (e.key === "Enter" && searchHits.length > 0) {
+								e.preventDefault();
+								const picked = searchHits[Math.min(searchSelection, searchHits.length - 1)];
+								if (picked) jumpToTarget(picked.entry);
+							} else if (e.key === "Escape" && (searchQuery.trim().length > 0 || quickView !== null)) {
+								e.preventDefault();
+								e.stopPropagation();
+								setSearchQuery("");
+								setQuickView(null);
+							}
+						}}
+						className="h-9 [@media(pointer:coarse)]:min-h-11 w-full rounded-lg border border-border bg-background/70 pl-8 pr-8 text-xs text-foreground placeholder:text-muted-foreground/75 focus:border-foreground/40 focus:outline-none"
+					/>
+					{searchQuery && (
+						<button
+							type="button"
+							aria-label="Clear search"
+							data-testid="settings-search-clear"
+							onClick={() => { setSearchQuery(""); searchInputRef.current?.focus(); }}
+							className="absolute right-1.5 flex size-6 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
+						>
+							<XIcon aria-hidden="true" className="size-3.5" />
+						</button>
+					)}
+				</div>
+				<div className="flex shrink-0 items-center gap-1">
+					<button
+						type="button"
+						data-testid="settings-favorites-toggle"
+						aria-pressed={quickView === "favorites"}
+						onClick={() => {
+							setSearchQuery("");
+							setQuickView((v) => (v === "favorites" ? null : "favorites"));
+						}}
+						className={`inline-flex h-9 [@media(pointer:coarse)]:min-h-11 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors ${
+							quickView === "favorites"
+								? "border-foreground/40 bg-accent text-foreground"
+								: "border-border/70 bg-background/50 text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+						}`}
+					>
+						<StarIcon aria-hidden="true" className={`size-3.5 ${favoriteSet.size > 0 ? "text-warning fill-current" : ""}`} />
+						<span className="hidden sm:inline">Favorites</span>
+						{favoriteSet.size > 0 && <span className="text-[11px] text-muted-foreground">{favoriteSet.size}</span>}
+					</button>
+					<button
+						type="button"
+						data-testid="settings-recent-toggle"
+						aria-pressed={quickView === "recent"}
+						onClick={() => {
+							setSearchQuery("");
+							setQuickView((v) => (v === "recent" ? null : "recent"));
+						}}
+						className={`inline-flex h-9 [@media(pointer:coarse)]:min-h-11 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors ${
+							quickView === "recent"
+								? "border-foreground/40 bg-accent text-foreground"
+								: "border-border/70 bg-background/50 text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+						}`}
+					>
+						<ClockIcon aria-hidden="true" className="size-3.5" />
+						<span className="hidden sm:inline">Recent</span>
+						{recentList.length > 0 && <span className="text-[11px] text-muted-foreground">{recentList.length}</span>}
+					</button>
+					<Hint
 						// Esc closes through the shared interaction owner.
 						label="Close"
 						binding="escape"
@@ -473,7 +845,7 @@ export function SettingsDialogBody({
 					type="button"
 					aria-label="Close settings"
 					data-testid="settings-close"
-					className="-mr-2 ml-auto flex size-11 min-h-11 min-w-11 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+					className="-mr-2 flex size-11 min-h-11 min-w-11 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
 					onClick={onClose}
 				>
 					<svg
@@ -487,6 +859,7 @@ export function SettingsDialogBody({
 					</svg>
 				</button>
 					</Hint>
+				</div>
 			</header>
 
 			<div className="flex min-h-0 flex-1 flex-col md:flex-row">
@@ -497,7 +870,7 @@ export function SettingsDialogBody({
 						<select
 							aria-label="Settings section"
 							value={selected}
-							onChange={(e) => setActive(e.target.value as SectionId)}
+							onChange={(e) => { setSearchQuery(""); setQuickView(null); setActive(e.target.value as SectionId); }}
 							className="min-h-11 min-w-0 flex-1 rounded-lg border border-border bg-card px-3 py-1.5 text-sm font-medium text-foreground"
 						>
 							{navSections.map((s) => (
@@ -534,7 +907,7 @@ export function SettingsDialogBody({
 										? "bg-accent text-foreground"
 										: "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
 								}`}
-								onClick={() => setActive(s.id)}
+								onClick={() => { setSearchQuery(""); setQuickView(null); setActive(s.id); }}
 							>
 								{s.icon && <s.icon aria-hidden="true" focusable="false" className="size-3.5 shrink-0" />}
 								<span className="min-w-0">{s.label}</span>
@@ -550,11 +923,38 @@ export function SettingsDialogBody({
 				    open/close, the count keeps overlap honest). The lock
 				    intercepts wheel/touch instead of hiding the scrollbar —
 				    nothing may shift when the lock engages. */}
+				<SettingsDiscoveryContext.Provider value={discoveryValue}>
 				<div
 					ref={contentRef}
 					className="min-w-0 flex-1 overflow-y-auto"
 					data-testid="settings-content"
 				>
+					{searchQuery.trim().length > 0 ? (
+						<SettingsSearchResults
+							query={searchQuery.trim()}
+							hits={searchHits}
+							selectedIndex={searchSelection}
+							favorites={favoriteSet}
+							onOpen={jumpToTarget}
+							onToggleFavorite={handleToggleFavorite}
+							onClear={() => setSearchQuery("")}
+						/>
+					) : quickView !== null ? (
+						<SettingsQuickAccessPanel
+							mode={quickView}
+							catalog={catalog}
+							favorites={favoriteSet}
+							recent={recentList}
+							onOpen={jumpToTarget}
+							onToggleFavorite={handleToggleFavorite}
+							onClearRecent={() => {
+								setLocalRecentOverlay([]);
+								try { window.localStorage?.removeItem("lh:settings-recent-plugin-v1"); } catch { /* ignore */ }
+								void patchGeneral({ recentSettings: [] });
+							}}
+							onClose={() => setQuickView(null)}
+						/>
+					) : (<>
 					{error && !activePluginId && selected !== "plugins" && selected !== "core-plugins" && (
 						<p
 							role="alert"
@@ -612,6 +1012,12 @@ export function SettingsDialogBody({
 										label="Start page"
 										hint="Choose what opens when you visit Home. The Knowledge Graph is always available in the sidebar."
 										testid="row-start-page"
+										settingId="general.start-page"
+										reset={{
+											active: (record.general?.startPage ?? "dashboard") !== "dashboard",
+											defaultLabel: "Dashboard",
+											onReset: () => { void patchGeneral({ startPage: undefined }); },
+										}}
 									>
 										<SettingsSegmentedControl<"dashboard" | "graph">
 											label="Start page"
@@ -636,6 +1042,7 @@ export function SettingsDialogBody({
 										label="Quick tour"
 										hint="Reopen the short 4-step introduction to LearnHarness anytime."
 										testid="row-quick-tour"
+										settingId="general.quick-tour"
 									>
 										<Button
 											type="button"
@@ -652,6 +1059,12 @@ export function SettingsDialogBody({
 										label="Feature hints"
 										hint="Show brief contextual tips the first time you use study plans, side questions, drawing pad, flashcards, or practice exams."
 										testid="row-feature-hints"
+										settingId="general.feature-hints"
+										reset={{
+											active: (record.general?.featureHints ?? true) !== true,
+											defaultLabel: "On",
+											onReset: () => { void patchGeneral({ featureHints: undefined }); },
+										}}
 									>
 										<div className="flex flex-wrap items-center gap-2">
 											<SettingsSegmentedControl<"on" | "off">
@@ -760,7 +1173,9 @@ export function SettingsDialogBody({
 							)}
 						</div>
 					)}
+					</>)}
 				</div>
+				</SettingsDiscoveryContext.Provider>
 			</div>
 		</div>
 	);

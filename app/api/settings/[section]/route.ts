@@ -30,7 +30,7 @@
  * lands here.
  */
 
-import { CURRENT_SETTINGS_VERSION, isBuiltinThemeId, type AgentSettings, type AppearanceSettings, type ChatSettings, type ModelsSettings } from "@/src/core";
+import { CURRENT_SETTINGS_VERSION, diffChangedSettingIds, isBuiltinThemeId, recordRecentSettings, type AgentSettings, type AppearanceSettings, type ChatSettings, type ModelsSettings } from "@/src/core";
 import {
 	SETTINGS_SECTIONS,
 	allSegmentPaths,
@@ -145,7 +145,19 @@ export async function PUT(request: Request, ctx: { params: Promise<{ section: st
 
 	// Read-modify-write ONE section of the record; everything else rides
 	// along untouched (other sections, unknown keys — sanitize preserves).
-	const next = { ...record, [section]: sectionOut };
+	const next: typeof record = { ...record, [section]: sectionOut };
+	// C01: When the Settings UI requests recent-change tracking, record any
+	// modified catalog setting IDs atomically in general.recentSettings.
+	if (request.headers.get("x-lh-track-recent") === "1") {
+		const changedIds = diffChangedSettingIds(record, next);
+		if (changedIds.length > 0) {
+			const baseRecent = next.general?.recentSettings ?? record.general?.recentSettings;
+			next.general = {
+				...(next.general ?? {}),
+				recentSettings: recordRecentSettings(baseRecent, changedIds),
+			};
+		}
+	}
 	const stored = writeSettingsRecord(next);
 	// Only a successful durable write changes admission. Increasing the
 	// limit immediately drains queued requests; decreasing never cancels active work.

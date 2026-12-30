@@ -48,7 +48,7 @@ function migrate(state) {
   for (const r of state.reviews) for (const key of ['question', 'answer']) if (Object.hasOwn(r, key)) { delete r[key]; changed = true; }
   return changed;
 }
-const defaults = () => ({ retention: 0.9, learningSteps: [1, 10], relearningSteps: [10], dayStart: 4, fuzz: false, chunkBudget: 4000, modelOverride: null });
+const defaults = () => ({ newPerDay: 20, retention: 0.9, learningSteps: [1, 10], relearningSteps: [10], dayStart: 4, fuzz: false, chunkBudget: 4000, modelOverride: null });
 function missingCards(state, graphIds) {
   const { isLocal } = require('./selection.cjs');
   return Object.values(state.propositions).filter(p => !p.archived && !isLocal(p) && !graphIds.has(p.id));
