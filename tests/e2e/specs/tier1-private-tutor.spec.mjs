@@ -83,10 +83,13 @@ test("C04: private text stays out of profile, graph, activity, search and backup
 		await page.getByRole("button", { name: "End & clear" }).click();
 		await expect(page).toHaveURL(url + "/chat/new");
 		await expect(page.getByRole("button", { name: "Settings", exact: true })).toBeVisible();
-		// Client-side navigation to /private must never retain the mounted app shell, plugins or SSE.
-		const eventsAfterClientNav = [];
+		// Client-side navigation to /private must replace the document and never retain shell, plugins or SSE.
+		const eventsOnPrivate = [];
+		let onPrivateDoc = false;
 		const trackEvents = (r) => {
-			if (new URL(r.url()).pathname === "/api/events") eventsAfterClientNav.push(r.url());
+			const path = new URL(r.url()).pathname;
+			if (r.isNavigationRequest() && path === "/private") onPrivateDoc = true;
+			if (onPrivateDoc && path === "/api/events") eventsOnPrivate.push(r.url());
 		};
 		page.on("request", trackEvents);
 		await page.evaluate(() => window.history.pushState({}, "", "/private"));
@@ -94,7 +97,8 @@ test("C04: private text stays out of profile, graph, activity, search and backup
 		await expect(page.getByLabel("Private message")).toBeVisible({ timeout: 15000 });
 		await expect(page.getByRole("button", { name: "Settings", exact: true })).toHaveCount(0);
 		await expect(page.getByTestId("draft-mode-switch")).toHaveCount(0);
-		expect(eventsAfterClientNav).toEqual([]);
+		expect(onPrivateDoc).toBe(true);
+		expect(eventsOnPrivate).toEqual([]);
 		page.off("request", trackEvents);
 		await page.goto("about:blank");
 		await stack.ctrl.restart();

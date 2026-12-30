@@ -10,6 +10,9 @@ import { assertProfileAdmitsOperation } from "../store/sqlite/profile-lock.ts";
 import { providerKeyPresent } from "./keys.ts";
 import { stores } from "./stores.ts";
 
+const DESTINATION_CHANGED_ERROR =
+	"Tutor unavailable or changed. End this session and check your model settings.";
+
 // No chat, agent loop, plugin registry, background capture, usage ledger or transcript store.
 function destination() {
 	const settings = stores.settingsStore.readSettings();
@@ -49,9 +52,10 @@ function assertActive(signal: AbortSignal) {
 	assertProfileAdmitsOperation();
 }
 
-function createNoRedirectFetch(
+function createPrivateFetch(
 	expected: { provider: string; id: string; endpoint?: string },
 	signal: AbortSignal,
+	onDestinationChange: () => void,
 ): typeof fetch {
 	return async (input, init) => {
 		assertActive(signal);
@@ -62,12 +66,15 @@ function createNoRedirectFetch(
 			current.id !== expected.id ||
 			current.endpoint !== expected.endpoint
 		) {
+			onDestinationChange();
 			throw new Error("Private tutor destination changed before dispatch.");
 		}
 		const response = await fetch(input, { ...init, redirect: "manual" });
-		if (response.status >= 300 && response.status < 400) {
+		// Reject and discard redirects AND error responses before any provider SDK
+		// can inspect or debug-log a response body that may echo private prompts.
+		if (!response.ok) {
 			await response.body?.cancel().catch(() => undefined);
-			throw new Error("Private tutor requests do not follow redirects.");
+			throw new Error("Private tutor provider request failed.");
 		}
 		return response;
 	};
@@ -92,7 +99,8 @@ export async function privateTutorReply(body: unknown, signal: AbortSignal) {
 	assertActive(signal);
 	const spec = destination();
 	if (!spec || spec.provider !== data.provider || spec.id !== data.id || spec.endpoint !== data.endpoint)
-		return { status: 409, error: "Tutor unavailable or changed. End this session and check your model settings." };
+		return { status: 409, error: DESTINATION_CHANGED_ERROR };
+	let destinationChanged = false;
 	const engine = piEngineForSpec(spec, false, undefined, () => "none");
 	const stream = engine.streamFn(
 		engine.model,
@@ -105,17 +113,25 @@ export async function privateTutorReply(body: unknown, signal: AbortSignal) {
 			signal,
 			transport: "sse",
 			maxRetries: 0,
-			fetch: createNoRedirectFetch(spec, signal),
+			fetch: createPrivateFetch(spec, signal, () => {
+				destinationChanged = true;
+			}),
 		},
 	);
-	for await (const event of stream) {
-		if (event.type === "error") break;
-		if (event.type !== "done") continue;
-		const text = event.message.content
-			.map((part) => (part.type === "text" ? part.text : ""))
-			.join("")
-			.trim();
-		if (text) return { status: 200, text };
+	try {
+		for await (const event of stream) {
+			if (event.type === "error") break;
+			if (event.type !== "done") continue;
+			const text = event.message.content
+				.map((part) => (part.type === "text" ? part.text : ""))
+				.join("")
+				.trim();
+			if (text) return { status: 200, text };
+		}
+	} catch (err) {
+		if (destinationChanged) return { status: 409, error: DESTINATION_CHANGED_ERROR };
+		throw err;
 	}
+	if (destinationChanged) return { status: 409, error: DESTINATION_CHANGED_ERROR };
 	throw new Error("No private tutor reply");
 }

@@ -221,13 +221,19 @@ describe("C04 private text tutor unit checks", () => {
 			assert.equal(abortedRes.status, 499);
 			assert.equal(providerHits, 0);
 
-			// 2) Maintenance starts while request body is still streaming: revalidation blocks dispatch.
+			// 2) Maintenance starts while request body is being pulled (after initial route admission):
+			// revalidation blocks dispatch before contacting the provider.
 			const encoded = new TextEncoder().encode(
 				JSON.stringify({ ...model, messages: ["MaintenanceProbeC04"] }),
 			);
+			let pulls = 0;
 			const slowBody = new ReadableStream<Uint8Array>({
-				start(controller) {
-					controller.enqueue(encoded.subarray(0, 12));
+				pull(controller) {
+					pulls += 1;
+					if (pulls === 1) {
+						controller.enqueue(encoded.subarray(0, 12));
+						return;
+					}
 					setMaintenancePhase(DATA_DIR, "exclusive");
 					controller.enqueue(encoded.subarray(12));
 					controller.close();
@@ -241,10 +247,101 @@ describe("C04 private text tutor unit checks", () => {
 				duplex: "half",
 			});
 			const maintenanceRes = await privateTutorPost(slowReq);
+			assert.equal(pulls, 2, "body pull must run after initial route admission before maintenance starts");
 			assert.equal(maintenanceRes.status, 503);
 			assert.equal(providerHits, 0);
 		} finally {
 			setMaintenancePhase(DATA_DIR, "idle");
+			upstream.server.close();
+		}
+	});
+
+	it("discards non-2xx provider error bodies before SDK debug logging can record echoed prompts", async () => {
+		const marker = "DebugLogLeakProbeC04x881";
+		const upstream = await listen((req, res) => {
+			req.resume();
+			res.writeHead(400, { "content-type": "text/plain" });
+			res.end(`upstream rejected prompt: ${marker}`);
+		});
+		const prevLog = process.env.OPENAI_LOG;
+		const captured: string[] = [];
+		const origConsole = {
+			debug: console.debug,
+			info: console.info,
+			log: console.log,
+			warn: console.warn,
+			error: console.error,
+		};
+		const record = (...args: unknown[]) => {
+			captured.push(args.map((a) => (typeof a === "string" ? a : JSON.stringify(a))).join(" "));
+		};
+		process.env.OPENAI_LOG = "debug";
+		console.debug = record;
+		console.info = record;
+		console.log = record;
+		console.warn = record;
+		console.error = record;
+		try {
+			configureCustomTeacher(upstream.baseUrl);
+			const model = privateTutorModel();
+			assert.ok(model);
+			const res = await privateTutorPost(
+				new Request("http://127.0.0.1:3000/api/private-tutor", {
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify({ ...model, messages: [marker] }),
+				}),
+			);
+			assert.equal(res.status, 503);
+			const bodyText = await res.text();
+			assert.equal(bodyText.includes(marker), false);
+			assert.equal(captured.join("\n").includes(marker), false, "SDK debug logs must never contain echoed private text");
+		} finally {
+			if (prevLog === undefined) delete process.env.OPENAI_LOG;
+			else process.env.OPENAI_LOG = prevLog;
+			console.debug = origConsole.debug;
+			console.info = origConsole.info;
+			console.log = origConsole.log;
+			console.warn = origConsole.warn;
+			console.error = origConsole.error;
+			upstream.server.close();
+		}
+	});
+
+	it("returns 409 when destination changes right before network dispatch", async () => {
+		let providerHits = 0;
+		const upstream = await listen((req, res) => {
+			providerHits += 1;
+			req.resume();
+			res.writeHead(200, { "content-type": "text/event-stream" });
+			res.end("data: [DONE]\n\n");
+		});
+		const origReadSettings = stores.settingsStore.readSettings;
+		try {
+			configureCustomTeacher(upstream.baseUrl);
+			const model = privateTutorModel();
+			assert.ok(model);
+			let reads = 0;
+			stores.settingsStore.readSettings = () => {
+				const base = origReadSettings.call(stores.settingsStore);
+				reads += 1;
+				// Calls 1 & 2 occur in privateTutorReply() before stream setup; call 3 happens inside createPrivateFetch().
+				if (reads >= 3 && base?.customProvider) {
+					return { ...base, customProvider: { ...base.customProvider, baseUrl: "http://127.0.0.1:9/v1" } };
+				}
+				return base;
+			};
+			const res = await privateTutorPost(
+				new Request("http://127.0.0.1:3000/api/private-tutor", {
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify({ ...model, messages: ["LateMismatchProbeC04"] }),
+				}),
+			);
+			assert.equal(res.status, 409);
+			assert.equal(providerHits, 0);
+		} finally {
+			stores.settingsStore.readSettings = origReadSettings;
 			upstream.server.close();
 		}
 	});
