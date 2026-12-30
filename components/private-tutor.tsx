@@ -69,8 +69,8 @@ export function PrivateTutor({ model }: { model: { provider: string; id: string;
 	}
 
 	return (
-		<main className="mx-auto flex h-full max-w-3xl flex-col gap-4 overflow-auto bg-background p-4 text-foreground sm:p-8">
-			<header className="flex items-center justify-between gap-3">
+		<main className="mx-auto flex h-full max-w-3xl flex-col gap-4 overflow-auto bg-background pt-[max(1rem,env(safe-area-inset-top))] pr-[max(1rem,env(safe-area-inset-right))] pb-[max(1rem,env(safe-area-inset-bottom))] pl-[max(1rem,env(safe-area-inset-left))] text-foreground sm:pt-[max(2rem,env(safe-area-inset-top))] sm:pr-[max(2rem,env(safe-area-inset-right))] sm:pb-[max(2rem,env(safe-area-inset-bottom))] sm:pl-[max(2rem,env(safe-area-inset-left))]">
+			<header className="flex flex-wrap items-center justify-between gap-3">
 				<h1 className="text-xl font-semibold">Private text session</h1>
 				<Button
 					variant="outline"
@@ -133,7 +133,7 @@ export function PrivateTutor({ model }: { model: { provider: string; id: string;
 					)}
 					<form
 						autoComplete="off"
-						className="flex items-end gap-2 pb-[env(safe-area-inset-bottom)]"
+						className="flex items-end gap-2"
 						onSubmit={(event) => {
 							event.preventDefault();
 							void send();

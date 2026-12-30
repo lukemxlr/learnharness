@@ -6,6 +6,7 @@ import { refreshConnectionCatalog } from "./model-catalog.ts";
 import { ANTIGRAVITY_PROVIDER } from "../core/contracts/antigravity.ts";
 import { CLAUDE_CODE_PROVIDER } from "../core/contracts/claude-code.ts";
 import { resolveRoleSpec } from "../core/settings-resolution.ts";
+import { assertProfileAdmitsOperation } from "../store/sqlite/profile-lock.ts";
 import { providerKeyPresent } from "./keys.ts";
 import { stores } from "./stores.ts";
 
@@ -43,11 +44,42 @@ export function privateMessages(raw: unknown): Message[] | null {
 	return messages;
 }
 
+function assertActive(signal: AbortSignal) {
+	if (signal.aborted) throw new Error("Private tutor request aborted.");
+	assertProfileAdmitsOperation();
+}
+
+function createNoRedirectFetch(
+	expected: { provider: string; id: string; endpoint?: string },
+	signal: AbortSignal,
+): typeof fetch {
+	return async (input, init) => {
+		assertActive(signal);
+		const current = destination();
+		if (
+			!current ||
+			current.provider !== expected.provider ||
+			current.id !== expected.id ||
+			current.endpoint !== expected.endpoint
+		) {
+			throw new Error("Private tutor destination changed before dispatch.");
+		}
+		const response = await fetch(input, { ...init, redirect: "manual" });
+		if (response.status >= 300 && response.status < 400) {
+			await response.body?.cancel().catch(() => undefined);
+			throw new Error("Private tutor requests do not follow redirects.");
+		}
+		return response;
+	};
+}
+
 export async function privateTutorReply(body: unknown, signal: AbortSignal) {
+	assertActive(signal);
 	const data = body as Record<string, unknown> | null;
 	if (
 		!data ||
 		typeof data !== "object" ||
+		Array.isArray(data) ||
 		Object.keys(data).some((key) => !["provider", "id", "endpoint", "messages"].includes(key))
 	)
 		return { status: 400, error: "Only private text messages are supported." };
@@ -57,6 +89,7 @@ export async function privateTutorReply(body: unknown, signal: AbortSignal) {
 	const provider = destination()?.provider;
 	if (provider && provider === data.provider && isSubscriptionProvider(provider))
 		await refreshConnectionCatalog(provider);
+	assertActive(signal);
 	const spec = destination();
 	if (!spec || spec.provider !== data.provider || spec.id !== data.id || spec.endpoint !== data.endpoint)
 		return { status: 409, error: "Tutor unavailable or changed. End this session and check your model settings." };
@@ -68,7 +101,12 @@ export async function privateTutorReply(body: unknown, signal: AbortSignal) {
 				"You are a private text tutor. Teach step by step in the learner's language. Use only this conversation. You have no files, tools or profile access. Reply in plain text.",
 			messages,
 		}),
-		{ signal },
+		{
+			signal,
+			transport: "sse",
+			maxRetries: 0,
+			fetch: createNoRedirectFetch(spec, signal),
+		},
 	);
 	for await (const event of stream) {
 		if (event.type === "error") break;

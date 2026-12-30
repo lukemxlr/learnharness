@@ -5,12 +5,7 @@ import { headers } from "next/headers";
 import "katex/dist/katex.min.css";
 import "./globals.css";
 import { sidebarBootScript } from "@/components/sidebar-boot";
-import { AppShell, SidebarProvider } from "@/components/sidebar";
-import { ActivityProvider } from "@/components/activity-dock";
-import { ServerEventsProvider } from "@/components/server-events";
-import { AppearanceProvider } from "@/components/settings/appearance";
-import UpdateBanner from "@/components/update-banner";
-import { PluginsProvider } from "@/components/plugins";
+import { AppShellFrame } from "@/components/app-shell-frame";
 import { resolveTheme, themeVars } from "@/src/core";
 import { readThemeBoot } from "@/src/server";
 import { getServerAuthState } from "./_lib/auth.ts";
@@ -76,23 +71,9 @@ export default async function RootLayout({ children }: { children: React.ReactNo
 			</head>
 			<body className="fixed inset-0 h-dvh w-full overflow-hidden overscroll-none antialiased">
 				{shellActive ? (
-					<>
-						{/* The notification channel rides OUTSIDE everything: sidebar, dock,
-							 and pages all subscribe as the polls retire (push S3, 2026-10-02). */}
-						<ServerEventsProvider>
-							<PluginsProvider>
-								<AppearanceProvider initialAppearance={appearance} initialTheme={theme}>
-									<SidebarProvider>
-										<ActivityProvider>
-											<AppShell>{children}</AppShell>
-										</ActivityProvider>
-									</SidebarProvider>
-								</AppearanceProvider>
-							</PluginsProvider>
-						</ServerEventsProvider>
-						{/* Auto-update banner (Wave C): fixed card, Electron-only pushes. */}
-						<UpdateBanner />
-					</>
+					<AppShellFrame appearance={appearance} theme={theme}>
+						{children}
+					</AppShellFrame>
 				) : (
 					children
 				)}

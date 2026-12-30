@@ -82,6 +82,20 @@ test("C04: private text stays out of profile, graph, activity, search and backup
 		await field.fill(question);
 		await page.getByRole("button", { name: "End & clear" }).click();
 		await expect(page).toHaveURL(url + "/chat/new");
+		await expect(page.getByRole("button", { name: "Settings", exact: true })).toBeVisible();
+		// Client-side navigation to /private must never retain the mounted app shell, plugins or SSE.
+		const eventsAfterClientNav = [];
+		const trackEvents = (r) => {
+			if (new URL(r.url()).pathname === "/api/events") eventsAfterClientNav.push(r.url());
+		};
+		page.on("request", trackEvents);
+		await page.evaluate(() => window.history.pushState({}, "", "/private"));
+		await expect(page).toHaveURL(url + "/private");
+		await expect(page.getByLabel("Private message")).toBeVisible({ timeout: 15000 });
+		await expect(page.getByRole("button", { name: "Settings", exact: true })).toHaveCount(0);
+		await expect(page.getByTestId("draft-mode-switch")).toHaveCount(0);
+		expect(eventsAfterClientNav).toEqual([]);
+		page.off("request", trackEvents);
 		await page.goto("about:blank");
 		await stack.ctrl.restart();
 		const after = await counts();

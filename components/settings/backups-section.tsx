@@ -58,9 +58,15 @@ export function BackupsAndMigrationSection() {
 	const [restoreMode, setRestoreMode] = useState<BackupRestoreMode>("merge");
 	const [filePreview, setFilePreview] = useState<BackupImportPreview | null>(null);
 
-	// Snapshot restore confirmation
+	// Snapshot restore & delete confirmation (mutually exclusive)
 	const [confirmRestoreId, setConfirmRestoreId] = useState<string | null>(null);
 	const [deleting, setDeleting] = useState<string | null>(null);
+	const cancelDeleteRef = useRef<HTMLButtonElement | null>(null);
+	const deleteTriggerRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+
+	useEffect(() => {
+		if (deleting) cancelDeleteRef.current?.focus();
+	}, [deleting]);
 
 	// Local-to-server 1-click migration (only in Electron remote mode)
 	const [localProfile, setLocalProfile] = useState<LocalMigrationSummary | null>(null);
@@ -546,29 +552,72 @@ export function BackupsAndMigrationSection() {
 										disabled={busy !== null}
 										data-testid={`backup-restore-${snap.id}`}
 										className="min-h-9 px-2.5"
-										onClick={() => setConfirmRestoreId(snap.id)}
+										onClick={() => {
+											setDeleting(null);
+											setConfirmRestoreId(snap.id);
+										}}
 									>
 										<RotateCcwIcon className="mr-1 size-3" aria-hidden />
 										Restore
 									</Button>
 								)}
 								<Button
+									ref={(el) => {
+										deleteTriggerRefs.current[snap.id] = el;
+									}}
 									type="button"
 									size="xs"
 									variant="outline"
 									aria-label={`Delete backup ${snap.id}`}
 									aria-expanded={deleting === snap.id}
+									aria-controls={deleting === snap.id ? `backup-delete-confirm-${snap.id}` : undefined}
 									disabled={busy !== null}
 									className="min-h-9 px-2 text-muted-foreground hover:text-destructive"
-									onClick={() => setDeleting(snap.id)}
+									onClick={() => {
+										setConfirmRestoreId(null);
+										setDeleting(snap.id);
+									}}
 								>
 									<Trash2Icon className="size-3.5" aria-hidden />
 								</Button>
-								{deleting === snap.id && <div className="max-w-56 text-xs">
-									<p>Permanently delete this server backup? Current data and downloaded copies stay unchanged.</p>
-									<Button type="button" variant="outline" disabled={!!busy} onClick={() => setDeleting(null)}>Cancel</Button>
-									<Button type="button" variant="destructive" disabled={!!busy} onClick={() => void handleDeleteSnapshot(snap.id)}>Delete permanently</Button>
-								</div>}
+								{deleting === snap.id && (
+									<div
+										id={`backup-delete-confirm-${snap.id}`}
+										role="group"
+										aria-labelledby={`backup-delete-warning-${snap.id}`}
+										className="w-full max-w-64 space-y-2 rounded-lg border border-destructive/30 bg-destructive/5 p-2.5 text-xs"
+									>
+										<p id={`backup-delete-warning-${snap.id}`} role="alert">
+											Permanently delete this server backup? Current data and downloaded copies stay unchanged.
+										</p>
+										<div className="flex flex-wrap gap-2">
+											<Button
+												ref={cancelDeleteRef}
+												type="button"
+												variant="outline"
+												className="min-h-11"
+												disabled={!!busy}
+												onClick={() => {
+													const id = snap.id;
+													setDeleting(null);
+													requestAnimationFrame(() => deleteTriggerRefs.current[id]?.focus());
+												}}
+											>
+												Cancel
+											</Button>
+											<Button
+												type="button"
+												variant="destructive"
+												className="min-h-11"
+												aria-describedby={`backup-delete-warning-${snap.id}`}
+												disabled={!!busy}
+												onClick={() => void handleDeleteSnapshot(snap.id)}
+											>
+												Delete permanently
+											</Button>
+										</div>
+									</div>
+								)}
 							</div>
 						</div>
 					))}
