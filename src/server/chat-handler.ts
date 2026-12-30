@@ -81,7 +81,7 @@ import { ensureCompacted, kickCompaction, effectiveThresholdTokens, projectedCon
 import { COMPACTION_RESERVE_TOKENS } from "../core/compaction.ts";
 import { catalogContextLimits, refreshConnectionCatalog } from "./model-catalog.ts";
 import { emit } from "../core/events.ts";
-import { asAgentMessages, needsContinuation, openProblemsOf, pendingProblemDismissalOf, toLlmMessages, type LhMessage } from "../core/native-messages.ts";
+import { asAgentMessages, needsContinuation, pendingProblemDismissalOf, toLlmMessages, type LhMessage } from "../core/native-messages.ts";
 import { attachmentsOfMessage, clearLiveTurnAttachments, hydrateMessagesSync, readChatAttachment, resolveTurnAttachments, setLiveTurnAttachments } from "./attachment-delivery.ts";
 import {
 	buildTutorMemoryBriefForChat,
@@ -96,7 +96,7 @@ import {
 	MAX_WORKSHEET_OPEN,
 	assertPluginQuestionInputAllowed,
 	assertNativeSubmissionTarget,
-	batchPersistedProblemIds,
+	isDuplicateThinking,
 	failedResponseAtEnd,
 	inputAppends,
 	parseChatInput,
@@ -352,20 +352,13 @@ export async function handleChatInput(
 		if (err instanceof ChatInputError) return Response.json({ error: err.message }, { status: 400 });
 		throw err;
 	}
-	const isSettledDuplicateBatch = (messages: readonly LhMessage[]): boolean => {
-		if (input.type !== "thinking-batch") return false;
-		const persisted = batchPersistedProblemIds(messages, input.batchId);
-		if (!input.items.every((item) => persisted.has(item.problemCallId))) return false;
-		const openIds = new Set(openProblemsOf(messages).map((entry) => entry.toolCallId));
-		return input.items.every((item) => !openIds.has(item.problemCallId));
-	};
 	if (input.type === "worksheet-populate") {
 		const progress = practiceProgress(record.messages, record.settings?.practice);
 		if (progress.openCount >= MAX_WORKSHEET_OPEN || progress.completed + progress.openCount >= progress.goal) {
 			return Response.json({ error: "No remaining worksheet problem slots are available." }, { status: 400 });
 		}
 	}
-	if (isSettledDuplicateBatch(record.messages)) {
+	if (input.type !== "steers" && isDuplicateThinking(record.messages, input)) {
 		return settledTurnResponse();
 	}
 	if ((input.type === "plugin-question-answer" || input.type === "plugin-problem-submission" || input.type === "continue") && isTurnRunning(chatId))
@@ -637,7 +630,7 @@ export async function handleChatInput(
 			return Response.json({ error: "No remaining worksheet problem slots are available." }, { status: 400 });
 		}
 	}
-	if (isSettledDuplicateBatch(record.messages)) {
+	if (input.type !== "steers" && isDuplicateThinking(record.messages, input)) {
 		return settledTurnResponse();
 	}
 	if (!submissionIsCurrent()) return staleSubmission();

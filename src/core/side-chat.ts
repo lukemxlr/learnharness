@@ -663,3 +663,13 @@ export function sideChatModelTurns(thread: SideChatThread, lessonDocument: strin
 export function sideThreadAwaitsAnswer(thread: SideChatThread): boolean {
 	return thread.messages.at(-1)?.role === "user";
 }
+
+/** The question an answer replies to: the nearest earlier user message.
+ * Retried answers append after failed assistant replies, so the original
+ * question is not necessarily the immediately preceding message. */
+export function sideQuestionBefore(messages: readonly SideChatMessage[], index: number): SideChatMessage | undefined {
+	for (let i = Math.min(index - 1, messages.length - 1); i >= 0; i--) {
+		const message = messages[i];
+		if (message?.role === "user") return message;
+	}
+}

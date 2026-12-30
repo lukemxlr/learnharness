@@ -1009,6 +1009,9 @@ function validateExamSimulationJsonColumns(db: DatabaseSync, dbPath: string, pro
 	}
 }
 
+const PRACTICE_REVIEW_KEY_PREFIX = "practice_review:";
+const PRACTICE_REVIEW_KEY_END = "practice_review;";
+
 function validateKvStateJsonColumns(db: DatabaseSync, dbPath: string): void {
 	const stmt = db.prepare("SELECT key, payload_json FROM kv_state");
 	for (const row of stmt.iterate() as Iterable<Record<string, unknown>>) {
@@ -1026,6 +1029,9 @@ function validateKvStateJsonColumns(db: DatabaseSync, dbPath: string): void {
 			]) {
 				optionalStoredString(payload, field, dbPath, location);
 			}
+		} else if (key.startsWith(PRACTICE_REVIEW_KEY_PREFIX)) {
+			storedString(payload, "note", dbPath, location);
+			storedStringArrayField(payload, "markedKeys", dbPath, location);
 		}
 	}
 }
@@ -2768,7 +2774,9 @@ function mergeSqliteDatabasesInStaging(mergedDbPath: string, incomingDbPath: str
 				upsertObs.run(next.id, next.status, next.updatedAt, JSON.stringify(next));
 			}
 
-			// 7. kv_state: curator_state (newer lastRunAt + preserve legacyRepairV080At) & invalidate activity_index
+			// 7. kv_state: curator_state (newer lastRunAt + preserve legacyRepairV080At),
+			//    practice_review:<chatId> (newer updated_at wins; equal preserves target),
+			//    & invalidate activity_index
 			const incCuratorRow = incomingDb
 				.prepare("SELECT payload_json FROM kv_state WHERE key = 'curator_state'")
 				.get() as { payload_json: string } | undefined;
@@ -2795,6 +2803,31 @@ function mergeSqliteDatabasesInStaging(mergedDbPath: string, incomingDbPath: str
 						ON CONFLICT(key) DO UPDATE SET updated_at = excluded.updated_at, payload_json = excluded.payload_json`,
 					)
 					.run(new Date().toISOString(), JSON.stringify(mergedCurator));
+			}
+			const incomingPracticeReviewsStmt = incomingDb.prepare(
+				`SELECT kv.key, kv.updated_at, kv.payload_json
+				FROM kv_state kv
+				INNER JOIN chats c ON c.id = substr(kv.key, ${PRACTICE_REVIEW_KEY_PREFIX.length + 1})
+				WHERE kv.key >= ? AND kv.key < ?`,
+			);
+			const selectTargetChatVersion = targetDb.prepare("SELECT version FROM chats WHERE id = ?");
+			const selectTargetKvUpdatedAt = targetDb.prepare("SELECT updated_at FROM kv_state WHERE key = ?");
+			const upsertKvState = targetDb.prepare(
+				`INSERT INTO kv_state (key, updated_at, payload_json) VALUES (?, ?, ?)
+				ON CONFLICT(key) DO UPDATE SET updated_at = excluded.updated_at, payload_json = excluded.payload_json`,
+			);
+			for (const row of incomingPracticeReviewsStmt.iterate(
+				PRACTICE_REVIEW_KEY_PREFIX,
+				PRACTICE_REVIEW_KEY_END,
+			) as Iterable<{ key: string; updated_at: string; payload_json: string }>) {
+				const chatId = row.key.slice(PRACTICE_REVIEW_KEY_PREFIX.length);
+				if (!chatId) continue;
+				const targetChat = selectTargetChatVersion.get(chatId) as { version: number } | undefined;
+				if (!targetChat || targetChat.version > CURRENT_CHAT_VERSION) continue;
+				const existing = selectTargetKvUpdatedAt.get(row.key) as { updated_at: string } | undefined;
+				if (!existing || parseTimestampMs(row.updated_at) > parseTimestampMs(existing.updated_at)) {
+					upsertKvState.run(row.key, row.updated_at, row.payload_json);
+				}
 			}
 			// Always invalidate rebuildable activity_index after merge so /activity reflects merged data cleanly.
 			targetDb.prepare("DELETE FROM kv_state WHERE key = 'activity_index'").run();

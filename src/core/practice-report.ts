@@ -1,3 +1,4 @@
+import { Value } from "typebox/value";
 import type { ChatRecord } from "./contracts/chat.ts";
 import { parseAttachmentRef } from "./contracts/attachments.ts";
 import {
@@ -8,9 +9,19 @@ import {
 } from "./contracts/learner.ts";
 import { isIndependentUnassistedProof } from "./learner/status.ts";
 import { practiceProgress } from "./practice-progress.ts";
-import { modelSolutionForConclude, type LhMessage } from "./native-messages.ts";
+import {
+	defaultPractice,
+	formats,
+	needsMaterial,
+	parsePracticeConfig,
+	sources,
+	type PracticeConfig,
+	type PracticeFormat,
+} from "./practice-config.ts";
+import { modelSolutionForConclude, originalProblem, type LhMessage } from "./native-messages.ts";
 import { readPluginProblemSubmission } from "./plugin-problems.ts";
 import { pluginQuestionOccurrenceKey } from "./plugin-questions.ts";
+import { practiceProblemInputSchema } from "./practice-problems.ts";
 
 import type { ImageContent } from "@earendil-works/pi-ai";
 import type { AttachmentRef } from "./contracts/attachments.ts";
@@ -43,6 +54,8 @@ export interface PracticeReportItem {
 	missClass?: MissClass;
 	competencyIds: string[];
 	canPractice?: boolean;
+	canRetry?: boolean;
+	canResume?: boolean;
 	activeMs: number | null;
 }
 export interface PracticeComparisonOption {
@@ -118,10 +131,49 @@ interface History {
 	close?: { id: string; at: number; correctedFrom?: unknown; miss?: unknown };
 }
 
+export function followUpPracticeConfig(
+	original: NonNullable<ReturnType<typeof originalProblem>>,
+	chat: Pick<ChatRecord, "settings">,
+): PracticeConfig {
+	const rawInput =
+		original.input && typeof original.input === "object"
+			? (original.input as Record<string, unknown>)
+			: {};
+	const inputSource =
+		typeof rawInput.source === "string" && (sources as readonly string[]).includes(rawInput.source)
+			? (rawInput.source as PracticeConfig["source"])
+			: undefined;
+	const inputFormat =
+		typeof rawInput.format === "string" && (formats as readonly string[]).includes(rawInput.format)
+			? (rawInput.format as PracticeFormat)
+			: undefined;
+	return parsePracticeConfig({
+		...defaultPractice,
+		count: 1,
+		viewMode: "single",
+		source: inputSource ?? chat.settings?.practice?.source ?? "Mixed",
+		formats: inputFormat ? [inputFormat] : [],
+	});
+}
+
+function isRetryableProblem(original: ReturnType<typeof originalProblem>, key: string): boolean {
+	if (!original || pluginQuestionOccurrenceKey(original.occurrence) !== key) return false;
+	if (!Value.Check(practiceProblemInputSchema, original.input)) return false;
+	const input = original.input;
+	if (input.format?.endsWith("choice")) {
+		const choices = input.choices?.map((choice) => choice.trim());
+		if (original.pluginProblem || !choices || choices.includes("") || new Set(choices).size !== choices.length) {
+			return false;
+		}
+	}
+	return true;
+}
+
 export function buildPracticeReport(
 	chat: ChatRecord,
 	evidence: readonly EvidenceEntry[],
 	isActiveSkill: (id: string) => boolean = () => false,
+	hasMaterials = true,
 ): PracticeReport {
 	const histories = new Map<string, History>();
 	const receipts = new Map<string, string[]>();
@@ -158,8 +210,11 @@ export function buildPracticeReport(
 		if (m.role !== "assistant" || m.stopReason === "error" || m.stopReason === "aborted") return;
 		if (event === "reply" && h.request) {
 			const text = m.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("\n");
-			if (text.trim()) h.help.push({ ...h.request, text });
-			h.request = undefined;
+			if (text.trim()) {
+				if (!h.request.text) h.help.push(h.request);
+				h.request.text = h.request.text ? h.request.text + "\n" + text : text;
+			}
+			if (m.stopReason !== "toolUse") h.request = undefined;
 		}
 		if (event === "close" && callId && valid(callId, "conclude")) {
 			const b = m.content.find((b) => b.type === "toolCall" && b.id === callId);
@@ -184,6 +239,9 @@ export function buildPracticeReport(
 	const strengths = new Set<string>();
 	const ranked: { item: PracticeReportItem; at: number }[] = [];
 	const records = evidence.filter((e) => e.sourceKind === "practice" && e.chatId === chat.id);
+	const hasOpenPlugin = progress.items.some(
+		(entry) => entry.pluginProblem && progress.openIds.includes(entry.problemCallId),
+	);
 	const items: PracticeReportItem[] = [];
 	for (const p of progress.items) {
 		if (!valid(p.problemCallId, p.occurrence.toolName)) continue;
@@ -208,7 +266,7 @@ export function buildPracticeReport(
 			if (outcome === "solved" || outcome === "solved_with_hints") {
 				if (earlier && last && content(earlier) !== content(last) && !effective?.wasAdjusted) group = "corrected";
 				else if (assisted) group = "assisted";
-				else if (last && entry && isIndependentUnassistedProof(entry)) group = "independent";
+				else if (last && !p.uncertain && entry && isIndependentUnassistedProof(entry)) group = "independent";
 			} else if (["movedOn", "moved_on", "surrendered", "incorrect", "partial"].includes(outcome ?? ""))
 				group = "unsolved";
 		}
@@ -218,8 +276,27 @@ export function buildPracticeReport(
 			typeof miss === "string" && ["cue", "discrimination", "execution", "careless", "structural"].includes(miss)
 				? (miss as MissClass)
 				: undefined;
+		const key = pluginQuestionOccurrenceKey(p.occurrence);
+		const original = originalProblem(chat.messages, p.problemCallId);
+		const hasOriginal = !!original && pluginQuestionOccurrenceKey(original.occurrence) === key;
+		const materialsAvailable =
+			hasOriginal && (!needsMaterial(followUpPracticeConfig(original, chat)) || hasMaterials);
+		const canRetry = materialsAvailable && isRetryableProblem(original, key);
+		const canPractice =
+			materialsAvailable &&
+			group !== "excluded" &&
+			entry?.competencyIds.length === 1 &&
+			isActiveSkill(entry.competencyIds[0]!);
+		const canResume =
+			p.status === "open" ||
+			p.status === "submitted" ||
+			(p.status === "parked" &&
+				progress.parked.has(p.problemCallId) &&
+				!!original &&
+				(progress.openCount === 0 ||
+					(progress.viewMode === "worksheet" && !original.pluginProblem && !hasOpenPlugin)));
 		const item: PracticeReportItem = {
-			key: pluginQuestionOccurrenceKey(p.occurrence),
+			key,
 			problemCallId: p.problemCallId,
 			index: items.length + 1,
 			statement: p.statement,
@@ -232,7 +309,9 @@ export function buildPracticeReport(
 			activeMs: null,
 			adjusted: !!effective?.wasAdjusted,
 			competencyIds: entry?.competencyIds ?? [],
-			canPractice: group !== "excluded" && entry?.competencyIds.length === 1 && isActiveSkill(entry.competencyIds[0]!),
+			canPractice,
+			canRetry,
+			canResume,
 			...(close
 				? {
 						verdict: assessment?.verdict ?? p.verdict,
@@ -258,7 +337,8 @@ export function buildPracticeReport(
 		item.group === "unsolved" && item.missClass ? (unsolved.get(item.missClass) ?? 0) : 0;
 	ranked.sort((a, b) => score(b) - score(a) || b.at - a.at);
 	const priorityKey = ranked[0]?.item.key ?? null;
-	const open = items.find((i) => i.group === "open");
+	const open = items.find((i) => i.canResume);
+	const retry = ranked.find(({ item }) => item.canRetry)?.item;
 	const practice = items.find((i) => i.canPractice);
 	const times = chat.messages
 		.filter((m) =>
@@ -285,8 +365,8 @@ export function buildPracticeReport(
 		priorityKey,
 		next: open
 			? { action: "resume", key: open.key, minutes: 5 }
-			: priorityKey
-				? { action: "retry", key: priorityKey, minutes: 5 }
+			: retry
+				? { action: "retry", key: retry.key, minutes: 5 }
 				: practice
 					? { action: "practice", key: practice.key, minutes: 10 }
 					: null,

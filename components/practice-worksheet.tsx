@@ -7,7 +7,37 @@ import { Button } from "@/components/ui/button";
 import { HostDialog } from "./host-dialog";
 import { cn } from "@/lib/utils";
 
+export function worksheetSheetSelection(
+	ids: readonly string[],
+	describe: (ids: readonly string[]) => import("@/src/core").PluginSubmissionItem | undefined,
+	includeStaged?: boolean,
+	excludedSnapshots: readonly string[] = [],
+) {
+	const sheet = describe(ids);
+	// The plugin API lists stale IDs explicitly. For a current snapshot, ask
+	// about each ID separately so an unrelated file can never be opted out.
+	const describedIds = sheet?.staleStagedAttachmentIds?.length
+		? sheet.staleStagedAttachmentIds
+		: sheet?.status === "Staged"
+			? ids.filter(id => ids.length === 1 || describe([id])?.status === "Staged")
+			: [];
+	// A retry can reach the dock before the drawing plugin has restored its draft.
+	const sheetIds = ids.filter(id => describedIds.includes(id) || excludedSnapshots.includes(id));
+	const snapshot = sheetIds.at(-1);
+	includeStaged ??= !snapshot || !excludedSnapshots.includes(snapshot);
+	const sendIds = ids.filter(id => !sheetIds.includes(id) || (includeStaged && id === snapshot));
+	return {
+		hasSheet: !!sheet || !!snapshot,
+		sheetIncluded: snapshot ? includeStaged : Boolean(sheet?.included),
+		sheetStatus: snapshot ? `Included · ${sheet?.status ?? "Staged"}` : sheet?.status,
+		sheetIds,
+		sendIds,
+		select: <T extends { id: string },>(files: readonly T[]) => files.filter(file => sendIds.includes(file.id)),
+	};
+}
+
 export interface WorksheetDraftStatus {
+	uploadIssue?: string;
 	hasText: boolean;
 	attachmentCount: number;
 	hasSheet: boolean;
@@ -17,6 +47,7 @@ export interface WorksheetDraftStatus {
 }
 
 export interface WorksheetBatchEntry {
+	uploadIssue?: string;
 	problemCallId: string;
 	index: number;
 	statement: string;
@@ -31,12 +62,12 @@ export interface WorksheetBatchEntry {
 function itemStatusBadge(item: WorksheetItem, draft?: WorksheetDraftStatus): { label: string; tone: string } {
 	if (item.status === "concluded") {
 		if (item.outcome === "solved" && !item.assisted) {
-			return { label: "Solved", tone: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30" };
+			return { label: "Solved", tone: "bg-success/15 text-success border-success/30" };
 		}
 		if (item.outcome === "solvedWithHints" || item.assisted) {
-			return { label: "With help", tone: "bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30" };
+			return { label: "With help", tone: "bg-warning/15 text-warning border-warning/30" };
 		}
-		return { label: "Needs work", tone: "bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30" };
+		return { label: "Needs work", tone: "bg-error/15 text-error border-error/30" };
 	}
 	if (item.status === "parked") {
 		return { label: "Parked", tone: "bg-muted text-muted-foreground border-border" };
@@ -361,8 +392,9 @@ export function WorksheetBatchDialog({
 		.filter((entry) => entry.checked && (entry.textPreview.trim().length > 0 || entry.attachmentCount > 0 || (entry.hasSheet && entry.sheetIncluded)))
 		.map((entry) => entry.problemCallId);
 
+	const blocked = entries.some(entry => entry.checked && entry.uploadIssue);
 	const handleConfirm = async () => {
-		if (submitting || busy || selectedIds.length === 0) return;
+		if (submitting || busy || blocked || selectedIds.length === 0) return;
 		setSubmitting(true);
 		setError(null);
 		try {
@@ -453,7 +485,8 @@ export function WorksheetBatchDialog({
 											</button>
 										)}
 									</div>
-									{entry.checked && !hasPayload && (
+									{entry.uploadIssue && <p role="alert" className="text-xs text-destructive">{entry.uploadIssue}</p>}
+									{entry.checked && !hasPayload && !entry.uploadIssue && (
 										<p className="text-xs text-destructive">No text, attachment, or included sheet to send.</p>
 									)}
 								</div>
@@ -471,7 +504,7 @@ export function WorksheetBatchDialog({
 					type="button"
 					data-testid="worksheet-batch-confirm-btn"
 					className="min-h-11"
-					disabled={submitting || busy || selectedIds.length === 0}
+					disabled={submitting || busy || blocked || selectedIds.length === 0}
 					onClick={() => void handleConfirm()}
 				>
 					{submitting ? "Submitting…" : `Submit ${selectedIds.length} ${selectedIds.length === 1 ? "problem" : "problems"}`}

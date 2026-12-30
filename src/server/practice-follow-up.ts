@@ -6,11 +6,12 @@ import { problemInputObject } from "../agent/tools/practice.ts";
 import { newMessageId, originalProblem, type LhMessage } from "../core/native-messages.ts";
 import { validatePluginProblemInput, type PluginProblemSnapshot } from "../core/plugin-problems.ts";
 import { clonePluginQuestionJson, pluginQuestionOccurrenceKey } from "../core/plugin-questions.ts";
+import { followUpPracticeConfig } from "../core/practice-report.ts";
 import { getPluginHost } from "./plugins.ts";
-import { defaultPractice, needsMaterial, parsePracticeConfig } from "../core/practice-config.ts";
+import { defaultPractice, needsMaterial } from "../core/practice-config.ts";
 import { readChatInTransaction } from "../store/sqlite/chats.ts";
 import { withAppTransaction } from "../store/sqlite/db.ts";
-import { createConfiguredChat } from "./create-configured-chat.ts";
+import { createConfiguredChat, hasActiveMistakeSource, resolveChatLibraryAccess } from "./create-configured-chat.ts";
 import { PracticeReportError, readPracticeReport } from "./practice-report.ts";
 import { stores } from "./stores.ts";
 
@@ -52,23 +53,24 @@ export async function createPracticeFollowUp(id: string, input: unknown) {
 		if (!item || source?.kind !== "practice") throw new PracticeReportError(404, "Problem unavailable.");
 		const original = originalProblem(source.messages, item.problemCallId);
 		const unavailable = new PracticeReportError(409, "This problem cannot be retried.");
-		if (!original || pluginQuestionOccurrenceKey(original.occurrence) !== key ||
-			!Value.Check(problemInputObject, original.input)) throw unavailable;
-		const config = parsePracticeConfig({
-			...defaultPractice, count: 1, viewMode: "single",
-			source: original.input.source ?? source.settings?.practice?.source ?? "Mixed",
-			formats: original.input.format ? [original.input.format] : [],
-		});
-		const access = source.settings?.libraryAccess;
+		if (!original || pluginQuestionOccurrenceKey(original.occurrence) !== key) throw unavailable;
+		const config = followUpPracticeConfig(original, source);
+		const { libraryAccess: access, goalLibrarySync } = resolveChatLibraryAccess(source);
 		if (mode === "practice") {
-			const skill = item.canPractice && stores.learnerStore.getCompetency(item.competencyIds[0]!);
+			const candidate = item.group !== "excluded" && item.competencyIds.length === 1
+				? stores.learnerStore.getCompetency(item.competencyIds[0]!)
+				: undefined;
+			const skill = candidate && !candidate.archived && !candidate.mergedIntoId ? candidate : undefined;
 			if (!skill)
-				throw new PracticeReportError(409, "No single active skill is available. Try the original problem instead.");
+				throw new PracticeReportError(409, "No single active skill is available." +
+					(item.canRetry ? " Try the original problem instead." : ""));
 			const chat = createConfiguredChat("Practice " + skill.title, "practice",
 				{ ...source.learningContext, sessionIntent: "practice", competencyIds: [skill.id] },
-				{ ...defaultPractice, count: 1, viewMode: "single", source: needsMaterial(config) ? "Similar" : "New" }, access);
+				{ ...defaultPractice, count: 1, viewMode: "single", source: needsMaterial(config) ? "Similar" : "New" },
+				access, goalLibrarySync);
 			return { id: chat.id, openingPrompt: "Give me a different problem to practice this skill: " + skill.title };
 		}
+		if (!Value.Check(problemInputObject, original.input)) throw unavailable;
 		const saved = original.pluginProblem;
 		if (original.input.format?.endsWith("choice")) {
 			const choices = original.input.choices?.map(choice => choice.trim());
@@ -80,8 +82,11 @@ export async function createPracticeFollowUp(id: string, input: unknown) {
 				(item.canPractice ? " Or choose Practice this skill." : ""));
 		}
 		const { replacesProblemCallId: _, ...args } = original.input;
+		const retryConfig = config.source === "Repeat mistakes" && !hasActiveMistakeSource(source.learningContext)
+			? { ...config, source: "Mixed" as const }
+			: config;
 		const chat = createConfiguredChat("Retry problem", "practice", { ...source.learningContext, sessionIntent: "practice" },
-			config, access);
+			retryConfig, access, goalLibrarySync);
 		let pluginProblem: PluginProblemSnapshot | undefined;
 		if (saved && resolution?.status === "available") {
 			const { definition } = resolution;

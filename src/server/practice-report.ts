@@ -11,6 +11,7 @@ import { readChatInTransaction } from "../store/sqlite/chats.ts";
 import { withAppReadTransaction, withAppTransaction } from "../store/sqlite/db.ts";
 import { practiceEvidence, readPracticeReview, writePracticeReview } from "../store/sqlite/practice-review.ts";
 import { readAttachmentBytes } from "./attachments.ts";
+import { resolveChatLibraryAccess } from "./create-configured-chat.ts";
 import { stores } from "./stores.ts";
 
 export class PracticeReportError extends Error {
@@ -79,10 +80,11 @@ function snapshot(db: DatabaseSync, id: string, compareId?: string) {
 		comparison = { ...option(prior), subject, topic, spanMs, total, counts };
 	}
 	const evidence = practiceEvidence(db, id);
+	const { hasMaterials } = resolveChatLibraryAccess(current);
 	const report = buildPracticeReport(current, evidence, key => {
 		const skill = stores.learnerStore.getCompetency(key);
 		return !!skill && !skill.archived && !skill.mergedIntoId;
-	});
+	}, hasMaterials);
 	report.strengths = report.strengths.flatMap(key => {
 		const title = stores.learnerStore.getCompetency(key)?.title;
 		return title ? [title] : [];

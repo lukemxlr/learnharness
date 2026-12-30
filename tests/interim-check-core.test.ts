@@ -15,6 +15,7 @@ process.env.OPENROUTER_API_KEY ??= "test-key-presence-gate";
 const {
 	ChatInputError,
 	INTERIM_CHECK_LABELS,
+	newThinkingMessage,
 	activeProblemOf,
 	dismissAppends,
 	inputAppends,
@@ -71,7 +72,7 @@ function posedPracticeMessages(problemCallId = "prob-1", messageId = "msg-pose-1
 			timestamp: 1000,
 		},
 		{
-			id: "msg-ack-1",
+			id: "ack-" + messageId,
 			role: "toolResult",
 			toolCallId: problemCallId,
 			toolName: "problem",
@@ -319,9 +320,39 @@ describe("B06 interim-check core contract, gate, progress, and view", () => {
 		assert.equal(evA!.independence, "assisted", "successful interim check records assisted independence");
 		assert.equal(evA!.original.outcome, "solved_with_hints", "successful interim check downgrades solved to solved_with_hints");
 		assert.equal(evA!.original.rung, "R1", "successful interim check upgrades rung from R0 to R1");
+
+		for (const [text, exact] of [["(x - 3)(x + 3)", true], ["Check the sign again.", false]] as const) {
+			const worksheet = stores.chatStore.createChat("Worksheet feedback", "practice");
+			const second = poseWithTarget("b", "pose-b");
+			const pose = second[0] as Extract<LhMessage, { role: "assistant" }>;
+			const call = pose.content[0]!;
+			assert.ok(call.type === "toolCall");
+			call.arguments.modelSolution = "different solution";
+			stores.chatStore.saveMessages(worksheet.id, [
+				...poseWithTarget("a", "pose-a"), ...second,
+				newThinkingMessage("a", "partial"), newThinkingMessage("b", "draft"),
+				assistantText("feedback", text),
+				newThinkingMessage("b", "different solution"), ...concludePair("b", "close-b"),
+				newThinkingMessage("a", "(x - 3)(x + 3)"), ...concludePair("a", "close-a"),
+			]);
+			recordTurnEvidence(stores.chatStore.getChat(worksheet.id)!);
+			const entries = stores.learnerStore.readEvidence().filter(e => e.chatId === worksheet.id);
+			const a = entries.find(e => e.toolCallId === "c-a");
+			const b = entries.find(e => e.toolCallId === "c-b");
+			assert.ok(a && b);
+			if (exact) {
+				assert.equal(a.original.rung, "R5");
+				assert.equal(a.independence, "assisted");
+				assert.equal(b.original.rung, "R0");
+				assert.equal(b.independence, undefined);
+			} else {
+				assert.equal(a.independence, "uncertain");
+				assert.equal(b.independence, "uncertain");
+			}
+		}
 	});
 
-	it("preserves interimPending and supportOnly across retryable error and toolUse, clears on abort/compaction/terminal stop, and credits help on retry", async () => {
+	it("unlocks submissions on error, preserves support-only retry and credits completed help", async () => {
 		const base = posedPracticeMessages("prob-retry", "msg-pose-retry");
 		const occRetry = { messageId: "msg-pose-retry", contentIndex: 0, toolCallId: "prob-retry", toolName: "problem" };
 		const req = inputAppends(
@@ -332,7 +363,18 @@ describe("B06 interim-check core contract, gate, progress, and view", () => {
 		// 1. Retryable assistant(error) keeps supportOnly=true so Retry cannot conclude the problem.
 		const afterError: LhMessage[] = [...base, ...req, assistantText("msg-err-retry", "", "error")];
 		assert.equal(practiceProgress(afterError).assisted, false);
-		assert.equal(practiceProgress(afterError).interimPending, true);
+		assert.equal(practiceProgress(afterError).interimPending, false);
+		const sibling = posedPracticeMessages("other", "other-pose");
+		const worksheet = [...base, ...sibling, ...req, afterError.at(-1)!];
+		const batch = inputAppends({ kind: "practice", messages: worksheet }, parseChatInput({
+			type: "thinking-batch", batchId: "after-error",
+			items: [{ problemCallId: "other", text: "answer", occurrence: {
+				messageId: "other-pose", contentIndex: 0, toolCallId: "other", toolName: "problem",
+			} }],
+		}));
+		const submitted = practiceProgress([...worksheet, ...batch]);
+		assert.deepEqual(submitted.submittedOpenIds, ["other"]);
+		assert.equal(submitted.interimRetry, false);
 		const gateOnRetry = createPracticeGate({
 			chatId: "c-retry",
 			chatStore: { getChat: () => ({ messages: afterError, kind: "practice" }) },

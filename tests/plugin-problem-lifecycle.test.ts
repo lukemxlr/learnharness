@@ -48,7 +48,8 @@ test("plugin poses supersede dismissed-problem markers without depending on a li
   const marker = { id: "dismissed", role: "custom", customType: "problem-dismissed", content: "", details: { problemCallId: "old" }, timestamp: 0 } as LhMessage;
   assert.equal(pendingProblemDismissalOf([marker]), "old");
   assert.equal(pendingProblemDismissalOf([marker, ...pose()]), null);
-  assert.equal(activeProblemOf([...pose(), marker]), null);
+  assert.equal(activeProblemOf([...pose(), marker])?.toolCallId, "call-p", "a stale dismissal cannot close a different problem");
+  assert.equal(activeProblemOf([...pose("old"), marker]), null);
 });
 
 test("pose details cannot bind to another call occurrence or an old repeated call id", () => {

@@ -7,7 +7,7 @@ import { Type } from "typebox";
 import type { PluginBackendContext } from "../src/core/plugins.ts";
 import { createPluginHost } from "../src/server/plugin-host.ts";
 import { isPluginProblemPoseAcknowledgment, pluginProblemTools } from "../src/agent/plugin-problem-tools.ts";
-import { problemTool, concludeTool } from "../src/agent/tools/practice.ts";
+import { problemTool, concludeTool, createPracticeGate } from "../src/agent/tools/practice.ts";
 import { activeProblemOf, type LhMessage } from "../src/core/native-messages.ts";
 
 async function fixture(t: TestContext) {
@@ -58,10 +58,19 @@ test("native and plugin poses atomically share one gate and the existing conclud
   assert.equal(refused.isError, true);
   const messages = [{ id: "pose", role: "assistant", content: [{ type: "toolCall", id: "code-call", name: "code_problem", arguments: input }] },
     { id: "ack", role: "toolResult", toolCallId: "code-call", toolName: "code_problem", ...result }] as unknown as LhMessage[];
-  assert.equal(activeProblemOf(messages)?.pluginProblem?.typeId, "code");
-  await concludeTool(gate).execute("end", { outcome: "solved", verdict: "Done", rung: null, missClass: null, retest: false });
-  assert.equal(gate.problemActive, false);
-  assert.equal((await native.execute("native-call", { statement: "Native", mode: "recall", modelSolution: "x" })).isError, undefined);
+  const snapshot = activeProblemOf(messages)?.pluginProblem;
+  assert.equal(snapshot?.typeId, "code");
+  const verdict = { outcome: "solved", verdict: "Done", rung: null, missClass: null, retest: false } as const;
+  assert.equal((await concludeTool(gate).execute("premature", verdict)).isError, true);
+  messages.push({
+    role: "custom", id: "answer", timestamp: 3, customType: "plugin-problem-submission", display: true, content: "",
+    details: { kind: "plugin-problem-submission", problemId: snapshot!.problemId, pluginId: "example",
+      typeId: "code", contractVersion: 1, submission: "return 1", thinking: "constant", submittedAt: new Date(3).toISOString() },
+  });
+  const next = createPracticeGate({ chatId: "chat", chatStore: { getChat: () => ({ messages }) } });
+  assert.equal((await concludeTool(next).execute("end", verdict)).isError, undefined);
+  assert.equal(next.problemActive, false);
+  assert.equal((await problemTool(next).execute("native-call", { statement: "Native", mode: "recall", modelSolution: "x" })).isError, undefined);
 });
 
 test("bad plugin authoring or graph targets never claim the shared problem gate", async t => {

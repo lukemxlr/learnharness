@@ -53,6 +53,15 @@ test("B03: approve a side section and edit the lesson without losing a check", a
 		await draft.fill("Keep my reasoning");
 		const marker = page.locator(".lh-source-passage").getByText(/^Reading marker 15\./);
 		await marker.evaluate(el => el.scrollIntoView({ block: "center" }));
+		await expect(marker).toBeInViewport();
+		const today = page.getByTestId("nav-dashboard");
+		if (!(await today.isVisible())) await page.getByTestId("sidebar-menu-trigger").click();
+		await today.click();
+		await expect(page.getByRole("heading", { name: "Today" })).toBeVisible();
+		if (!(await today.isVisible())) await page.getByTestId("sidebar-menu-trigger").click();
+		await page.locator(`[data-session-id="${id}"]`).click();
+		await expect(draft).toContainText("Keep my reasoning");
+		await expect(marker).toBeInViewport();
 		const popup = page.getByTestId("plan-popup");
 		const button = name => popup.getByRole("button", { name, exact: true });
 		await position.click();

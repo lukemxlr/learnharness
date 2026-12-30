@@ -99,6 +99,72 @@ it("persists drafts per (sessionId, questionKey) across reloads and isolates que
   assert.equal(otherSession.strokes.length, 0);
 }));
 
+it("keeps a staged snapshot identifiable across clear, reload and new ink", () => withMockStorage(() => {
+  const sheets = new Sheets(() => {}, () => {});
+  const state = sheets.session("practice", "practice");
+  sheets.commitStroke(state, sheets.openDraft(state, "q", 1), stroke(10));
+  const first = sheets.capture(state, "q")!;
+  sheets.markStaged(first, "old");
+  sheets.clear(state, first.draft);
+  const restored = new Sheets(() => {}, () => {});
+  const next = restored.session("practice", "practice");
+  assert.equal(restored.submissionStatus(next, "q", ["old"])?.status, "Staged");
+  assert.equal(restored.submissionStatus(next, "q", []), undefined);
+  restored.commitStroke(next, restored.openDraft(next, "q", 1), stroke(20));
+  assert.deepEqual(restored.submissionStatus(next, "q", ["old", "photo"])?.staleStagedAttachmentIds, ["old"]);
+}));
+
+for (const reload of [false, true]) {
+  it(`acknowledges A without marking newer B as sent after removing B (reload=${reload})`, () => withMockStorage(() => {
+    let sheets = new Sheets(() => {}, () => {});
+    let state = sheets.session("practice", "practice");
+    sheets.commitStroke(state, sheets.openDraft(state, "q", 1), stroke(10));
+    sheets.markStaged(sheets.capture(state, "q")!, "A");
+    sheets.commitStroke(state, sheets.openDraft(state, "q", 1), stroke(20));
+    sheets.markStaged(sheets.capture(state, "q")!, "B");
+    if (reload) {
+      sheets = new Sheets(() => {}, () => {});
+      state = sheets.session("practice", "practice");
+    }
+    sheets.markStagedRemoved(state, "q", "B", ["A"]);
+    assert.deepEqual(sheets.submissionStatus(state, "q", ["A"])?.staleStagedAttachmentIds, ["A"]);
+    sheets.accepted("practice", "q", ["A"]);
+    assert.deepEqual(sheets.submissionStatus(state, "q", []), { included: true, status: "Updated" });
+    sheets.undo(state, sheets.openDraft(state, "q", 1));
+    assert.equal(sheets.submissionStatus(state, "q", [])?.status, "Already sent");
+  }));
+}
+
+it("migrates a legacy snapshot without assigning the newest signature to earlier IDs", () => withMockStorage(store => {
+  const sheets = new Sheets(() => {}, () => {});
+  const state = sheets.session("practice", "practice");
+  sheets.commitStroke(state, sheets.openDraft(state, "q", 1), stroke(10));
+  const key = draftStorageKey("practice", "q");
+  const saved = JSON.parse(store.get(key)!);
+  saved.stagedSignature = sheets.inkOnlySignature(sheets.openDraft(state, "q", 1));
+  for (const ids of [["B"], ["A", "B"]]) {
+    store.set(key, JSON.stringify({ ...saved, stagedIds: ids }));
+    const restored = new Sheets(() => {}, () => {});
+    const next = restored.session("practice", "practice");
+    assert.equal(restored.submissionStatus(next, "q", ["B"])?.status, "Staged");
+    restored.accepted("practice", "q", [ids[0]!]);
+    assert.equal(restored.submissionStatus(next, "q", [])?.included, ids.length > 1);
+  }
+}));
+
+it("recognizes a snapshot whose upload completed after the next stroke, even after reload", () => withMockStorage(() => {
+  const sheets = new Sheets(() => {}, () => {});
+  const state = sheets.session("practice", "practice");
+  sheets.commitStroke(state, sheets.openDraft(state, "q", 1), stroke(10));
+  const first = sheets.capture(state, "q")!;
+  sheets.commitStroke(state, first.draft, stroke(20));
+  sheets.markStaged(first, "old");
+  const restored = new Sheets(() => {}, () => {});
+  const status = restored.submissionStatus(restored.session("practice", "practice"), "q", ["old", "photo"]);
+  assert.deepEqual(status?.staleStagedAttachmentIds, ["old"]);
+  assert.equal(status?.included, false);
+}));
+
 it("retains excluded and newer practice work until that exact drawing is acknowledged", () => withMockStorage(store => {
   const sheets = new Sheets(() => {}, () => {});
   const state = sheets.session("practice", "practice");

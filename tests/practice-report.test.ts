@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { defaultPractice } from "../src/core/practice-config.ts";
-import { practiceBrief } from "../src/core/practice-progress.ts";
+import { practiceBrief, practiceProgress } from "../src/core/practice-progress.ts";
 import { buildPracticeReport } from "../src/core/practice-report.ts";
 import { newProblemDismissedMarker, newThinkingMessage, type LhMessage } from "../src/core/native-messages.ts";
 import type { EvidenceEntry } from "../src/core/contracts/learner.ts";
@@ -119,12 +119,53 @@ test("interim help counts only on successful response and never becomes a submis
 			stopReason,
 			content: [{ type: "text", text: "Look again" }],
 		} as LhMessage;
+		assert.equal(practiceProgress([...pose("a"), ...pose("b"), ask, reply]).interimPending, false);
 		const r = report([...pose("a"), ask, reply, newThinkingMessage("a", "answer"), ...end("a")], [proof("a")]);
 		assert.equal(r.items[0]?.answers.length, 1);
 		assert.equal(r.items[0]?.help.length, stopReason === "stop" ? 1 : 0);
 		assert.equal(r.counts.assisted, stopReason === "stop" ? 1 : 0);
 	}
 });
+const askForCheck = (id: string) => ({
+	role: "custom", id: "check-" + id, customType: "practice-action", timestamp: 120, content: "",
+	details: { problemCallId: id, type: "interim-check", intent: "hint",
+		images: [{ type: "image", mimeType: "image/png", data: "BBBB" }] },
+} as LhMessage);
+const replyText = (text: string) => ({
+	role: "assistant", id: text, timestamp: 125, stopReason: "stop", content: [{ type: "text", text }],
+} as LhMessage);
+
+test("a check receives its own image and reply while another question remains in help mode", () => {
+	const help = { ...askForCheck("a"), details: { type: "help", problemCallId: "a", value: "Hint" } } as LhMessage;
+	const r = report([...pose("a"), ...pose("b"), help, replyText("Hint A"), askForCheck("b"), replyText("Check B")]);
+	assert.deepEqual(r.items.map(i => i.help.map(h => h.text)), [["Hint A"], ["Check B"]]);
+	assert.equal(r.items[1]?.help[0]?.images[0]?.data, "BBBB");
+});
+
+test("an exact solution supplied before revision disqualifies only the matching strength", () => {
+	const r = report([...pose("a"), ...pose("b"), newThinkingMessage("a", "partial"),
+		replyText("secreta"), newThinkingMessage("a", "secreta"), newThinkingMessage("b", "secretb"),
+		...end("a"), ...end("b")], [proof("a"), { ...proof("b"), competencyIds: ["other"] }]);
+	assert.deepEqual(r.items.map(i => i.group), ["assisted", "independent"]);
+	assert.deepEqual(r.strengths, ["other"]);
+});
+
+test("unattributed worksheet feedback prevents stale R0 records becoming strengths", () => {
+	const r = report([...pose("a"), ...pose("b"), newThinkingMessage("a", "partial"),
+		newThinkingMessage("b", "draft"), replyText("Check the sign again."),
+		newThinkingMessage("a", "revised"), ...end("a"), ...end("b")], [proof("a"), proof("b")]);
+	assert.deepEqual(r.items.map(i => i.group), ["uncertain", "uncertain"]);
+	assert.deepEqual(r.strengths, []);
+});
+
+test("one check keeps all tutor text across tool calls exactly once", () => {
+	const [tool, receipt] = call("inspect", "inspect", {});
+	assert.ok(tool?.role === "assistant" && receipt);
+	tool.content.unshift({ type: "text", text: "First" }, { type: "text", text: "Second" });
+	const r = report([...pose("b"), askForCheck("b"), tool, receipt, replyText("Explanation")]);
+	assert.deepEqual(r.items[0]?.help.map(h => h.text), ["First\nSecond\nExplanation"]);
+});
+
 test("a stale conclusion or failed receipt cannot release an open solution", () => {
 	for (const finish of [end("x"), end("a").map((m) => (m.role === "toolResult" ? { ...m, isError: true } : m))]) {
 		const r = report([...pose("a"), ...finish]);

@@ -35,6 +35,7 @@ export interface WorksheetItem {
 	readonly choices?: readonly string[];
 	readonly status: WorksheetItemStatus;
 	readonly submitted: boolean;
+	readonly uncertain?: boolean;
 	readonly assisted: boolean;
 	readonly stuck: boolean;
 	readonly solutionRevealed: boolean;
@@ -78,6 +79,7 @@ export function sessionPractice(messages: readonly LhMessage[], config?: Practic
 
 interface InternalProblem {
 	id: string;
+	modelSolution?: string;
 	occurrence: PluginSubmissionOccurrence;
 	statement: string;
 	difficulty?: Level;
@@ -164,7 +166,10 @@ export function practiceProgress(
 		proposal = next ? { level: next, reason } : undefined;
 	};
 
+	let interimRetry: string | undefined;
+	let replyTarget: string | undefined;
 	for (const m of messages) {
+		if (m.role === "user" || m.role === "custom") interimRetry = replyTarget = undefined;
 		const action = practiceEvent(m);
 		if (action) {
 			switch (action.type) {
@@ -201,12 +206,14 @@ export function practiceProgress(
 				}
 				case "help": {
 					const target = targetOpen(action.problemCallId);
+					replyTarget = target?.id;
 					if (target) observe?.(target.id, m, "help");
 					if (target) { target.help = action.value; target.interimPending = false; target.touched = true; }
 					break;
 				}
 				case "interim-check": {
 					const target = action.problemCallId ? problems.get(action.problemCallId) : newestOpen();
+					if (target?.status === "open") replyTarget = target.id;
 					if (target?.status === "open") observe?.(target.id, m, "help");
 					if (target && target.status === "open") { target.interimPending = true; target.touched = true; }
 					break;
@@ -317,14 +324,19 @@ export function practiceProgress(
 			continue;
 		}
 		if (m.role !== "assistant") continue;
-		if (m.stopReason === "aborted") {
+		if (m.stopReason === "aborted" || m.stopReason === "error") {
+			if (m.stopReason === "aborted") interimRetry = replyTarget = undefined;
 			for (const id of openOrder) {
 				const p = problems.get(id);
+				if (m.stopReason === "error" && p?.interimPending) interimRetry = id;
 				if (p) p.interimPending = false;
 			}
 			continue;
 		}
-		if (m.stopReason === "error") continue;
+		// A direct retry still belongs to the check. A new learner turn does not.
+		const retry = interimRetry && targetOpen(interimRetry);
+		if (retry) retry.interimPending = true;
+		interimRetry = undefined;
 		const closesHere = m.content.some(b => b.type === "toolCall" && clean.has(b.id) && b.name === "conclude");
 		let posesHere = false;
 		for (const [contentIndex, b] of m.content.entries()) {
@@ -333,17 +345,24 @@ export function practiceProgress(
 				posesHere = true;
 			}
 		}
-		for (const [contentIndex, b] of m.content.entries()) {
-			if (b.type === "text" && b.text.trim()) {
-				const openList = openOrder.map(id => problems.get(id)).filter((p): p is InternalProblem => !!p && p.status === "open");
-				const helped = openList.filter(p => p.help || p.interimPending);
-				if (helped.length > 0) {
-					if (helped.length === 1) observe?.(helped[0]!.id, m, "reply");
-					for (const p of helped) p.assisted = true;
-				} else if (openList.length === 1 && !closesHere && !posesHere) {
-					openList[0]!.uncertain = true;
+		const openList = openOrder.map(id => problems.get(id)!);
+		const texts = m.content.flatMap(b => b.type === "text" && b.text.trim() ? [b.text.trim()] : []);
+		if (texts.length) {
+			const helped = replyTarget && targetOpen(replyTarget);
+			if (helped) {
+				observe?.(helped.id, m, "reply");
+				helped.assisted = true;
+			}
+			for (const text of texts) {
+				const matches = openList.filter(p => p.modelSolution === text);
+				if (matches.length) {
+					for (const p of matches) p.assisted = true;
+				} else if (!helped && !closesHere && !posesHere) {
+					for (const p of openList) p.uncertain = true;
 				}
 			}
+		}
+		for (const [contentIndex, b] of m.content.entries()) {
 			if (b.type !== "toolCall" || !clean.has(b.id)) continue;
 			if (b.name === "conclude") {
 				const ackDetails = cleanResultDetails.get(b.id);
@@ -381,7 +400,7 @@ export function practiceProgress(
 			const occurrence: PluginSubmissionOccurrence = { messageId: m.id, contentIndex, toolCallId: b.id, toolName: b.name };
 			const pose = practiceProblemForCall(messages, occurrence);
 			if (!pose) continue;
-			const input = pose.input as { statement: string; difficulty?: Level; format?: string; choices?: string[]; replacesProblemCallId?: string };
+			const input = pose.input as { statement: string; modelSolution?: string; difficulty?: Level; format?: string; choices?: string[]; replacesProblemCallId?: string };
 			const ackDetails = cleanResultDetails.get(b.id);
 			const replacesId = (typeof ackDetails?.replacesProblemCallId === "string" ? ackDetails.replacesProblemCallId : undefined)
 				?? (typeof input.replacesProblemCallId === "string" ? input.replacesProblemCallId : undefined);
@@ -389,6 +408,7 @@ export function practiceProgress(
 				id: b.id,
 				occurrence,
 				statement: input.statement,
+				modelSolution: typeof input.modelSolution === "string" ? input.modelSolution.trim() : undefined,
 				difficulty: input.difficulty && levels.includes(input.difficulty) ? input.difficulty : undefined,
 				format: typeof input.format === "string" ? input.format : undefined,
 				choices: Array.isArray(input.choices) ? input.choices.map(String) : undefined,
@@ -422,6 +442,7 @@ export function practiceProgress(
 			if (!level && entry.difficulty) level = entry.difficulty;
 		}
 		if (m.stopReason !== "toolUse") {
+			replyTarget = undefined;
 			for (const id of openOrder) {
 				const p = problems.get(id);
 				if (p) p.interimPending = false;
@@ -449,6 +470,7 @@ export function practiceProgress(
 			...(p.choices ? { choices: p.choices } : {}),
 			status,
 			submitted: p.submitted,
+			...(p.uncertain ? { uncertain: true } : {}),
 			assisted: p.assisted,
 			stuck: p.stuck,
 			solutionRevealed: p.solution,
@@ -483,6 +505,7 @@ export function practiceProgress(
 		help: active?.help,
 		anyHelp,
 		interimPending: Boolean(active?.interimPending || anyInterimPending),
+		interimRetry: Boolean(interimRetry),
 		assisted: active?.assisted ?? false,
 		solution: active?.solution ?? false,
 		stuck: active?.stuck ?? false,

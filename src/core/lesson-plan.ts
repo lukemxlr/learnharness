@@ -3,6 +3,7 @@ import type { SideChatMessage } from "./contracts/chat.ts";
 import type { PlanTree } from "./contracts/plan.ts";
 import { randomUuid } from "./uuid.ts";
 import { createTree, PlanTreeError } from "./plan-tree.ts";
+import { sideQuestionBefore } from "./side-chat.ts";
 
 type LessonRecord = { tree?: PlanTree; messages?: readonly LhMessage[] };
 
@@ -108,7 +109,7 @@ export function editLesson(tree: PlanTree, action: LessonAction): PlanTree {
 export function sideLessonProposal(tree: PlanTree, messages: readonly SideChatMessage[], answerId: string): PlanTree {
 	const index = messages.findIndex(m => m.id === answerId);
 	const answer = messages[index];
-	const question = messages[index - 1];
+	const question = sideQuestionBefore(messages, index);
 	if (question?.role !== "user" || answer?.role !== "assistant" || answer.pending || answer.stopped ||
 		answer.error !== undefined || !answer.text.trim()) throw new PlanTreeError("Choose a completed explanation.");
 	const id = "side-" + randomUuid();

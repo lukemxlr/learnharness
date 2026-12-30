@@ -14,6 +14,7 @@ import type { AssistantMessage, ToolResultMessage } from "@earendil-works/pi-ai"
 
 import {
 	activeProblemOf,
+	newThinkingMessage,
 	PRACTICE_CONCLUDE_TOOL,
 	PRACTICE_PROBLEM_TOOL,
 	type LhMessage,
@@ -62,6 +63,10 @@ function activeProblemRecord(): LhMessage[] {
 		timestamp: 2,
 	};
 	return [pose, ack];
+}
+
+function submittedProblemRecord(): LhMessage[] {
+	return [...activeProblemRecord(), newThinkingMessage("call_p1", "Pair them. Each pair is even.")];
 }
 
 function recordStore(messages: LhMessage[]) {
@@ -115,7 +120,7 @@ describe("the practice tool gating law", () => {
 	});
 
 	it("conclude acks on the active problem and the turn CONTINUES (no terminate)", async () => {
-		const result = await concludeTool(createPracticeGate(ctxOf(activeProblemRecord()))).execute("call_x", CONCLUDE_INPUT as never);
+		const result = await concludeTool(createPracticeGate(ctxOf(submittedProblemRecord()))).execute("call_x", CONCLUDE_INPUT as never);
 		assert.equal(result.isError, undefined);
 		assert.equal(result.terminate, undefined);
 	});
@@ -126,7 +131,7 @@ describe("the practice tool gating law", () => {
 		// record per execute, so the pose after a successful conclude
 		// always died on "a problem is already active" until the model
 		// gave up ("the problem slot is stuck").
-		const gate = createPracticeGate(ctxOf(activeProblemRecord()));
+		const gate = createPracticeGate(ctxOf(submittedProblemRecord()));
 		const tools = { problem: problemTool(gate), conclude: concludeTool(gate) };
 		const conclude = await tools.conclude.execute("call_c1", CONCLUDE_INPUT as never);
 		assert.equal(conclude.isError, undefined, "the conclude acks against the seeded record");
@@ -308,7 +313,7 @@ describe("persistent practice nudges", () => {
 	});
 
 	it("aligns the conclude description with the canonical ack without changing outcomes or the runtime pause mechanism", async () => {
-		const tool = concludeTool(createPracticeGate(ctxOf(activeProblemRecord())));
+		const tool = concludeTool(createPracticeGate(ctxOf(submittedProblemRecord())));
 		const description = normalizeWhitespace(tool.description);
 		assert.match(description, /records the outcome \+ verdict, reveals the committed solution, and frees the learner's composer/);
 		assert.match(description, /After the result, say your closing words about the learner's work if useful, then END YOUR TURN — no further tool calls/);
@@ -463,7 +468,7 @@ it("an adaptive start needs an explicit initial level", async () => {
 });
 
 it("configured sessions pause after the last requested problem", async () => {
-	const gate = createPracticeGate({chatId: "c", chatStore: {getChat: () => ({messages: activeProblemRecord(),
+	const gate = createPracticeGate({chatId: "c", chatStore: {getChat: () => ({messages: submittedProblemRecord(),
 		settings: {practice: {count:1, difficulty:"Medium", formats:[], source:"Mixed"}}})}} as never);
 	assert.equal((await concludeTool(gate).execute("done", CONCLUDE_INPUT as never)).isError,undefined);
 	assert.equal((await problemTool(gate).execute("extra",{...PROBLEM_INPUT,difficulty:"Medium"} as never)).isError,true);

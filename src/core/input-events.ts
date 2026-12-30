@@ -62,6 +62,7 @@ export type DismissPluginQuestionInput = { type: "dismiss-plugin-question"; ques
 export const MAX_WORKSHEET_OPEN = 8;
 
 export interface ThinkingBatchItem {
+	attemptId?: string;
 	problemCallId: string;
 	occurrence: PluginSubmissionOccurrence;
 	text: string;
@@ -88,7 +89,7 @@ export type ChatInput =
 	 *  thinking on the ACTIVE problem — one lane (owner 2026-10-05):
 	 *  whether it claims an answer is read from the text. One
 	 *  problem may carry many submissions; each is its own turn. */
-	| { type: "thinking"; problemCallId: string; text: string; images?: ImageContent[]; attachments?: AttachmentRef[]; occurrence?: PluginSubmissionOccurrence; protectedProblemIds?: string[] }
+	| { type: "thinking"; attemptId?: string; problemCallId: string; text: string; images?: ImageContent[]; attachments?: AttachmentRef[]; occurrence?: PluginSubmissionOccurrence; protectedProblemIds?: string[] }
 	/** The practice move-on signal (owner round 16): the learner's
 	 *  explicit go-ahead during the between-problems pause — the Next
 	 *  chip or Enter on an empty composer. Practice sessions only, and
@@ -348,6 +349,9 @@ export function parseChatInput(input: unknown): ChatInput {
 			}
 			return { type: "retry-question", messageId: i.messageId, contentIndex: i.contentIndex, toolCallId: i.toolCallId };
 		case "thinking": {
+			if (i.attemptId !== undefined && (typeof i.attemptId !== "string" || !/^[A-Za-z0-9._-]{1,64}$/.test(i.attemptId))) {
+				throw new ChatInputError("Invalid thinking attemptId");
+			}
 			if (typeof i.problemCallId !== "string" || i.problemCallId.length === 0) {
 				throw new ChatInputError("thinking input requires problemCallId");
 			}
@@ -360,6 +364,7 @@ export function parseChatInput(input: unknown): ChatInput {
 			const protectedProblemIds = parseProtectedProblemIds(i.protectedProblemIds);
 			return {
 				type: "thinking",
+				...(typeof i.attemptId === "string" ? { attemptId: i.attemptId } : {}),
 				problemCallId: i.problemCallId,
 				text: i.text,
 				...(images ? { images } : {}),
@@ -389,6 +394,9 @@ export function parseChatInput(input: unknown): ChatInput {
 					throw new ChatInputError("Duplicate problemCallId in thinking-batch");
 				}
 				seen.add(entry.problemCallId);
+				if (entry.attemptId !== undefined && (typeof entry.attemptId !== "string" || !/^[A-Za-z0-9._-]{1,64}$/.test(entry.attemptId))) {
+					throw new ChatInputError("Invalid thinking-batch attemptId");
+				}
 				const occurrence = parsePluginQuestionOccurrence(entry.occurrence);
 				if (occurrence.toolCallId !== entry.problemCallId) {
 					throw new ChatInputError("thinking-batch item occurrence must match problemCallId");
@@ -400,6 +408,7 @@ export function parseChatInput(input: unknown): ChatInput {
 					throw new ChatInputError("Each thinking-batch item requires text, images, or attachments");
 				}
 				items.push({
+					...(typeof entry.attemptId === "string" ? { attemptId: entry.attemptId } : {}),
 					problemCallId: entry.problemCallId,
 					occurrence,
 					text,
@@ -498,7 +507,7 @@ export function inputAppends(
 			if (record.kind !== "practice") {
 				throw new ChatInputError("Batch submission is only available in practice sessions.");
 			}
-			const persisted = batchPersistedProblemIds(record.messages, input.batchId);
+			const persisted = batchPersistedProblemIds(record.messages, input.batchId, input.items);
 			const open = openProblemsOf(record.messages);
 			const openById = new Map(open.map(entry => [entry.toolCallId, entry]));
 			const toAppend: LhMessage[] = [];
@@ -513,7 +522,7 @@ export function inputAppends(
 					item.text,
 					item.images,
 					item.attachments,
-					{ batchId: input.batchId, protectedProblemIds: input.protectedProblemIds },
+					{ batchId: input.batchId, attemptId: item.attemptId, protectedProblemIds: input.protectedProblemIds },
 				));
 			}
 			return toAppend.length ? [...dismissalConclusion(record), ...toAppend] : [];
@@ -540,6 +549,7 @@ export function inputAppends(
 		case "retry-question":
 			return questionRecoveryAppends(record.messages, input);
 		case "thinking": {
+			if (isDuplicateThinking(record.messages, input)) return [];
 			const active = activeProblemOf(record.messages, false, input.problemCallId);
 			if (!active || active.toolCallId !== input.problemCallId) {
 				throw new ChatInputError("thinking input targets no active problem");
@@ -552,7 +562,7 @@ export function inputAppends(
 					input.text,
 					input.images,
 					input.attachments,
-					{ worksheet: openProblemsOf(record.messages).length > 1, protectedProblemIds: input.protectedProblemIds },
+					{ worksheet: openProblemsOf(record.messages).length > 1, attemptId: input.attemptId, protectedProblemIds: input.protectedProblemIds },
 				),
 			];
 		}
@@ -581,14 +591,36 @@ function parseProtectedProblemIds(raw: unknown): string[] | undefined {
 	return unique.length ? unique : undefined;
 }
 
-export function batchPersistedProblemIds(messages: readonly LhMessage[], batchId: string): Set<string> {
+// A replay acknowledges saved work. Only an explicit retry resumes a failed tutor turn.
+export function isDuplicateThinking(messages: readonly LhMessage[], input: ChatInput): boolean {
+	if (input.type === "thinking") {
+		return !!input.attemptId && batchPersistedProblemIds(messages, undefined, [input]).has(input.problemCallId);
+	}
+	if (input.type !== "thinking-batch") return false;
+	const persisted = batchPersistedProblemIds(messages, input.batchId, input.items);
+	return input.items.every(item => persisted.has(item.problemCallId));
+}
+
+export function batchPersistedProblemIds(messages: readonly LhMessage[], batchId: string | undefined, items: readonly Omit<ThinkingBatchItem, "occurrence">[] = []): Set<string> {
 	const ids = new Set<string>();
-	for (const m of messages) {
+	const pending = new Map(items.filter(item => item.attemptId).map(item => [item.problemCallId, item]));
+	for (let i = messages.length - 1; i >= 0; i--) {
+		const m = messages[i]!;
 		if (m.role !== "custom" || m.customType !== "practice-thinking") continue;
-		const details = m.details as { batchId?: unknown; problemCallId?: unknown } | undefined;
-		if (details?.batchId === batchId && typeof details.problemCallId === "string" && details.problemCallId) {
-			ids.add(details.problemCallId);
-		}
+		const details = m.details as (Partial<ThinkingBatchItem> & { batchId?: string }) | undefined;
+		if (!details?.problemCallId) continue;
+		const id = details.problemCallId;
+		if (batchId && details.batchId === batchId) ids.add(id);
+		// A lost receipt may be retried in a different selection after reload.
+		// Only the latest answer can be a retry. Edited work is a new revision.
+		const item = pending.get(id);
+		if (!item) continue;
+		pending.delete(id);
+		if (details.attemptId === item.attemptId && details.text === item.text &&
+			(details.attachments?.length ?? 0) === (item.attachments?.length ?? 0) &&
+			!item.attachments?.some((a, j) => a.id !== details.attachments?.[j]?.id) &&
+			(details.images?.length ?? 0) === (item.images?.length ?? 0) &&
+			!item.images?.some((img, j) => img.mimeType !== details.images?.[j]?.mimeType || img.data !== details.images?.[j]?.data)) ids.add(id);
 	}
 	return ids;
 }
@@ -623,7 +655,7 @@ export function assertNativeSubmissionTarget(messages: readonly LhMessage[], inp
 		if (progress.help || progress.anyHelp || progress.interimPending) {
 			throw new ChatInputError("Return to the problem before submitting.");
 		}
-		const persisted = batchPersistedProblemIds(messages, input.batchId);
+		const persisted = batchPersistedProblemIds(messages, input.batchId, input.items);
 		const open = openProblemsOf(messages);
 		for (const item of input.items) {
 			if (persisted.has(item.problemCallId)) continue;

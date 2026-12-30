@@ -22,7 +22,7 @@ import { scheduleOpeningSubmission } from "./plugin-submission-opening";
 import { formatAttachmentUploadError, uploadAttachmentFile } from "./attachment-staging";
 import { registerBrowserFileDropHandler } from "@/components/file-path-drop-zone";
 import { activeProblemOccurrenceOf, buildAnswer, copyPluginSubmissionTarget, MAX_WORKSHEET_OPEN, openProblemsOf, randomUuid, toClientQuestion, type AttachmentRef, type InterimCheckIntent, type PluginSubmission, type PluginSubmissionTarget, type PracticeInterimCheckData, type PracticeViewMode, type QuestionData, type ThinkingBatchItem } from "@/src/core";
-import { PracticeWorksheetView, WorksheetBatchDialog, WorksheetTaskStrip, type WorksheetBatchEntry, type WorksheetDraftStatus } from "./practice-worksheet";
+import { PracticeWorksheetView, WorksheetBatchDialog, WorksheetTaskStrip, worksheetSheetSelection, type WorksheetBatchEntry, type WorksheetDraftStatus } from "./practice-worksheet";
 import { validatePluginBuiltinSubmissionAnswer } from "@/src/core";
 import { visibleQueuedSteers } from "@/components/session-core";
 import { SetupDialog } from "@/components/setup-dialog";
@@ -378,12 +378,13 @@ export function Chat({
 	// server renderer seals useRef objects, so adding `changed` to a ref later
 	// threw "object is not extensible" and every chat page 500ed under next dev.
 	const [worksheetDraftTick, setWorksheetDraftTick] = useState(0);
+	const watchWorksheetDraft = useRef(false);
 	const [inputViewReader] = useState<SessionInputViewReader>(() => ({
 		current: null,
 		changed: () => {
 			if (!submissionMounted.current) return;
 			refreshPluginActions.current?.();
-			setWorksheetDraftTick(t => t + 1);
+			if (watchWorksheetDraft.current) setWorksheetDraftTick(t => t + 1);
 		},
 	}));
 	const submissionLive = useRef({ nativeMessages, surfaceTarget, ready: true });
@@ -408,6 +409,16 @@ export function Chat({
 	const textTarget = (): Extract<PluginSubmissionTarget, { type: "text" }> | undefined => surfaceTarget ? { type: "text", sessionId: chatId, sessionKind: kind === "practice" ? "practice" : "teaching", surfaceTarget, channels: ["content"] } : undefined;
 	const scrollContextRef = useRef<StickToBottomContext | null>(null);
 	const sourceTextParts = useMemo(() => firstSourceTextParts(messages), [messages]);
+	const visualSources = useMemo(() => {
+		const sources = new Map<string, string>();
+		for (const message of nativeMessages) {
+			if (message.role !== "assistant") continue;
+			for (const part of message.content) {
+				if (part.type === "toolCall" && part.name === "visual") sources.set(part.id, message.id);
+			}
+		}
+		return sources;
+	}, [nativeMessages]);
 	const newestTurnFrom = newestLearnerTurnFrom(messages);
 	const sideEntries = useMemo(() => sideEntryPoints(nativeMessages, messages), [nativeMessages, messages]);
 
@@ -573,9 +584,11 @@ export function Chat({
 	const [reviewOpen, setReviewOpen] = useState(false);
 	const [batchDialogOpen, setBatchDialogOpen] = useState(false);
 	const [batchCheckedById, setBatchCheckedById] = useState<Record<string, boolean>>({});
-	const pendingBatchRef = useRef<{ signature: string; batchId: string } | null>(null);
+	const [batchSnapshots, setBatchSnapshots] = useState<Record<string, boolean>>({});
+	const pendingAttempts = useRef(new Map<string, string>());
 	const progress = useMemo(() => kind === "practice" ? practiceProgress(nativeMessages, practiceConfig, resolvedFocusedProblemId) : null,
 		[kind, nativeMessages, practiceConfig, resolvedFocusedProblemId]);
+	watchWorksheetDraft.current = kind === "practice" && progress !== null && (batchDialogOpen || progress.viewMode === "worksheet" || progress.items.length > 1);
 	const activeProblemOccurrence = activeProblemOccurrenceOf(nativeMessages, resolvedFocusedProblemId);
 	const practiceId = activeProblemOccurrence
 		? pluginQuestionOccurrenceKey(activeProblemOccurrence) : null;
@@ -753,6 +766,10 @@ export function Chat({
 	const activeTargetKeyRef = useRef<string | null>(activeDockTargetKey);
 	activeTargetKeyRef.current = activeDockTargetKey;
 	type StagedTargetBucket = { items: AttachmentRef[]; uploadingCount: number; error: string | null };
+	function uploadIssue(bucket?: StagedTargetBucket) {
+		if (bucket?.uploadingCount) return "Upload in progress. Wait before submitting this problem.";
+		if (bucket?.error) return `Upload failed. Retry or dismiss the error on this problem. ${bucket.error}`;
+	}
 	const emptyStagedBucket: StagedTargetBucket = { items: [], uploadingCount: 0, error: null };
 	const [stagedByTarget, setStagedByTarget] = useState<Record<string, StagedTargetBucket>>({});
 	const stagedByTargetRef = useRef(stagedByTarget);
@@ -784,10 +801,16 @@ export function Chat({
 			});
 		});
 	}, [practiceDraft, practiceTargetKey]);
-	const practiceItems = practiceTargetKey ? stagedByTarget[practiceTargetKey]?.items : undefined;
+	const previousBuckets = useRef(stagedByTarget);
 	useIsoLayoutEffect(() => {
-		if (practiceItems) practiceDraft?.saveAttachments(practiceItems);
-	}, [practiceDraft, practiceItems]);
+		// An upload can finish after focus moved to another problem.
+		for (const [key, bucket] of Object.entries(stagedByTarget)) {
+			if (!key.startsWith("practice:") || previousBuckets.current[key]?.items === bucket.items) continue;
+			const slot = key === practiceTargetKey ? practiceDraft : storedDraft?.practice(key.slice("practice:".length));
+			slot?.saveAttachments(bucket.items);
+		}
+		previousBuckets.current = stagedByTarget;
+	}, [practiceDraft, practiceTargetKey, stagedByTarget, storedDraft]);
 
 	const stagedImages = questionTargetKey ? stagedByTarget[questionTargetKey]?.items : undefined;
 	useIsoLayoutEffect(() => {
@@ -855,6 +878,9 @@ export function Chat({
 		for (const file of files) {
 			try {
 				const ref = await uploadAttachmentFile(file);
+				if (targetKey.startsWith("question:") && ref.kind !== "image") {
+					throw new Error("Question answers only support image attachments.");
+				}
 				uploaded.push(ref);
 			} catch (err) {
 				lastError = formatAttachmentUploadError(err);
@@ -871,10 +897,11 @@ export function Chat({
 				[targetKey]: {
 					items: nextItems.length === cur.items.length ? cur.items : nextItems,
 					uploadingCount: Math.max(0, cur.uploadingCount - files.length),
-					error: lastError,
+					error: lastError ?? cur.error,
 				},
 			};
 		});
+		return { uploaded, lastError };
 	}, []);
 
 	// Claim browser drag-and-drop files onto the chat surface (self-hosted/iPad browser mode).
@@ -895,20 +922,12 @@ export function Chat({
 			const ext = image.mimeType === "image/jpeg" ? "jpg" : image.mimeType === "image/webp" ? "webp" : image.mimeType === "image/gif" ? "gif" : "png";
 			const filename = image.filename?.trim() || `drawing.${ext}`;
 			const file = new File([bytes], filename, { type: image.mimeType });
-			const ref = await uploadAttachmentFile(file);
-			if (targetKey.startsWith("question:") && ref.kind !== "image") {
-				throw new Error("Question answers only support image attachments.");
-			}
-			setStagedByTarget((prev) => {
-				const cur = prev[targetKey] ?? { items: [], uploadingCount: 0, error: null };
-				if (cur.items.some((existing) => existing.id === ref.id)) {
-					return { ...prev, [targetKey]: { ...cur, error: null } };
-				}
-				return { ...prev, [targetKey]: { ...cur, items: [...cur.items, ref], error: null } };
-			});
-			return ref.id;
+			const result = await uploadFilesForTarget(targetKey, [file]);
+			const attachment = result?.uploaded[0];
+			if (!attachment) throw new Error(result?.lastError ?? "Drawing upload failed.");
+			return attachment.id;
 		});
-	}, [surfaceTarget]);
+	}, [surfaceTarget, uploadFilesForTarget]);
 
 	const questionBucket = questionTargetKey ? (stagedByTarget[questionTargetKey] ?? emptyStagedBucket) : emptyStagedBucket;
 	const practiceBucket = practiceTargetKey ? (stagedByTarget[practiceTargetKey] ?? emptyStagedBucket) : emptyStagedBucket;
@@ -921,29 +940,45 @@ export function Chat({
 	// concludes).
 	// Capture each revision at the same time as its payload. The dock may
 	// have unmounted by the time the server acknowledges this submission.
+	const readAttempt = useCallback((key: string) => {
+		const raw = storedDraft?.field("attempt", key).read() || pendingAttempts.current.get(key) || "";
+		const [attemptId, ...excluded] = raw.split("|");
+		return { attemptId, excluded };
+	}, [storedDraft]);
 	function capturePracticeSelection(key: string) {
 		const items = stagedByTargetRef.current[key]?.items;
-		const staged = items ?? [];
+		const target = thinkingTarget();
+		const sheet = worksheetSheetSelection((items ?? []).map(item => item.id), stagedAttachmentIds =>
+			target ? pluginManager?.describePendingSubmissionItems({ ...target, stagedAttachmentIds })[0]?.item : undefined,
+			undefined, readAttempt(key.slice("practice:".length)).excluded,
+		);
+		const staged = sheet.select(items ?? []);
+		const kept = sheet.sheetIncluded ? [] : items?.filter(item => sheet.sheetIds.includes(item.id)) ?? [];
 		const selection = practiceDraft?.read();
 		return {
 			staged,
 			accept(textRevision?: string) {
-				if (selection) practiceDraft?.accept({ ...selection, textRevision });
+				if (selection && practiceDraft) {
+					if (kept.length && practiceDraft.read().attachmentRevision === selection.attachmentRevision) {
+						practiceDraft.saveAttachments(kept);
+					}
+					practiceDraft.accept({ ...selection, textRevision, attachmentRevision: kept.length ? undefined : selection.attachmentRevision });
+				}
 				// Storage may have expired since capture. The live array still
 				// identifies this selection, even if the same file was re-added.
 				if (!items?.length) return;
 				setStagedByTarget(prev => {
 					const bucket = prev[key];
 					if (bucket?.items !== items) return prev;
-					return { ...prev, [key]: { ...bucket, items: [], error: null } };
+					return { ...prev, [key]: { ...bucket, items: kept, error: null } };
 				});
 			},
 		};
 	}
-	const thinkingTargetForEntry = useCallback((entry: import("@/src/core").ActiveProblemEntry): Extract<PluginSubmissionTarget, { type: "thinking" }> | undefined => {
+	const thinkingTargetForEntry = useCallback((entry: import("@/src/core").ActiveProblemEntry, attachments?: readonly AttachmentRef[]): Extract<PluginSubmissionTarget, { type: "thinking" }> | undefined => {
 		if (!surfaceTarget || entry.pluginProblem) return;
 		const occKey = pluginQuestionOccurrenceKey(entry.occurrence);
-		const stagedIds = (stagedByTargetRef.current[`practice:${occKey}`]?.items ?? []).map(item => item.id);
+		const stagedIds = (attachments ?? stagedByTargetRef.current[`practice:${occKey}`]?.items ?? storedDraft?.practice(occKey).read().attachments ?? []).map(item => item.id);
 		return {
 			type: "thinking",
 			sessionId: chatId,
@@ -953,7 +988,13 @@ export function Chat({
 			channels: ["content"],
 			problem: { occurrence: entry.occurrence, statement: (entry.input as { statement: string }).statement },
 		};
-	}, [surfaceTarget, chatId, kind]);
+	}, [surfaceTarget, chatId, kind, storedDraft]);
+
+	const batchSheetFor = useCallback((target: Extract<PluginSubmissionTarget, { type: "thinking" }> | undefined, id: string) =>
+		worksheetSheetSelection(target?.stagedAttachmentIds ?? [], stagedAttachmentIds =>
+			target ? pluginManager?.describePendingSubmissionItems({ ...target, stagedAttachmentIds })[0]?.item : undefined,
+		batchSnapshots[id], target ? readAttempt(pluginQuestionOccurrenceKey(target.problem.occurrence)).excluded : []),
+		[pluginManager, batchSnapshots, readAttempt]);
 
 	const collectProtectedProblemIds = useCallback((excludeIds?: ReadonlySet<string>): string[] => {
 		if (kind !== "practice") return [];
@@ -963,15 +1004,16 @@ export function Chat({
 			if (excludeIds?.has(entry.toolCallId)) continue;
 			const occKey = pluginQuestionOccurrenceKey(entry.occurrence);
 			const saved = storedDraft?.practice(occKey).read();
-			const staged = stagedByTargetRef.current[`practice:${occKey}`]?.items ?? [];
+			const bucket = stagedByTargetRef.current[`practice:${occKey}`];
+			const staged = bucket?.items ?? saved?.attachments ?? [];
 			const hasLocalText = Boolean(saved?.text.trim()) || (entry.toolCallId === focusedProblemIdRef.current && Boolean(inputViewReader.current && (() => {
 				const v = inputViewReader.current?.();
 				return v?.type === "thinking" && Boolean(v.draft.thinking.trim());
 			})()));
-			const target = thinkingTargetForEntry(entry);
+			const target = thinkingTargetForEntry(entry, staged);
 			const items = target ? (pluginManager?.describePendingSubmissionItems(target) ?? []) : [];
 			const hasSheet = items.length > 0;
-			if (hasLocalText || staged.length > 0 || (saved?.attachments.length ?? 0) > 0 || hasSheet) {
+			if (hasLocalText || staged.length > 0 || uploadIssue(bucket) || hasSheet) {
 				protectedIds.push(entry.toolCallId);
 			}
 		}
@@ -983,16 +1025,18 @@ export function Chat({
 		const { staged, accept } = capturePracticeSelection(practiceTargetKey);
 		const revision = practiceDraft?.read().textRevision;
 		const protectedProblemIds = collectProtectedProblemIds(new Set([activeProblemOccurrence.toolCallId]));
+		const receipt = beginAttempt(pluginQuestionOccurrenceKey(activeProblemOccurrence));
 		void send(
 			{
 				type: "thinking",
+				attemptId: receipt.attemptId,
 				problemCallId: activeProblemOccurrence.toolCallId,
 				occurrence: activeProblemOccurrence,
 				text,
 				...(staged.length ? { attachments: staged } : {}),
 				...(protectedProblemIds.length ? { protectedProblemIds } : {}),
 			},
-			() => { accept(revision); accepted(); },
+			() => { receipt.acknowledge(); accept(revision); accepted(); },
 		);
 	};
 
@@ -1230,6 +1274,20 @@ export function Chat({
 		const stagedIds = practiceTargetKey ? (stagedByTargetRef.current[practiceTargetKey]?.items ?? []).map(item => item.id) : [];
 		return { type: "thinking", sessionId: chatId, sessionKind: kind === "practice" ? "practice" : "teaching", surfaceTarget, stagedAttachmentIds: stagedIds, channels: ["content"], problem: { occurrence, statement: (activeProblem.input as { statement: string }).statement } };
 	};
+	const beginAttempt = useCallback((key: string, excluded?: readonly string[]) => {
+		const slot = storedDraft?.field("attempt", key);
+		const prior = readAttempt(key);
+		const attemptId = prior.attemptId || randomUuid();
+		// Keep the opt-out with the receipt until acknowledged, including across reloads.
+		const raw = [attemptId, ...(excluded ?? prior.excluded)].join("|");
+		pendingAttempts.current.set(key, raw);
+		slot?.save(raw);
+		const revision = slot?.revision();
+		return { attemptId, acknowledge() {
+			slot?.accept(revision);
+			if (pendingAttempts.current.get(key) === raw) pendingAttempts.current.delete(key);
+		} };
+	}, [storedDraft, readAttempt]);
 	const prepareThinking: PrepareThinkingSubmission = (capture, clear) => {
 		const target = thinkingTarget();
 		if (!target || busyRef.current || compacting || interimCheckInFlightRef.current) return;
@@ -1248,16 +1306,18 @@ export function Chat({
 			const stagedIds = staged.map((item) => item.id);
 			if (!prepared.content.text.trim() && !prepared.content.images.length && !staged.length) throw new Error("Thinking text or attachments are required. Your input has been kept.");
 			const protectedProblemIds = collectProtectedProblemIds(new Set([target.problem.occurrence.toolCallId]));
+			const receipt = beginAttempt(pluginQuestionOccurrenceKey(target.problem.occurrence));
 			attempt.deliver();
 			return send({
 				type: "thinking",
+				attemptId: receipt.attemptId,
 				problemCallId: target.problem.occurrence.toolCallId,
 				occurrence: target.problem.occurrence,
 				text: prepared.content.text,
 				...(prepared.content.images.length ? { images: prepared.content.images.map(image => ({ ...image })) } : {}),
 				...(staged.length ? { attachments: staged } : {}),
 				...(protectedProblemIds.length ? { protectedProblemIds } : {}),
-			}, () => { accept(textRevision); clear(captured); attempt.accepted(stagedIds); }, undefined, attempt.refused);
+			}, () => { receipt.acknowledge(); accept(textRevision); clear(captured); attempt.accepted(stagedIds); }, undefined, attempt.refused);
 		});
 	};
 
@@ -1274,20 +1334,20 @@ export function Chat({
 				? liveInput.draft.thinking
 				: saved?.text ?? "";
 			const staged = stagedByTarget[`practice:${occKey}`]?.items ?? saved?.attachments ?? [];
-			const target = thinkingTargetForEntry(entry);
-			const sheetItems = target ? (pluginManager?.describePendingSubmissionItems(target) ?? []) : [];
-			const firstSheet = sheetItems[0]?.item;
+			const target = thinkingTargetForEntry(entry, staged);
+			const sheet = batchSheetFor(target, entry.toolCallId);
 			map.set(entry.toolCallId, {
 				hasText: liveText.trim().length > 0,
-				attachmentCount: staged.length,
-				hasSheet: Boolean(firstSheet),
-				sheetIncluded: Boolean(firstSheet?.included),
-				sheetStatus: firstSheet?.status,
+				attachmentCount: staged.length - sheet.sheetIds.length,
+				uploadIssue: uploadIssue(stagedByTarget[`practice:${occKey}`]),
+				hasSheet: sheet.hasSheet,
+				sheetIncluded: sheet.sheetIncluded,
+				sheetStatus: sheet.sheetStatus,
 				textPreview: liveText.trim(),
 			});
 		}
 		return map;
-	}, [kind, openProblems, storedDraft, resolvedFocusedProblemId, stagedByTarget, thinkingTargetForEntry, pluginManager, pluginSnapshot, worksheetDraftTick, inputViewReader]);
+	}, [kind, openProblems, storedDraft, resolvedFocusedProblemId, stagedByTarget, thinkingTargetForEntry, batchSheetFor, pluginSnapshot, worksheetDraftTick, inputViewReader]);
 
 	const worksheetBatchEntries = useMemo<WorksheetBatchEntry[]>(() => {
 		if (!progress) return [];
@@ -1295,7 +1355,7 @@ export function Chat({
 		for (const item of progress.items) {
 			if ((item.status !== "open" && item.status !== "submitted") || item.pluginProblem) continue;
 			const draft = worksheetDraftStatuses.get(item.problemCallId);
-			if (!draft || (!draft.hasText && draft.attachmentCount === 0 && !draft.hasSheet)) continue;
+			if (!draft || (!draft.hasText && draft.attachmentCount === 0 && !draft.hasSheet && !draft.uploadIssue)) continue;
 			const hasPayload = draft.hasText || draft.attachmentCount > 0 || (draft.hasSheet && draft.sheetIncluded);
 			const checked = batchCheckedById[item.problemCallId] ?? hasPayload;
 			out.push({
@@ -1304,6 +1364,7 @@ export function Chat({
 				statement: item.statement,
 				textPreview: draft.textPreview,
 				attachmentCount: draft.attachmentCount,
+				uploadIssue: draft.uploadIssue,
 				hasSheet: draft.hasSheet,
 				sheetIncluded: draft.sheetIncluded,
 				sheetStatus: draft.sheetStatus,
@@ -1317,10 +1378,14 @@ export function Chat({
 		const entry = openProblems.find(e => e.toolCallId === problemCallId);
 		if (!entry) return;
 		const target = thinkingTargetForEntry(entry);
+		if (batchSheetFor(target, problemCallId).sheetIds.length) {
+			setBatchSnapshots(prev => ({ ...prev, [problemCallId]: included }));
+			return;
+		}
 		const sheetItems = target ? (pluginManager?.describePendingSubmissionItems(target) ?? []) : [];
 		sheetItems[0]?.item.setIncluded?.(included);
 		setWorksheetDraftTick(t => t + 1);
-	}, [openProblems, thinkingTargetForEntry, pluginManager]);
+	}, [openProblems, thinkingTargetForEntry, pluginManager, batchSheetFor]);
 
 	const sendWorksheetPopulate = useCallback(() => {
 		if (kind !== "practice" || !progress || busyRef.current || compactingRef.current || submissionRunner.occupied) return;
@@ -1358,6 +1423,7 @@ export function Chat({
 		const modelRevision = submissionModel.capture();
 		const capturedInterceptors = [...(pluginManager?.captureSubmissionInterceptors() ?? [])].sort(orderSubmissionInterceptors);
 		const batchItems: ThinkingBatchItem[] = [];
+		const excludedSnapshots = new Map<string, readonly string[]>();
 		const attempts: Array<{ attempt: SubmissionAttempt; stagedIds: string[]; cleanup: () => void }> = [];
 		interimCheckInFlightRef.current = true;
 		try {
@@ -1373,9 +1439,17 @@ export function Chat({
 				const saved = slot?.read();
 				const liveInput = id === focusedProblemIdRef.current ? inputViewReader.current?.() : null;
 				let text = (liveInput?.type === "thinking" ? liveInput.draft.thinking : saved?.text ?? "").trim();
-				const staged = [...(stagedByTargetRef.current[practiceKey]?.items ?? saved?.attachments ?? [])];
+				const bucket = stagedByTargetRef.current[practiceKey];
+				const issue = uploadIssue(bucket);
+				if (issue) throw new Error(issue);
+				const all = bucket?.items ?? saved?.attachments ?? [];
+				// Keep snapshot IDs on the interceptor target to suppress live export
+				// even when this batch excludes the snapshot from the wire payload.
+				const target = thinkingTargetForEntry(entry, all);
+				const sheet = batchSheetFor(target, id);
+				excludedSnapshots.set(id, sheet.sheetIncluded ? [] : sheet.sheetIds);
+				const staged = sheet.select(all);
 				const stagedIds = staged.map(a => a.id);
-				const target = thinkingTargetForEntry(entry);
 				let preparedImages: import("@earendil-works/pi-ai").ImageContent[] | undefined;
 				let attempt: SubmissionAttempt | null = null;
 				if (target) {
@@ -1413,8 +1487,15 @@ export function Chat({
 					...(staged.length ? { attachments: staged } : {}),
 				});
 				const cleanup = () => {
-					if (slot && saved) slot.accept(saved);
-					if (stagedIds.length) clearTargetAttachments(practiceKey, stagedIds);
+					const keepSnapshots = sheet.sheetIds.length > 0 && !sheet.sheetIncluded;
+					if (slot && saved) {
+						if (keepSnapshots && slot.read().attachmentRevision === saved.attachmentRevision) {
+							slot.saveAttachments(all.filter(a => sheet.sheetIds.includes(a.id)));
+						}
+						slot.accept(keepSnapshots ? { ...saved, attachmentRevision: undefined } : saved);
+					}
+					const remove = keepSnapshots ? stagedIds : all.map(a => a.id);
+					if (remove.length) clearTargetAttachments(practiceKey, remove);
 				};
 				if (attempt) {
 					attempts.push({ attempt, stagedIds, cleanup });
@@ -1444,18 +1525,12 @@ export function Chat({
 				throw new Error("This session or selected model changed. Your drafts have been kept.");
 			}
 			for (const entry of attempts) entry.attempt.deliver();
-			const signature = JSON.stringify(
-				batchItems.map(i => [
-					i.occurrence,
-					i.text,
-					(i.attachments ?? []).map(a => a.id),
-					(i.images ?? []).map(img => [img.mimeType, img.data]),
-				]),
-			);
-			const batchId = pendingBatchRef.current?.signature === signature
-				? pendingBatchRef.current.batchId
-				: `b_${randomUuid().replace(/-/g, "").slice(0, 16)}`;
-			pendingBatchRef.current = { signature, batchId };
+			const batchId = "b_" + randomUuid();
+			const receipts = batchItems.map(item => {
+				const receipt = beginAttempt(pluginQuestionOccurrenceKey(item.occurrence), excludedSnapshots.get(item.problemCallId));
+				item.attemptId = receipt.attemptId;
+				return receipt.acknowledge;
+			});
 			const protectedProblemIds = collectProtectedProblemIds(new Set(selectedIds));
 			await new Promise<void>((resolve, reject) => {
 				let accepted = false;
@@ -1468,7 +1543,7 @@ export function Chat({
 					},
 					() => {
 						accepted = true;
-						pendingBatchRef.current = null;
+						for (const acknowledge of receipts) acknowledge();
 						for (const entry of attempts) {
 							entry.attempt.accepted(entry.stagedIds);
 							entry.cleanup();
@@ -1500,7 +1575,7 @@ export function Chat({
 		} finally {
 			interimCheckInFlightRef.current = false;
 		}
-	}, [kind, submissionRunner, practiceConfig, zeroKeys, catalog, selectedModel, submissionModel, pluginManager, storedDraft, inputViewReader, thinkingTargetForEntry, clearTargetAttachments, chatId, surfaceTarget, collectProtectedProblemIds, send, getLastSendError]);
+	}, [kind, submissionRunner, practiceConfig, zeroKeys, catalog, selectedModel, submissionModel, pluginManager, storedDraft, inputViewReader, thinkingTargetForEntry, batchSheetFor, clearTargetAttachments, chatId, surfaceTarget, collectProtectedProblemIds, send, getLastSendError, beginAttempt]);
 	const pluginProblemTarget = (): Extract<PluginSubmissionTarget, { type: "plugin-problem-submission" }> | undefined => {
 		const original = activeProblem?.pluginProblem, occurrence = activeProblemOccurrence;
 		if (!surfaceTarget || !original || !occurrence) return;
@@ -2193,11 +2268,13 @@ export function Chat({
 		? lessonSections(planTree, messages) : null, [kind, messages, planTree, savedTree]);
 	// Only remember a position for this exact transcript in the existing tab-scoped draft store.
 	const lessonTail = lesson && nativeMessages.findLast(message => message.role === "assistant")?.id;
-	useEffect(() => {
+	useIsoLayoutEffect(() => {
 		const view = transcriptElement;
 		if (!view || !storedDraft || !lessonTail) return;
 		const slot = storedDraft.field("reading", lessonTail);
+		let restoring = false;
 		const save = () => {
+			if (restoring) return;
 			if (view.scrollHeight - view.clientHeight - view.scrollTop < 32) { slot.discard(); return; }
 			const blocks = Array.from(view.querySelectorAll<HTMLElement>(".lh-source-passage :is(p, pre, li, h1, h2, h3, img, table)"));
 			const top = view.getBoundingClientRect().top;
@@ -2208,8 +2285,10 @@ export function Chat({
 		let frame = 0;
 		const saved = slot.read();
 		if (saved && !window.location.hash) {
+			restoring = true;
 			frame = requestAnimationFrame(() => {
 				frame = requestAnimationFrame(() => {
+					restoring = false;
 					try {
 						const [index, offset] = JSON.parse(saved);
 						const block = view.querySelectorAll<HTMLElement>(".lh-source-passage :is(p, pre, li, h1, h2, h3, img, table)")[index];
@@ -2221,7 +2300,13 @@ export function Chat({
 				});
 			});
 		}
-		return () => { window.removeEventListener("pagehide", save); cancelAnimationFrame(frame); };
+		return () => {
+			// Client-side navigation does not fire pagehide. Read the outgoing
+			// transcript while layout is still available, before React detaches it.
+			if (view.isConnected && view.clientHeight > 0) save();
+			window.removeEventListener("pagehide", save);
+			cancelAnimationFrame(frame);
+		};
 	}, [lessonTail, storedDraft, transcriptElement]);
 	const sectionIndex = lesson?.nodes.findIndex(node => node.id === lesson.current) ?? -1;
 	const [outline, setOutline] = useState(false);
@@ -2975,14 +3060,19 @@ export function Chat({
 
 							{transcriptRows.map(({ message: m, index }, rowIndex) => {
 								const mi = index ?? -1;
+								const delivery = (m.metadata as { subagentResult?: import("@/src/core").SubagentResultMeta } | undefined)?.subagentResult;
+								const visualSource = delivery?.kind === "visual" && visualSources.get(delivery.toolCallId);
 								return m.role === "user" && isSubagentSteer(m) ? (
 									// Sub-agent delivery (wake-pipeline steer): NO message bubble — the
 									// artifact card sits in the transcript column directly, full width
 									// and centered like the teacher's artifacts (contracts.ts "THE ASYNC
 									// PROTOCOL" §4). Key fallback: legacy transcripts (pre id-hygiene)
 									// can still hold empty ids — the index keeps keys unique for them.
-									<SubagentSteerCard key={m.id || `m-${rowIndex}`} message={m} pageTarget={surfaceTarget}
-										demoSourcePending={index === undefined} restoreDemo={restoredDemos.has(m.id)} onDemoOpen={reportDemoOpen} />
+									<Fragment key={m.id || `m-${rowIndex}`}>
+										<SubagentSteerCard message={m} pageTarget={surfaceTarget}
+											demoSourcePending={index === undefined} restoreDemo={restoredDemos.has(m.id)} onDemoOpen={reportDemoOpen} />
+										{visualSource && <SideVisualActions chatId={chatId} source={visualSource} open={openSideThread} />}
+									</Fragment>
 								) : m.role === "user" && m.parts.some((p) => p.type === "data-probe-handoff") ? (
 								// The probe→teach handoff wake (custom-message scheme): the
 								// PLANNING DIVIDER IS the seam (owner ruling 2026-09-26 — it
@@ -3583,7 +3673,7 @@ export function Chat({
 					open={batchDialogOpen}
 					entries={worksheetBatchEntries}
 					busy={busy || compacting || reconciliation !== "ready" || submissionRunner.occupied}
-					onClose={() => setBatchDialogOpen(false)}
+					onClose={() => { setBatchDialogOpen(false); setBatchSnapshots({}); }}
 					onToggleProblem={(id, checked) => setBatchCheckedById(prev => ({ ...prev, [id]: checked }))}
 					onToggleSheet={toggleBatchSheetIncluded}
 					onConfirm={sendThinkingBatch}

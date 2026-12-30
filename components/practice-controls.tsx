@@ -20,7 +20,7 @@ export function PracticeControls({ progress: p, config, started, active, busy, o
 }) {
 	const [error, setError] = useState("");
 	const [pending, setPending] = useState(false);
-	const [reply, setReply] = useState("");
+	const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
 	const [elapsed, setElapsed] = useState(0);
 	useEffect(() => {
 		if (!config?.minutes || !started) return;
@@ -48,6 +48,28 @@ export function PracticeControls({ progress: p, config, started, active, busy, o
 	};
 	const level = p.difficulty === "Adaptive" && p.level ? "Adaptive · " + p.level : p.difficulty;
 	const options = (["Hint", "Mini lesson", "Approach", "Work together", "Warm-up", "Challenge"] as const);
+	const replyKey = active && p.help ? JSON.stringify([active, p.help]) : "";
+	const reply = replyKey ? replyDrafts[replyKey] ?? "" : "";
+	const updateReply = (value: string) => {
+		if (!replyKey) return;
+		setReplyDrafts(drafts => {
+			if ((drafts[replyKey] ?? "") === value) return drafts;
+			const next = { ...drafts };
+			if (value) next[replyKey] = value;
+			else delete next[replyKey];
+			return next;
+		});
+	};
+	const sendReply = () => {
+		const key = replyKey;
+		const submitted = reply;
+		ask("Follow-up", submitted, () => setReplyDrafts(drafts => {
+			if (!key || drafts[key] !== submitted) return drafts;
+			const next = { ...drafts };
+			delete next[key];
+			return next;
+		}));
+	};
 	return <div className="border-b px-3 text-sm" data-testid="practice-controls">
 		<div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
 			<button type="button" className="min-h-11 text-left text-xs font-medium hover:underline" onClick={() => onOpen(true)}>
@@ -77,8 +99,8 @@ export function PracticeControls({ progress: p, config, started, active, busy, o
 		</div>}
 		{p.help && active && <div className="flex flex-wrap items-center gap-2 pb-2">
 			<input aria-label="Activity reply" placeholder="Reply to this activity" className="min-h-11 min-w-0 flex-1 rounded-lg border px-2"
-				value={reply} onChange={e => setReply(e.target.value)} />
-			<button type="button" className={button} disabled={blocked || !reply.trim()} onClick={() => ask("Follow-up", reply, () => setReply(""))}>Reply</button>
+				value={reply} onChange={e => updateReply(e.target.value)} />
+			<button type="button" className={button} disabled={blocked || !reply.trim()} onClick={sendReply}>Reply</button>
 			<button type="button" className={button} disabled={blocked} onClick={() => void act({ type: "return" })}>Back to problem</button>
 		</div>}
 		{!open && error && <p role="alert">{error}</p>}

@@ -130,3 +130,58 @@ test("B02: preview, ask, compare and revisit the linked source", async ({ page }
 		await stack.cleanup();
 	}
 });
+
+test("B02: use a delivered visual and a read image as side question context", async ({ page }) => {
+	test.setTimeout(180_000);
+	const stack = await prepareStack();
+	try {
+		const id = "chat_synth_visual";
+		const now = new Date().toISOString();
+		const result = { svg: '<svg xmlns="http://www.w3.org/2000/svg" width="160" height="120"><rect width="100" height="90" fill="red"/></svg>', notes: "box" };
+		const data = fs.readFileSync(path.join(stack.ctrl.repoDir, "public", "icon-192.png"), "base64");
+		fs.writeFileSync(path.join(stack.ctrl.dataDir, "chats", id + ".json"), JSON.stringify({
+			id, title: "Figures", kind: "teach", createdAt: now, updatedAt: now, version: 2,
+			settings: { model: { provider: "custom", id: "gpt-test-1" }, thinkingLevel: "low" },
+			messages: [
+				{ id: "question", role: "user", content: "Show two figures", timestamp: 1 },
+				{ id: "original", role: "assistant", content: [{ type: "text", text: "Two figures." },
+					{ type: "toolCall", id: "cv", name: "visual", arguments: { brief: "Box" } },
+					{ type: "toolCall", id: "cr", name: "read", arguments: { path: "tiny.png" } }],
+					api: "openai-completions", provider: "custom", model: "gpt-test-1", stopReason: "toolUse", timestamp: 2,
+					usage: { input: 20, output: 20, cacheRead: 0, cacheWrite: 0, totalTokens: 40,
+						cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } },
+				{ id: "vr", role: "toolResult", toolCallId: "cv", toolName: "visual", details: { jobId: "jv" },
+					content: [{ type: "text", text: "Started" }], isError: false, timestamp: 3 },
+				{ id: "rr", role: "toolResult", toolCallId: "cr", toolName: "read", details: {},
+					content: [{ type: "image", mimeType: "image/png", data }], isError: false, timestamp: 4 },
+				{ id: "steer_jv", role: "custom", customType: "subagent-steer", content: "Ready", display: true,
+					details: { jobId: "jv", kind: "visual", toolCallId: "cv", result }, timestamp: 5 },
+			],
+		}));
+		await stack.ctrl.start();
+		await loginBrowser(page, stack.baseUrl);
+		await page.goto(stack.baseUrl + "/chat/" + id);
+		await expect(page.getByTestId("visual-svg").locator("img")).toBeVisible();
+		await page.locator('details[data-tool="read"] summary').click();
+		await expect(page.getByTestId("submitted-images").locator("img")).toBeVisible();
+		const actions = page.getByRole("button", { name: /^Ask about / });
+		await expect(actions).toHaveCount(2);
+		const captures = new Set();
+		for (const i of [0, 1]) {
+			await actions.nth(i).click();
+			const preview = page.getByRole("img", { name: "Side question image" }).last();
+			await expect(preview).toBeVisible();
+			const image = await preview.getAttribute("src");
+			expect(image).toMatch(/^data:image\/png;base64,/);
+			captures.add(image);
+			await page.getByTestId("side-thread-input").fill("Describe figure " + i);
+			await page.getByRole("button", { name: "Send side question" }).click();
+			await expect.poll(async () => (await stack.mock.getRequests()).requests.some(r => JSON.stringify(r.rawBody).includes(image))).toBe(true);
+			await expect(page.getByTestId("side-helper-message")).toHaveCount(i + 1);
+			await page.getByRole("button", { name: "Close side conversation" }).click();
+		}
+		expect(captures.size).toBe(2);
+	} finally {
+		await stack.cleanup();
+	}
+});

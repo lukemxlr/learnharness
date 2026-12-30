@@ -21,12 +21,27 @@ after(() => {
 });
 const { stores: { chatStore, learnerStore } } = await import("../src/server/stores.ts");
 const { POST } = await import("../app/api/chats/[id]/practice/follow-up/route.ts");
+const { GET: getChatRoute } = await import("../app/api/chats/[id]/route.ts");
+const { createConfiguredChat, SessionOptionsError } = await import("../src/server/create-configured-chat.ts");
+const { createGoal, syncChatLibraryAccessWithGoal, updateGoal } = await import("../src/server/goals.ts");
+const { uploadToLibrary } = await import("../src/server/library.ts");
 const { readPracticeReport } = await import("../src/server/practice-report.ts");
+const { defaultPractice } = await import("../src/core/practice-config.ts");
 
 const native = { statement: "Which is even?", mode: "discrimination", format: "Single choice",
 	choices: ["3", "4"], modelSolution: "SECRET: 4" };
-function source(input: JsonObject = native, name = "problem", details: JsonValue = null) {
-	const { id } = chatStore.createChat("Original", "practice", { subject: "Math", memoryDisabled: true, sessionIntent: "blind_retest" });
+function source(
+	input: JsonObject = native,
+	name = "problem",
+	details: JsonValue = null,
+	contextOverrides: Record<string, unknown> = {},
+) {
+	const { id } = chatStore.createChat("Original", "practice", {
+		subject: "Math",
+		memoryDisabled: true,
+		sessionIntent: "blind_retest",
+		...contextOverrides,
+	});
 	const messages: LhMessage[] = [
 		{ ...fauxAssistantMessage([fauxToolCall(name, input, { id: "old" })], { stopReason: "toolUse" }), id: "pose" },
 		{ role: "toolResult", id: "ack", toolCallId: "old", toolName: name, timestamp: Date.now(), isError: false, content: [], details },
@@ -101,8 +116,8 @@ test("plugin retries use a fresh validated snapshot and refuse disabled registra
 	assert.deepEqual(chatStore.getChat(id), before);
 });
 
-function graded(competencyIds: string[]) {
-	const id = source();
+function graded(competencyIds: string[], input: JsonObject = native, contextOverrides: Record<string, unknown> = {}) {
+	const id = source(input, "problem", null, contextOverrides);
 	const { messages, createdAt } = chatStore.getChat(id)!;
 	const args = { problemCallId: "old", outcome: "solved", verdict: "yes", rung: "R0" };
 	chatStore.saveMessages(id, [...messages,
@@ -180,4 +195,138 @@ test("historical single skills keep their label but cannot be practised once arc
 	learnerStore.appendEvidenceAdjustment(id,{id:"exclude",at:new Date().toISOString(),action:"exclude",
 		reasonCategory:"other",actor:"learner",isManualOverride:false});
 	assert.equal(readPracticeReport(id).report.items[0]?.canPractice,false);
+});
+
+test("follow-up preserves goal library restrictions, revocations and user pins on both retry and practice", async () => {
+	const enc = new TextEncoder();
+	const uploaded = await uploadToLibrary({
+		files: [
+			{ relativePath: "doc-a.txt", bytes: enc.encode("Document A content"), declaredMimeType: "text/plain" },
+			{ relativePath: "doc-b.txt", bytes: enc.encode("Document B content"), declaredMimeType: "text/plain" },
+			{ relativePath: "pin-p.txt", bytes: enc.encode("Pinned P content"), declaredMimeType: "text/plain" },
+		],
+	});
+	const byName = new Map(uploaded.added.map(entry => [entry.name, entry.id]));
+	const docA = byName.get("doc-a.txt")!;
+	const docB = byName.get("doc-b.txt")!;
+	const pinP = byName.get("pin-p.txt")!;
+
+	const goal = createGoal({ kind: "learning_goal", title: "Algebra Goal", subject: "Math" });
+	updateGoal(goal.id, { libraryRefs: [{ id: docA, kind: "file" }, { id: docB, kind: "file" }] });
+
+	const restrictedId = graded(["parity"], native, { goalId: goal.id, sessionIntent: "practice" });
+	chatStore.saveSettings(restrictedId, {
+		libraryAccess: { mode: "selected", allowedIds: [docA] },
+		goalLibrarySync: { syncedIds: [docA, docB], userRestricted: true },
+	});
+	const restrictedBefore = chatStore.getChat(restrictedId);
+
+	for (const mode of ["retry", "practice"] as const) {
+		const res = await post(restrictedId, { mode });
+		const followUp = chatStore.getChat(res.id)!;
+		assert.deepEqual(followUp.settings?.libraryAccess, { mode: "selected", allowedIds: [docA] });
+		assert.deepEqual(followUp.settings?.goalLibrarySync, { syncedIds: [docA, docB], userRestricted: true });
+		assert.deepEqual(syncChatLibraryAccessWithGoal(followUp), { mode: "selected", allowedIds: [docA] });
+		const fetched = await (await getChatRoute(new Request("http://localhost/"), { params: Promise.resolve({ id: res.id }) })).json();
+		assert.deepEqual(fetched.settings?.libraryAccess, { mode: "selected", allowedIds: [docA] });
+	}
+	assert.deepEqual(chatStore.getChat(restrictedId), restrictedBefore);
+
+	// Now test revocations + user pins on both restricted and unrestricted sources (before source is re-synced)
+	const restrictedPinnedId = graded(["parity"], native, { goalId: goal.id, sessionIntent: "practice" });
+	chatStore.saveSettings(restrictedPinnedId, {
+		libraryAccess: { mode: "selected", allowedIds: [docA, pinP] },
+		goalLibrarySync: { syncedIds: [docA, docB], userRestricted: true },
+	});
+	const unrestrictedPinnedId = graded(["parity"], native, { goalId: goal.id, sessionIntent: "practice" });
+	chatStore.saveSettings(unrestrictedPinnedId, {
+		libraryAccess: { mode: "selected", allowedIds: [docA, docB, pinP] },
+		goalLibrarySync: { syncedIds: [docA, docB] },
+	});
+	const revokedMaterialId = graded(["parity"], { ...native, source: "My materials" }, { goalId: goal.id, sessionIntent: "practice" });
+	chatStore.saveSettings(revokedMaterialId, {
+		libraryAccess: { mode: "selected", allowedIds: [docA] },
+		goalLibrarySync: { syncedIds: [docA, docB], userRestricted: true },
+	});
+	const beforeRevokeReport = readPracticeReport(revokedMaterialId).report;
+	assert.equal(beforeRevokeReport.items[0]?.canRetry, true);
+	assert.equal(beforeRevokeReport.items[0]?.canPractice, true);
+	assert.equal(beforeRevokeReport.next?.action, "practice");
+
+	// Revoke docA from the goal; goal now only grants docB.
+	updateGoal(goal.id, { libraryRefs: [{ id: docB, kind: "file" }] });
+	const restrictedPinnedBefore = chatStore.getChat(restrictedPinnedId);
+	const unrestrictedPinnedBefore = chatStore.getChat(unrestrictedPinnedId);
+	const revokedMaterialBefore = chatStore.getChat(revokedMaterialId);
+
+	const revokedReport = readPracticeReport(revokedMaterialId).report;
+	assert.equal(revokedReport.items[0]?.canRetry, false);
+	assert.equal(revokedReport.items[0]?.canPractice, false);
+	assert.equal(revokedReport.next, null);
+	assert.deepEqual(chatStore.getChat(revokedMaterialId), revokedMaterialBefore);
+
+	for (const mode of ["retry", "practice"] as const) {
+		const resRestricted = await post(restrictedPinnedId, { mode });
+		const chatRestricted = chatStore.getChat(resRestricted.id)!;
+		assert.deepEqual(chatRestricted.settings?.libraryAccess, { mode: "selected", allowedIds: [pinP] });
+		assert.deepEqual(chatRestricted.settings?.goalLibrarySync, { syncedIds: [docB], userRestricted: true });
+		assert.deepEqual(syncChatLibraryAccessWithGoal(chatRestricted), { mode: "selected", allowedIds: [pinP] });
+
+		const resUnrestricted = await post(unrestrictedPinnedId, { mode });
+		const chatUnrestricted = chatStore.getChat(resUnrestricted.id)!;
+		assert.deepEqual(chatUnrestricted.settings?.libraryAccess, { mode: "selected", allowedIds: [docB, pinP] });
+		assert.deepEqual(chatUnrestricted.settings?.goalLibrarySync, { syncedIds: [docB] });
+		assert.deepEqual(syncChatLibraryAccessWithGoal(chatUnrestricted), { mode: "selected", allowedIds: [docB, pinP] });
+
+		// Material-based follow-up must fail with 400 when directly posted once sole allowed goal doc A is revoked
+		await post(revokedMaterialId, { mode }, 400);
+	}
+	assert.deepEqual(chatStore.getChat(restrictedPinnedId), restrictedPinnedBefore);
+	assert.deepEqual(chatStore.getChat(unrestrictedPinnedId), unrestrictedPinnedBefore);
+	assert.deepEqual(chatStore.getChat(revokedMaterialId), revokedMaterialBefore);
+});
+
+test("retrying a historical Repeat mistakes problem works without active watchpoints while new sessions still require them", async () => {
+	const inputMistakes = { ...native, source: "Repeat mistakes" as const };
+	const idFromInput = source(inputMistakes);
+	const idFromSettings = source(native);
+	chatStore.saveSettings(idFromSettings, { practice: { ...defaultPractice, source: "Repeat mistakes" } });
+	const beforeInput = chatStore.getChat(idFromInput);
+	const beforeSettings = chatStore.getChat(idFromSettings);
+
+	const res1 = await post(idFromInput, { mode: "retry" });
+	const chat1 = chatStore.getChat(res1.id)!;
+	assert.equal(chat1.settings?.practice?.source, "Mixed");
+	assert.deepEqual(openProblemsOf(chat1.messages)[0]?.input, inputMistakes);
+	assert.deepEqual(readPracticeReport(chat1.id).report.items[0]?.answers, []);
+	assert.deepEqual(chatStore.getChat(idFromInput), beforeInput);
+
+	const res2 = await post(idFromSettings, { mode: "retry" });
+	const chat2 = chatStore.getChat(res2.id)!;
+	assert.equal(chat2.settings?.practice?.source, "Mixed");
+	assert.deepEqual(openProblemsOf(chat2.messages)[0]?.input, native);
+	assert.deepEqual(chatStore.getChat(idFromSettings), beforeSettings);
+
+	assert.throws(
+		() => createConfiguredChat("Fresh mistakes", "practice", undefined, { ...defaultPractice, source: "Repeat mistakes" }, undefined),
+		SessionOptionsError,
+	);
+});
+
+test("historical problem without modelSolution allows Practice this skill but disables and rejects Retry", async () => {
+	const historical = { statement: "Which is even?", mode: "recall" };
+	const id = graded(["parity"], historical);
+	const report = readPracticeReport(id).report;
+	assert.equal(report.items[0]?.canPractice, true);
+	assert.equal(report.items[0]?.canRetry, false);
+	assert.deepEqual(report.next, { action: "practice", key: report.items[0]!.key, minutes: 10 });
+
+	const practiceRes = await post(id, { mode: "practice" });
+	const practiceChat = chatStore.getChat(practiceRes.id)!;
+	assert.deepEqual(practiceChat.learningContext?.competencyIds, ["parity"]);
+	assert.match(practiceRes.openingPrompt, /Even and odd/);
+
+	const count = chatStore.listChats().length;
+	await post(id, { mode: "retry" }, 409);
+	assert.equal(chatStore.listChats().length, count);
 });

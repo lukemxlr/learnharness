@@ -1,4 +1,4 @@
-import type { NoteSnapshot, NoteStorage } from "./storage.ts";
+import type { NoteSnapshot, NoteStorage, SaveResult } from "./storage.ts";
 
 export const AUTOSAVE_MS = 500;
 export const CONFLICT_MESSAGE = "This note changed outside this editor. Your text is still here, but it was not saved.";
@@ -66,13 +66,13 @@ export class NoteDocument {
     if (!this.listeners.size && !this.loading && !this.writing && !this.reloading && !this.cancelTimer && !this.dirty) this.idle();
   }
 
-  observe(listener: Listener): () => void {
+  observe(listener: Listener, options?: { flushOnClose?: boolean }): () => void {
     this.listeners.add(listener);
     listener(this.state());
     if (!this.error) void this.load().catch(() => {});
     return () => {
       if (!this.listeners.delete(listener)) return;
-      if (this.dirty && this.error?.kind !== "conflict") void this.flush().catch(() => {});
+      if (options?.flushOnClose !== false && this.dirty && !this.error) void this.flush().catch(() => {});
       this.maybeIdle();
     };
   }
@@ -120,6 +120,26 @@ export class NoteDocument {
     return this.flush();
   }
 
+  private async drain(): Promise<void> {
+    if (this.text === null) await this.load();
+    while (this.requested) {
+      this.signal.throwIfAborted();
+      const captured = this.requested;
+      const text = captured.text!; // A successful load materializes any queued append first.
+      let result: SaveResult;
+      try { result = await this.storage.save(this.id, text, this.revision); }
+      catch (error) { this.error = { kind: "save", message: message(error) }; throw error; }
+      if (result.status === "conflict") {
+        this.error = { kind: "conflict", message: CONFLICT_MESSAGE };
+        throw new Error(CONFLICT_MESSAGE);
+      }
+      this.revision = result.revision;
+      this.saved = captured.version;
+      if (this.requested === captured || this.requested?.version === this.saved) this.requested = null;
+      this.error = null;
+    }
+  }
+
   flush(): Promise<void> {
     this.cancelTimer?.();
     this.cancelTimer = null;
@@ -130,23 +150,7 @@ export class NoteDocument {
     if (this.writing) { this.publish(); return wait(this.writing); }
     const write = async () => {
       try {
-        if (this.text === null) await this.load();
-        while (this.requested) {
-          this.signal.throwIfAborted();
-          const captured = this.requested;
-          const text = captured.text!; // A successful load materializes any queued append first.
-          let result;
-          try { result = await this.storage.save(this.id, text, this.revision); }
-          catch (error) { this.error = { kind: "save", message: message(error) }; throw error; }
-          if (result.status === "conflict") {
-            this.error = { kind: "conflict", message: CONFLICT_MESSAGE };
-            throw new Error(CONFLICT_MESSAGE);
-          }
-          this.revision = result.revision;
-          this.saved = captured.version;
-          if (this.requested === captured || this.requested?.version === this.saved) this.requested = null;
-          this.error = null;
-        }
+        await this.drain();
       } finally {
         this.writing = null;
         this.publish();
@@ -161,6 +165,57 @@ export class NoteDocument {
     // dismissal callback even initial dispatch is best-effort, not a drain.
     start();
     return wait(job);
+  }
+
+  async replace(expected: string, next: string): Promise<void> {
+    this.signal.throwIfAborted();
+    while (this.writing) await this.writing.catch(() => {});
+    this.signal.throwIfAborted();
+    if (this.error?.kind === "conflict") { this.publish(); throw new Error(this.error.message); }
+    if (this.text === null || this.text !== expected) throw new Error("Notes changed. Reopen the comparison.");
+    if (next === expected && !this.dirty) return;
+    this.cancelTimer?.();
+    this.cancelTimer = null;
+    const startVersion = this.version;
+    let stale: Error | null = null;
+    const write = async () => {
+      try {
+        let result: SaveResult;
+        try { result = await this.storage.save(this.id, next, this.revision); }
+        catch (error) {
+          if (this.dirty) this.error = { kind: "save", message: message(error) };
+          throw error;
+        }
+        if (result.status === "conflict") {
+          this.error = { kind: "conflict", message: CONFLICT_MESSAGE };
+          throw new Error(CONFLICT_MESSAGE);
+        }
+        this.revision = result.revision;
+        this.error = null;
+        if (this.version === startVersion) {
+          this.text = next;
+          this.version++;
+          this.saved = this.version;
+          if (this.requested && this.requested.version <= startVersion) this.requested = null;
+        } else {
+          // A concurrent edit/append arrived while the proposal was saving;
+          // keep the learner's text and save it against the new revision.
+          stale = new Error("Notes changed. Reopen the comparison.");
+        }
+        await this.drain();
+      } finally {
+        this.writing = null;
+        this.publish();
+        this.maybeIdle();
+      }
+    };
+    let start!: () => void;
+    const job = new Promise<void>((resolve, reject) => { start = () => { void write().then(resolve, reject); }; });
+    this.writing = job;
+    this.publish();
+    start();
+    await job;
+    if (stale) throw stale;
   }
 
   async loadSaved(draft: string): Promise<void> {

@@ -43,7 +43,7 @@ export function SideVisualActions({ chatId, source, open }: {
 		const part = ref.current?.previousElementSibling;
 		if (!part) return;
 		const scan = () => setItems(Array.from(part.querySelectorAll<Visual>(
-			'[data-testid="visual-svg"] img, [data-testid="image-card"] img, [data-streamdown="mermaid"] > div > svg'
+			':is([data-testid="visual-svg"], [data-testid="image-card"], [data-testid="submitted-images"]) img, [data-streamdown="mermaid"] > div > svg'
 		)));
 		scan();
 		const observer = new MutationObserver(scan);

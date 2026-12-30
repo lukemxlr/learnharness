@@ -2,7 +2,7 @@
 
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowRight, CornerDownLeft, MessageCircleQuestion, Mic, Square } from "lucide-react";
-import { actionForBinding, collectCitations, serializeCitation, eventBinding, isAntigravitySideContinuationUnavailable, SIDE_QUOTE_MAX_CHARS, SIDE_QUESTION_MAX_CHARS, type TextSelector, type TutorCitation } from "@/src/core";
+import { actionForBinding, collectCitations, serializeCitation, eventBinding, isAntigravitySideContinuationUnavailable, SIDE_QUOTE_MAX_CHARS, SIDE_QUESTION_MAX_CHARS, sideQuestionBefore, type TextSelector, type TutorCitation } from "@/src/core";
 import { SessionStarter } from "./start-session";
 import { rmsToMeter, type DictationPhase } from "./dictation";
 import { CitationActionsContext } from "./citation-chip";
@@ -85,7 +85,7 @@ function AnswerActions({ state, index, chatId, segmentText, onReview, onLesson, 
 	const [starter] = useState(() => new SessionStarter());
 	const [starting, setStarting] = useState(false);
 	const [error, setError] = useState("");
-	const question = state.messages[index - 1];
+	const question = sideQuestionBefore(state.messages, index);
 	const link = question?.quoteCitations?.[0];
 	const origin = segmentText || "Lesson step";
 	const text = question?.text || "Side question";

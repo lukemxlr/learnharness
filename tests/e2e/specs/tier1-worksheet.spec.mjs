@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
 import { bootStack, composerInput, loginApi, loginBrowser, prepareStack, tutorRequests } from "../helpers/e2e-session.mjs";
-import { closeDrawingPad, drawCanvasStroke, getCanvasSnapshot, openDrawingPad } from "../helpers/drawing-pad.mjs";
+import { addDrawingToAnswer, closeDrawingPad, drawCanvasStroke, getCanvasSnapshot, openDrawingPad } from "../helpers/drawing-pad.mjs";
 
 test.setTimeout(240_000);
 
@@ -62,6 +62,170 @@ async function startWorksheetSession(page, baseUrl, prompt, { count = 3, viewMod
 	await composerInput(page).fill(prompt);
 	await page.getByRole("button", { name: "Send", exact: true }).click();
 }
+
+const photo = {
+	name: "foreign-photo.png",
+	mimeType: "image/png",
+	buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64"),
+};
+
+async function openBatchFixture(page) {
+	const stack = await bootStack({
+		mockOptions: {
+			customAction(body, _images, latestText) {
+				if (isMetadataRequest(body)) return null;
+				if (latestText.includes("[B07_FILES]")) return makeThreeWorksheetCalls();
+				return { kind: "text", chunks: ["Answers received."] };
+			},
+		},
+	});
+	try {
+		await loginBrowser(page, stack.baseUrl);
+		await startWorksheetSession(page, stack.baseUrl, "[B07_FILES]");
+		await expect(page.getByTestId("worksheet-item-ws_p3")).toBeVisible({ timeout: 30_000 });
+		return stack;
+	} catch (error) {
+		await stack.cleanup();
+		throw error;
+	}
+}
+
+test("B07: restored snapshots send once, including unfocused problems, and stale opt-out preserves unrelated files", async ({ page }) => {
+	const stack = await openBatchFixture(page);
+	try {
+		const dock = page.getByTestId("practice-dock");
+		const ids = [];
+		for (const n of [1, 2, 3]) {
+			await page.getByTestId(`worksheet-item-ws_p${n}`).click();
+			await expect(dock).toHaveAttribute("data-problem", `ws_p${n}`);
+			await dock.getByTestId("practice-thinking-field").locator('[contenteditable="true"]').fill(`Answer ${n}`);
+			await drawCanvasStroke(page, await openDrawingPad(page), { points: [[0.2, n / 5], [0.8, n / 5]] });
+			const upload = page.waitForResponse("**/api/attachments");
+			await addDrawingToAnswer(page);
+			ids.push((await (await upload).json()).id);
+			await expect(dock.getByTestId("staged-attachment-item")).toHaveCount(1);
+		}
+		await drawCanvasStroke(page, await openDrawingPad(page), { points: [[0.5, 0.2], [0.5, 0.8]] });
+		await closeDrawingPad(page);
+		await dock.getByTestId("practice-attach-input").setInputFiles(photo);
+		await expect(dock.getByTestId("staged-attachment-item")).toHaveCount(2);
+		await page.getByTestId("worksheet-item-ws_p1").click();
+		await expect(dock).toHaveAttribute("data-problem", "ws_p1");
+		await page.reload();
+		await expect(dock).toHaveAttribute("data-problem", "ws_p1", { timeout: 30_000 });
+		await expect(dock.getByTestId("submission-sheet-status")).toContainText("Staged");
+		await page.getByTestId("worksheet-batch-open-btn").click();
+		const toggle = n => page.getByTestId(`batch-sheet-toggle-ws_p${n}`);
+		await expect(toggle(1)).toContainText("Staged");
+		await toggle(1).click();
+		await expect(toggle(1)).toContainText("Excluded");
+		await toggle(1).click();
+		await expect(toggle(2)).toContainText("Staged");
+		await expect(toggle(3)).toContainText(/newer ink/);
+		await toggle(3).click();
+		await expect(toggle(3)).toContainText("Excluded");
+		const post = page.waitForResponse(r => r.url().endsWith("/api/chat") && r.request().method() === "POST");
+		await page.getByTestId("worksheet-batch-confirm-btn").click();
+		const response = await post;
+		expect(response.ok()).toBe(true);
+		const { items } = response.request().postDataJSON().input;
+		expect(items.map(item => item.problemCallId)).toEqual(["ws_p1", "ws_p2", "ws_p3"]);
+		for (const item of items) expect(item.images ?? []).toHaveLength(0);
+		expect(items[0].attachments.map(a => a.id)).toEqual([ids[0]]);
+		expect(items[1].attachments.map(a => a.id)).toEqual([ids[1]]);
+		expect(items[2].attachments.map(a => a.filename)).toEqual([photo.name]);
+	} finally {
+		await stack.cleanup();
+	}
+});
+
+test("B07: lost batch acknowledgement preserves snapshot exclusion on reload and individual resend", async ({ page }) => {
+	test.setTimeout(180_000);
+	const stack = await openBatchFixture(page);
+	try {
+		const dock = page.getByTestId("practice-dock");
+		await page.getByTestId("worksheet-item-ws_p1").click();
+		await expect(dock).toHaveAttribute("data-problem", "ws_p1");
+		await dock.getByTestId("practice-thinking-field").locator('[contenteditable="true"]').fill("My answer");
+		await drawCanvasStroke(page, await openDrawingPad(page), { points: [[0.2, 0.3], [0.8, 0.3]] });
+		await addDrawingToAnswer(page);
+		await expect(dock.getByTestId("staged-attachment-item")).toHaveCount(1);
+		await dock.getByTestId("practice-attach-input").setInputFiles(photo);
+		await expect(dock.getByTestId("staged-attachment-item")).toHaveCount(2);
+		await drawCanvasStroke(page, await openDrawingPad(page), { points: [[0.4, 0.1], [0.4, 0.6]] });
+		await addDrawingToAnswer(page);
+		await expect(dock.getByTestId("staged-attachment-item")).toHaveCount(3);
+		await page.getByTestId("worksheet-batch-open-btn").click();
+		await page.getByTestId("batch-sheet-toggle-ws_p1").click();
+		await expect(page.getByTestId("batch-sheet-toggle-ws_p1")).toContainText("Excluded");
+		let status;
+		await page.route("**/api/chat", async route => {
+			const response = await route.fetch();
+			status = response.status();
+			await route.abort("connectionreset");
+		}, { times: 1 });
+		const lost = page.waitForEvent("requestfailed", req => req.url().endsWith("/api/chat"));
+		await page.getByTestId("worksheet-batch-confirm-btn").click();
+		const original = (await lost).postDataJSON().input.items[0];
+		expect(status).toBe(200);
+		expect(original.attachments.map(a => a.filename)).toEqual([photo.name]);
+		const before = (await tutorRequests(stack.mock)).length;
+		await page.reload();
+		await page.getByTestId("worksheet-item-ws_p1").click();
+		await expect(dock.getByTestId("staged-attachment-item")).toHaveCount(3);
+		const resent = page.waitForResponse(r => r.url().endsWith("/api/chat") && r.request().method() === "POST");
+		await dock.getByTestId("practice-send").click();
+		const response = await resent;
+		const input = response.request().postDataJSON().input;
+		expect(input.type).toBe("thinking");
+		expect(input.attemptId).toBe(original.attemptId);
+		expect(input.attachments).toEqual(original.attachments);
+		expect(input.images ?? []).toHaveLength(0);
+		expect(await response.text()).toContain('"type":"turn-settled"');
+		expect((await tutorRequests(stack.mock)).length).toBe(before);
+		await expect(dock.getByTestId("staged-attachment-item")).toHaveCount(2);
+	} finally {
+		await stack.cleanup();
+	}
+});
+
+test("B07: unfinished and failed uploads block selected problems across focus changes and keep drafts", async ({ page }) => {
+	const stack = await openBatchFixture(page);
+	let release;
+	const hold = new Promise(resolve => { release = resolve; });
+	try {
+		const dock = page.getByTestId("practice-dock");
+		const field = dock.getByTestId("practice-thinking-field").locator('[contenteditable="true"]');
+		await page.getByTestId("worksheet-item-ws_p1").click();
+		await field.fill("Keep my answer");
+		await page.route("**/api/attachments", async route => {
+			await hold;
+			await route.fulfill({ status: 503, json: { error: "Synthetic failure" } });
+		});
+		const upload = page.waitForRequest("**/api/attachments");
+		await dock.getByTestId("practice-attach-input").setInputFiles(photo);
+		await upload;
+		await page.getByTestId("worksheet-item-ws_p2").click();
+		await expect(dock).toHaveAttribute("data-problem", "ws_p2");
+		await field.fill("Other answer");
+		await page.getByTestId("worksheet-batch-open-btn").click();
+		const dialog = page.getByTestId("worksheet-batch-dialog");
+		const confirm = dialog.getByTestId("worksheet-batch-confirm-btn");
+		await expect(dialog).toContainText("Upload in progress");
+		await expect(confirm).toBeDisabled();
+		release();
+		await expect(dialog).toContainText("Upload failed");
+		await expect(confirm).toBeDisabled();
+		await dialog.getByTestId("batch-check-ws_p1").uncheck();
+		await expect(confirm).toBeEnabled();
+		await dialog.getByRole("button", { name: "Cancel" }).click();
+		await page.getByTestId("worksheet-item-ws_p1").click();
+		await expect(field).toHaveText("Keep my answer");
+	} finally {
+		release();
+		await stack.cleanup();
+	}
+});
 
 test("B07: Single <-> Worksheet shares problems, keeps per-problem drafts & Drawing Pad sheets isolated, and solves in free order", async ({ page }) => {
 	const stack = await bootStack({
@@ -169,6 +333,7 @@ test("B07: Single <-> Worksheet shares problems, keeps per-problem drafts & Draw
 
 test("B07: adaptive remaining list protects started work while adapting untouched problems", async ({ page }) => {
 	let rejectedP1Attempt = false;
+	let rejectedHardAttempt = false;
 	const stack = await bootStack({
 		mockOptions: {
 			customAction(body, _images, latestText) {
@@ -176,7 +341,8 @@ test("B07: adaptive remaining list protects started work while adapting untouche
 				if (latestText.includes("[B07_ADAPTIVE]")) {
 					return makeThreeWorksheetCalls();
 				}
-				if (latestText.includes("P3 solution = 15") && !latestText.includes("Concluded.")) {
+				const serialized = JSON.stringify(body);
+				if (latestText.includes("P3 solution = 15") && !serialized.includes("conc_p3_adapt")) {
 					return {
 						kind: "tool_calls",
 						calls: [
@@ -198,11 +364,24 @@ test("B07: adaptive remaining list protects started work while adapting untouche
 								arguments: {
 									replacesProblemCallId: "ws_p1",
 									statement: "SHOULD_NEVER_REPLACE_STARTED_P1",
-									difficulty: "Hard",
+									difficulty: "Medium",
 									mode: "composition",
 									source: "New",
 									format: "Calculation",
 									modelSolution: "0",
+								},
+							},
+							{
+								id: "ws_p2_unapproved_hard",
+								name: "problem",
+								arguments: {
+									replacesProblemCallId: "ws_p2",
+									statement: "SHOULD_NEVER_BYPASS_LEVEL_CONSENT",
+									difficulty: "Hard",
+									mode: "composition",
+									source: "New",
+									format: "Calculation",
+									modelSolution: "99",
 								},
 							},
 							{
@@ -211,7 +390,7 @@ test("B07: adaptive remaining list protects started work while adapting untouche
 								arguments: {
 									replacesProblemCallId: "ws_p2",
 									statement: "Adapted P2: Compute 40 + 2.",
-									difficulty: "Hard",
+									difficulty: "Medium",
 									mode: "composition",
 									source: "New",
 									format: "Calculation",
@@ -221,9 +400,14 @@ test("B07: adaptive remaining list protects started work while adapting untouche
 						],
 					};
 				}
-				if (latestText.includes("Cannot adaptively replace a problem the learner has already started.")) {
+				if (serialized.includes("Cannot adaptively replace a problem the learner has already started.")) {
 					rejectedP1Attempt = true;
-					return { kind: "text", chunks: ["Evaluated P3, kept started P1 intact, and adapted untouched P2."] };
+				}
+				if (serialized.includes("Set difficulty to Medium and match the problem to that level.")) {
+					rejectedHardAttempt = true;
+				}
+				if (rejectedP1Attempt && rejectedHardAttempt) {
+					return { kind: "text", chunks: ["Evaluated P3, kept started P1 intact, held approved difficulty, and adapted untouched P2."] };
 				}
 				if (latestText.includes("Concluded.")) {
 					return { kind: "text", chunks: ["Evaluated P3."] };
@@ -260,8 +444,10 @@ test("B07: adaptive remaining list protects started work while adapting untouche
 		await expect(worksheet.getByTestId("worksheet-item-ws_p2_adapted")).toContainText("Adapted P2: Compute 40 + 2.", { timeout: 25_000 });
 		await expect(worksheet.getByTestId("worksheet-adapted-ws_p2_adapted")).toBeVisible();
 		await expect(worksheet).not.toContainText("SHOULD_NEVER_REPLACE_STARTED_P1");
+		await expect(worksheet).not.toContainText("SHOULD_NEVER_BYPASS_LEVEL_CONSENT");
 		await expect(worksheet.getByTestId("worksheet-item-ws_p1")).toContainText("Compute 3 + 4.");
 		expect(rejectedP1Attempt).toBe(true);
+		expect(rejectedHardAttempt).toBe(true);
 
 		await worksheet.getByTestId("worksheet-item-ws_p1").click();
 		await expect(field).toHaveText("My started draft on P1");
@@ -373,6 +559,7 @@ test("B07: batch submission honors B05 sheet opt-out, preserves unchecked drafts
 		const batchPayload = batchRes.request().postDataJSON();
 		expect(batchPayload.input.type).toBe("thinking-batch");
 		expect(typeof batchPayload.input.batchId).toBe("string");
+		expect(batchPayload.input.items.every(item => !!item.attemptId)).toBe(true);
 		expect(batchPayload.input.items.map((i) => i.problemCallId)).toEqual(["ws_p1", "ws_p2"]);
 		expect(batchPayload.input.items[0].images).toHaveLength(1);
 		expect(batchPayload.input.items[1].images ?? []).toHaveLength(0);
@@ -382,6 +569,16 @@ test("B07: batch submission honors B05 sheet opt-out, preserves unchecked drafts
 		const retryBtn = page.getByRole("button", { name: "Retry" });
 		await expect(retryBtn).toBeVisible({ timeout: 25_000 });
 		await expect(worksheet).toContainText("1/3 done");
+
+		// Replaying the saved second answer through the individual dock must
+		// acknowledge it without starting the failed tutor turn again.
+		const replay = await fetch(`${stack.baseUrl}/api/chat`, {
+			method: "POST",
+			headers: { "Content-Type": "application/json", Cookie: cookie },
+			body: JSON.stringify({ ...batchPayload, input: { type: "thinking", ...batchPayload.input.items[1] } }),
+		});
+		expect(replay.status).toBe(200);
+		expect(await replay.text()).toContain('"type":"turn-settled"');
 
 		// Click Retry -> concludes P2 without duplicating P1.
 		await retryBtn.click();

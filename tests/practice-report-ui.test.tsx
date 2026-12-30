@@ -154,3 +154,56 @@ test("comparison must not adopt a newer saved note over the basis of an unsaved 
 	await assert.rejects(client.load("older", "original"), /note changed/);
 	assert.equal((await client.load("older", "other tab")).revision, "new");
 });
+
+test("dialog renders only available resume, retry and practice actions per item", async t => {
+	const dom = parseHTML("<html><body><main></main></body></html>");
+	const restore = installModalDom(dom);
+	const globals = {
+		window: dom.window, self: dom.window, document: dom.document, HTMLElement: dom.window.HTMLElement,
+		Element: dom.window.Element, Event: dom.window.Event, IS_REACT_ACT_ENVIRONMENT: true,
+	};
+	const previous = Object.getOwnPropertyDescriptors(globalThis);
+	Object.assign(globalThis, globals);
+	const root = createRoot(document.querySelector("main")!);
+	t.after(async () => {
+		await act(async () => root.unmount());
+		await new Promise(resolve => setTimeout(resolve, 10));
+		for (const key of Object.keys(globals)) {
+			if (previous[key]) Object.defineProperty(globalThis, key, previous[key]);
+			else Reflect.deleteProperty(globalThis, key);
+		}
+		restore();
+	});
+	const blockedParked: PracticeReportItem = {
+		...problem, key: "k1", index: 1, problemCallId: "p1", status: "parked", group: "open",
+		canResume: false, canRetry: true, canPractice: false,
+	};
+	const nonRetryableOpen: PracticeReportItem = {
+		...problem, key: "k2", index: 2, problemCallId: "p2", status: "open", group: "open",
+		canResume: true, canRetry: false, canPractice: true,
+	};
+	t.mock.method(globalThis, "fetch", async () => Response.json({
+		report: {
+			items: [blockedParked, nonRetryableOpen],
+			priorityKey: null,
+			next: { action: "resume", key: "k2", minutes: 5 },
+			strengths: [],
+			difficulties: [],
+			counts: {},
+			total: 2,
+		},
+		revision: "v",
+		review: { note: "", markedKeys: [] },
+	}));
+	await act(async () => root.render(<InteractionLayersProvider>
+		<PracticeReportDialog open chatId="here" navigate={() => {}} onOpenChange={() => {}} onResume={async () => {}} />
+	</InteractionLayersProvider>));
+	const item1 = document.querySelector('[data-testid="report-item-1"]')!;
+	const item2 = document.querySelector('[data-testid="report-item-2"]')!;
+	assert.equal(Boolean(item1.querySelector('[data-testid="report-resume"]')), false);
+	assert.equal(Boolean(item1.querySelector('[data-testid="report-retry"]')), true);
+	assert.equal(Boolean(item1.querySelector('[data-testid="report-practice"]')), false);
+	assert.equal(Boolean(item2.querySelector('[data-testid="report-resume"]')), true);
+	assert.equal(Boolean(item2.querySelector('[data-testid="report-retry"]')), false);
+	assert.equal(Boolean(item2.querySelector('[data-testid="report-practice"]')), true);
+});

@@ -18,6 +18,7 @@ const {
 	dismissAppends,
 	inputAppends,
 	modelSolutionForConclude,
+	newThinkingMessage,
 	openProblemsOf,
 	parseChatInput,
 	parsePracticeConfig,
@@ -162,6 +163,7 @@ describe("B07 multi-problem worksheet core model, gate, batch idempotency, and e
 		assert.equal(activeProblemOf(msgs, false, "p1")?.toolCallId, "p1");
 
 		// Gate requires explicit problemCallId when >1 problem is open
+		msgs.push(newThinkingMessage("p3", "x = 4"));
 		const gate = createPracticeGate({
 			chatId: "c-ws",
 			chatStore: { getChat: () => ({ messages: msgs, kind: "practice", settings: { practice: { count: 3, difficulty: "Adaptive", source: "New", formats: ["Calculation"], viewMode: "worksheet" } } }) },
@@ -186,6 +188,8 @@ describe("B07 multi-problem worksheet core model, gate, batch idempotency, and e
 		});
 		assert.notEqual(ok3.isError, true);
 		assert.deepEqual((ok3.details as { problemCallId?: string })?.problemCallId, "p3");
+		const unsubmitted = { problemCallId: "p1", outcome: "solved", verdict: "Done", rung: "R0", missClass: null, retest: false } as const;
+		assert.equal((await concludeTool(gate).execute("c-p1", unsubmitted)).isError, true, "p3's submission cannot grade p1");
 
 		// Double conclude on p3 must be rejected
 		const dup3 = await concludeTool(gate).execute("c-p3-dup", {
@@ -200,6 +204,8 @@ describe("B07 multi-problem worksheet core model, gate, batch idempotency, and e
 
 		// Transcript folds resolve p3's exact modelSolution and keep p1, p2 open
 		const afterConclude3 = [...msgs, ...concludeMessage("c-p3", "p3", "solved", "msg-c3")];
+		const next = createPracticeGate({ chatId: "c-ws", chatStore: { getChat: () => ({ messages: afterConclude3 }) } });
+		assert.equal((await concludeTool(next).execute("c-p1-next", unsubmitted)).isError, true, "p1 still has no answer next turn");
 		assert.equal(modelSolutionForConclude(afterConclude3, "c-p3"), "x = 4");
 		assert.equal(problemInputForConclude(afterConclude3, "c-p3")?.statement, "Solve x^2 = 16 (x > 0)");
 		assert.deepEqual(openProblemsOf(afterConclude3).map(o => o.toolCallId), ["p1", "p2"]);
@@ -222,9 +228,9 @@ describe("B07 multi-problem worksheet core model, gate, batch idempotency, and e
 
 	it("protects started/drafted problems from adaptive replacement while allowing adaptive replacement of untouched open problems", async () => {
 		const base = poseBatch([
-			{ id: "p1", statement: "Problem 1", solution: "1" },
-			{ id: "p2", statement: "Problem 2 (started)", solution: "2" },
-			{ id: "p3", statement: "Problem 3 (untouched)", solution: "3" },
+			{ id: "p1", statement: "Problem 1", solution: "1", difficulty: "Easy" },
+			{ id: "p2", statement: "Problem 2 (started)", solution: "2", difficulty: "Easy" },
+			{ id: "p3", statement: "Problem 3 (untouched)", solution: "3", difficulty: "Easy" },
 		]);
 		const occ1 = openProblemsOf(base)[0]!.occurrence;
 		const submitP1 = inputAppends(
@@ -255,25 +261,37 @@ describe("B07 multi-problem worksheet core model, gate, batch idempotency, and e
 			statement: "Replacement for started P2",
 			modelSolution: "2b",
 			mode: "composition",
-			difficulty: "Hard",
+			difficulty: "Easy",
 			source: "New",
 			format: "Calculation",
 			replacesProblemCallId: "p2",
 		});
 		assert.equal(rejectP2.isError, true, "protected/started problem must never be adaptively replaced");
 
-		// Replacing untouched p3 succeeds in Adaptive mode
-		const okP3 = await problemTool(adaptiveGate).execute("p3-new", {
-			statement: "Harder Problem 3",
+		const replacement = {
+			statement: "Alternative Problem 3",
 			modelSolution: "3b",
 			mode: "composition",
-			difficulty: "Hard",
 			source: "New",
 			format: "Calculation",
 			replacesProblemCallId: "p3",
-		});
+		} as const;
+		const harder = await problemTool(adaptiveGate).execute("p3-hard", { ...replacement, difficulty: "Hard" });
+		assert.equal(harder.isError, true, "adaptive replacement cannot change level without consent");
+		const okP3 = await problemTool(adaptiveGate).execute("p3-new", { ...replacement, difficulty: "Easy" });
 		assert.notEqual(okP3.isError, true);
 		assert.equal((okP3.details as { replacesProblemCallId?: string })?.replacesProblemCallId, "p3");
+
+		const accepted: LhMessage = {
+			role: "custom", id: "accept", timestamp: 4000, customType: "practice-action", display: false,
+			content: "", details: { type: "accept", problemCallId: "p1" },
+		};
+		const approved = createPracticeGate({
+			chatId: "c-adapt",
+			chatStore: { getChat: () => ({ messages: [...afterSub, accepted], settings: { practice: adaptiveGate.config } }) },
+		});
+		assert.equal(approved.progress?.level, "Medium");
+		assert.equal((await problemTool(approved).execute("p3-approved", { ...replacement, difficulty: "Medium" })).isError, undefined);
 
 		// Fixed difficulty must reject adaptive replacement
 		const fixedGate = createPracticeGate({
@@ -294,7 +312,7 @@ describe("B07 multi-problem worksheet core model, gate, batch idempotency, and e
 		// Record fold marks adapted item cleanly and keeps p2 intact
 		const afterAdapt = [
 			...afterSub,
-			...poseBatch([{ id: "p3-new", statement: "Harder Problem 3", solution: "3b", difficulty: "Hard", replacesProblemCallId: "p3" }], "msg-pose-adapt"),
+			...poseBatch([{ id: "p3-new", statement: replacement.statement, solution: "3b", difficulty: "Easy", replacesProblemCallId: "p3" }], "msg-pose-adapt"),
 		];
 		assert.deepEqual(openProblemsOf(afterAdapt).map(o => o.toolCallId), ["p2", "p3-new"]);
 		const prog = practiceProgress(afterAdapt, { count: 3, difficulty: "Adaptive", source: "New", formats: ["Calculation"], viewMode: "worksheet" });
@@ -610,7 +628,7 @@ describe("B07 multi-problem worksheet core model, gate, batch idempotency, and e
 			statement: "Wrong format",
 			modelSolution: "A",
 			mode: "recall",
-			difficulty: "Hard",
+			difficulty: "Medium",
 			source: "New",
 			format: "Single choice",
 			choices: ["A", "B"],

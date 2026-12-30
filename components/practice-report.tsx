@@ -216,11 +216,11 @@ function OpenReport({ chatId, onOpenChange, onResume, navigate }: PracticeReport
 								onClick={() => save({ markedKeys: marked ? view.review.markedKeys.filter(k => k !== item.key) : [...view.review.markedKeys, item.key] })}>
 								{marked ? "Remove from saved" : "Save for later"}
 							</button>
-							<button className={button} disabled={pending} data-testid="report-retry"
-								onClick={() => followUp(item.key, "retry")}>Retry this problem</button>
+							{(item.canRetry ?? true) && <button className={button} disabled={pending} data-testid="report-retry"
+								onClick={() => followUp(item.key, "retry")}>Retry this problem</button>}
 							{item.canPractice && <button className={button} disabled={pending} data-testid="report-practice"
 								onClick={() => followUp(item.key, "practice")}>Practice this skill</button>}
-							{item.status !== "concluded" && <button className={button} disabled={pending} data-testid="report-resume"
+							{(item.canResume ?? item.status !== "concluded") && <button className={button} disabled={pending} data-testid="report-resume"
 								onClick={() => canLeave() && void run(async () => { await onResume(item.key, view.lastMessageId); onOpenChange(false); })}>
 								{item.status === "parked" ? "Resume parked problem" : "Resume problem"}
 							</button>}

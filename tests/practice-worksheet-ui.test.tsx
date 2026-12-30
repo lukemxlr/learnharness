@@ -11,6 +11,47 @@ import { PracticeWorksheetView, WorksheetBatchDialog, PracticeViewToggle, Worksh
 import { SessionModel } from "../components/session-core.ts";
 import { defaultPractice, type LhMessage, type PracticeConfig, type WorksheetItem } from "../src/core/index.ts";
 import { installModalDom } from "./modal-dom.ts";
+import { worksheetSheetSelection } from "../components/practice-worksheet.tsx";
+
+it("selects just the staged drawing among restored files and keeps foreign attachments on opt-out", () => {
+	const ids = ["photo", "sheet"];
+	const describe = (ids: readonly string[]) => ids.includes("sheet")
+		? { label: "Drawing sheet", included: false, status: "Staged" }
+		: { label: "Drawing sheet", included: true };
+	const selected = worksheetSheetSelection(ids, describe);
+	assert.equal(selected.sheetIncluded, true);
+	assert.deepEqual(selected.sheetIds, ["sheet"]);
+	assert.deepEqual(selected.sendIds, ["photo", "sheet"]);
+	const excluded = worksheetSheetSelection(ids, describe, false);
+	assert.deepEqual(excluded.sendIds, ["photo"]);
+	assert.equal(excluded.sheetIncluded, false);
+});
+
+it("keeps the same latest snapshot and unrelated photo when retrying a batch individually", () => {
+	const ids = ["older", "photo", "latest"];
+	const describe = () => ({ label: "Drawing sheet", included: false, staleStagedAttachmentIds: ["older", "latest"] });
+	const files = ids.map(id => ({ id }));
+	const single = worksheetSheetSelection(ids, describe);
+	const batch = worksheetSheetSelection(ids, describe, true);
+	assert.deepEqual(single.select(files), [{ id: "photo" }, { id: "latest" }]);
+	assert.deepEqual(single.select(files), batch.select(files));
+	const retry = worksheetSheetSelection(ids, describe, undefined, ["older", "latest"]);
+	assert.deepEqual(retry.select(files), [{ id: "photo" }]);
+	assert.equal(retry.sheetIncluded, false);
+	const beforePluginRestore = worksheetSheetSelection(ids, () => undefined, undefined, ["older", "latest"]);
+	assert.deepEqual(beforePluginRestore.select(files), [{ id: "photo" }]);
+	assert.deepEqual(beforePluginRestore.sheetIds, ["older", "latest"]);
+	assert.deepEqual(worksheetSheetSelection(ids, describe, true, ["older", "latest"]).select(files), single.select(files));
+	assert.deepEqual(worksheetSheetSelection(ids, describe, undefined, ["older"]).select(files), single.select(files));
+});
+
+it("identifies an older staged snapshot even when newer ink is present", () => {
+	const describe = () => ({ label: "Drawing sheet", included: false, status: "Staged snapshot · newer ink on sheet", staleStagedAttachmentIds: ["old"] });
+	const selected = worksheetSheetSelection(["old", "photo"], describe);
+	assert.equal(selected.sheetIncluded, true);
+	assert.match(selected.sheetStatus!, /newer ink/);
+	assert.deepEqual(worksheetSheetSelection(["old", "photo"], describe, false).sendIds, ["photo"]);
+});
 
 describe("B07 Single/Worksheet UI, Batch Dialog, and SessionModel", () => {
 	let root: Root | null = null;
@@ -261,6 +302,13 @@ describe("B07 Single/Worksheet UI, Batch Dialog, and SessionModel", () => {
 			});
 		};
 
+		assert.ok(entries[0] && entries[1]);
+		await renderDialog([{ ...entries[0], uploadIssue: "Upload in progress" }, entries[1]]);
+		const submit = dom.document.querySelector('[data-testid="worksheet-batch-confirm-btn"]') as HTMLButtonElement;
+		assert.ok(submit.disabled);
+		assert.match(dom.document.body.textContent ?? "", /Upload in progress/);
+		await renderDialog([{ ...entries[0], checked: false, uploadIssue: "Upload in progress" }, entries[1]]);
+		assert.equal(submit.disabled, false);
 		await renderDialog(entries);
 		const dialog = dom.document.querySelector('[data-testid="worksheet-batch-dialog"]');
 		assert.ok(dialog, "expected batch confirmation dialog");

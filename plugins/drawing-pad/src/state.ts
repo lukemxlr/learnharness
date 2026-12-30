@@ -34,8 +34,7 @@ export interface Draft {
   excluded?: boolean;
   excludedSignature?: string;
   submittedSignature?: string;
-  stagedIds?: string[];
-  stagedSignature?: string;
+  staged?: Map<string, string | undefined>;
 }
 
 export interface SheetSubmissionState {
@@ -48,7 +47,6 @@ export interface SessionSheet {
   readonly id: string;
   readonly kind: "teaching" | "practice";
   readonly drafts: Map<string, Draft>;
-  readonly staged: Map<string, { attachmentIds: Set<string>; revision: number }>;
   activeQuestionKey?: string;
   tool: Tool;
   penColor: string;
@@ -82,6 +80,7 @@ interface PersistedDraft {
   submittedSignature?: string;
   stagedIds?: string[];
   stagedSignature?: string;
+  stagedSignatures?: Record<string, string | undefined>;
   updatedAt: number;
 }
 
@@ -185,6 +184,13 @@ function parsePersistedDraft(raw: string | null): PersistedDraft | undefined {
     const stagedIds = Array.isArray(parsed.stagedIds) && parsed.stagedIds.every(v => typeof v === "string")
       ? [...parsed.stagedIds] : undefined;
     const stagedSignature = typeof parsed.stagedSignature === "string" ? parsed.stagedSignature : undefined;
+    const signatures = parsed.stagedSignatures as Record<string, unknown> | undefined;
+    // Older drafts only knew the last capture. Keep ownership of earlier
+    // attachments without claiming they represent that same drawing.
+    const stagedSignatures = stagedIds?.length ? Object.fromEntries(stagedIds.map(id => {
+      const signature = signatures?.[id];
+      return [id, typeof signature === "string" ? signature : id === stagedIds.at(-1) ? stagedSignature : undefined];
+    })) : undefined;
     return {
       version: 1,
       strokes: parsed.strokes,
@@ -197,7 +203,7 @@ function parsePersistedDraft(raw: string | null): PersistedDraft | undefined {
       ...(excludedSignature !== undefined ? { excludedSignature } : {}),
       ...(submittedSignature !== undefined ? { submittedSignature } : {}),
       ...(stagedIds?.length ? { stagedIds } : {}),
-      ...(stagedSignature !== undefined ? { stagedSignature } : {}),
+      ...(stagedSignatures ? { stagedSignatures } : {}),
       updatedAt,
     };
   } catch {
@@ -220,7 +226,7 @@ function savePersistedDraft(draft: Draft): void {
   if (!storage) return;
   const key = draftStorageKey(draft.sessionId, draft.questionKey);
   try {
-    if (!hasMeaningfulState(draft)) {
+    if (!draft.staged?.size && !hasMeaningfulState(draft)) {
       storage.removeItem(key);
       return;
     }
@@ -235,8 +241,10 @@ function savePersistedDraft(draft: Draft): void {
       ...(draft.excluded ? { excluded: true } : {}),
       ...(draft.excludedSignature ? { excludedSignature: draft.excludedSignature } : {}),
       ...(draft.submittedSignature ? { submittedSignature: draft.submittedSignature } : {}),
-      ...(draft.stagedIds?.length ? { stagedIds: draft.stagedIds } : {}),
-      ...(draft.stagedSignature ? { stagedSignature: draft.stagedSignature } : {}),
+      ...(draft.staged?.size ? {
+        stagedIds: [...draft.staged.keys()],
+        stagedSignatures: Object.fromEntries(draft.staged),
+      } : {}),
       updatedAt: Date.now(),
     };
     storage.setItem(key, JSON.stringify(payload));
@@ -315,7 +323,6 @@ export class Sheets {
         id,
         kind,
         drafts: new Map(),
-        staged: new Map(),
         tool: "pen",
         penColor: "auto",
         strokeWidth: DEFAULT_STROKE_WIDTH,
@@ -349,8 +356,9 @@ export class Sheets {
       ...(persisted.excluded ? { excluded: true } : {}),
       ...(persisted.excludedSignature ? { excludedSignature: persisted.excludedSignature } : {}),
       ...(persisted.submittedSignature ? { submittedSignature: persisted.submittedSignature } : {}),
-      ...(persisted.stagedIds?.length ? { stagedIds: [...persisted.stagedIds] } : {}),
-      ...(persisted.stagedSignature ? { stagedSignature: persisted.stagedSignature } : {}),
+      ...(persisted.stagedIds?.length ? {
+        staged: new Map(persisted.stagedIds.map(id => [id, persisted.stagedSignatures?.[id]] as const)),
+      } : {}),
     };
     state.drafts.set(questionKey, draft);
     return draft;
@@ -438,8 +446,6 @@ export class Sheets {
       excluded: saved.excluded,
       excludedSignature: saved.excludedSignature,
       submittedSignature: saved.submittedSignature,
-      stagedIds: saved.stagedIds ? [...saved.stagedIds] : undefined,
-      stagedSignature: saved.stagedSignature,
       beforeClear: undo ? saved.beforeClear : { ...current, afterClear: undefined },
       afterClear: undo ? { ...current, beforeClear: undefined } : saved.afterClear,
     };
@@ -500,12 +506,11 @@ export class Sheets {
       excluded: false,
       excludedSignature: undefined,
       submittedSignature: undefined,
-      stagedIds: undefined,
-      stagedSignature: undefined,
     };
     state.drafts.set(draft.questionKey, next);
-    state.staged.delete(draft.questionKey);
-    removePersistedDraft(state.id, draft.questionKey);
+    // Clear affects ink only. A snapshot already in the tray is still a sheet.
+    if (next.staged?.size) savePersistedDraft(next);
+    else removePersistedDraft(state.id, draft.questionKey);
     this.publish("ink");
   }
 
@@ -573,38 +578,33 @@ export class Sheets {
 
   markStaged({ session, draft }: Capture, attachmentId: string): void {
     const current = session.drafts.get(draft.questionKey);
-    if (current?.id !== draft.id || current.revision !== draft.revision) return;
-    const previous = session.staged.get(draft.questionKey);
-    const attachmentIds = previous?.revision === draft.revision ? previous.attachmentIds : new Set<string>();
-    attachmentIds.add(attachmentId);
-    session.staged.set(draft.questionKey, { attachmentIds, revision: draft.revision });
+    if (current?.id !== draft.id) return;
+    current.staged ??= new Map();
+    current.staged.set(attachmentId, this.inkOnlySignature(draft));
     current.excluded = false;
     current.excludedSignature = undefined;
-    current.stagedIds = [...attachmentIds];
-    current.stagedSignature = this.inkOnlySignature(current);
     savePersistedDraft(current);
     this.publish("sheet");
   }
 
   submissionStatus(state: SessionSheet, questionKey: string, stagedAttachmentIds?: readonly string[]): SheetSubmissionState | undefined {
     const draft = this.peekDraft(state, questionKey);
-    if (!draft || !draft.hasInk) return undefined;
+    if (!draft) return undefined;
     const sig = this.inkOnlySignature(draft);
-    const knownStaged = new Set<string>([
-      ...(draft.stagedIds ?? []),
-      ...(state.staged.get(questionKey)?.attachmentIds ?? []),
-    ]);
-    const activeStaged = stagedAttachmentIds ? stagedAttachmentIds.filter(id => knownStaged.has(id)) : [];
+    const activeStaged = stagedAttachmentIds?.filter(id => draft.staged?.has(id)) ?? [];
     if (activeStaged.length > 0) {
-      if (draft.stagedSignature === sig) {
+      if (!draft.hasInk || activeStaged.every(id => draft.staged?.get(id) === sig)) {
         return { included: false, status: "Staged" };
       }
       return {
         included: false,
-        status: "Staged snapshot · newer ink on sheet",
+        status: draft.staged?.get(activeStaged.at(-1)!) === sig
+          ? "Staged snapshots · latest matches sheet"
+          : "Staged snapshot · newer ink on sheet",
         staleStagedAttachmentIds: activeStaged,
       };
     }
+    if (!draft.hasInk) return undefined;
     if (draft.excluded) {
       const newer = !!draft.excludedSignature && draft.excludedSignature !== sig;
       return { included: false, status: newer ? "Excluded · newer ink" : "Excluded" };
@@ -624,9 +624,7 @@ export class Sheets {
       draft.excluded = false;
       draft.excludedSignature = undefined;
       if (draft.submittedSignature === sig) draft.submittedSignature = undefined;
-      draft.stagedIds = undefined;
-      draft.stagedSignature = undefined;
-      state.staged.delete(questionKey);
+      draft.staged = undefined;
     } else {
       draft.excluded = true;
       draft.excludedSignature = sig;
@@ -637,30 +635,13 @@ export class Sheets {
 
   markStagedRemoved(state: SessionSheet, questionKey: string, attachmentId: string, remainingStagedIds?: readonly string[]): void {
     const draft = this.peekDraft(state, questionKey);
-    if (!draft) return;
-    const inMemory = state.staged.get(questionKey);
-    const hadInMemory = inMemory?.attachmentIds.has(attachmentId) ?? false;
-    const hadPersisted = draft.stagedIds?.includes(attachmentId) ?? false;
-    if (!hadInMemory && !hadPersisted) return;
-    if (inMemory) {
-      inMemory.attachmentIds.delete(attachmentId);
-      if (inMemory.attachmentIds.size === 0) state.staged.delete(questionKey);
+    if (!draft?.staged?.delete(attachmentId)) return;
+    if (remainingStagedIds) {
+      for (const id of draft.staged.keys()) if (!remainingStagedIds.includes(id)) draft.staged.delete(id);
     }
-    const nextStagedIds = (draft.stagedIds ?? []).filter(id => id !== attachmentId);
-    const stillActive = remainingStagedIds
-      ? nextStagedIds.filter(id => remainingStagedIds.includes(id))
-      : nextStagedIds;
-    const clearStaged = stillActive.length === 0;
-    if (clearStaged) {
-      state.staged.delete(questionKey);
-      draft.stagedIds = undefined;
-      draft.stagedSignature = undefined;
-      if (draft.hasInk) {
-        draft.excluded = true;
-        draft.excludedSignature = this.inkOnlySignature(draft);
-      }
-    } else {
-      draft.stagedIds = nextStagedIds;
+    if (!draft.staged.size && draft.hasInk) {
+      draft.excluded = true;
+      draft.excludedSignature = this.inkOnlySignature(draft);
     }
     savePersistedDraft(draft);
     this.publish("sheet");
@@ -682,7 +663,6 @@ export class Sheets {
     }
     if (this.inkOnlySignature(current) === capturedInkSig) {
       state.drafts.delete(questionKey);
-      state.staged.delete(questionKey);
       removePersistedDraft(sessionId, questionKey);
       this.publish("sheet");
       return;
@@ -728,33 +708,15 @@ export class Sheets {
     if (!state || !attachmentIds.length) return;
     // Hydrate the targeted draft so staged attachments submitted after reload are still recognized.
     this.peekDraft(state, questionKey);
-    const idSet = new Set(attachmentIds);
-    const keys = new Set<string>([...state.staged.keys(), ...state.drafts.keys()]);
     let changed = false;
-    for (const key of keys) {
+    for (const [key, draft] of state.drafts) {
       if (state.kind === "practice" && key !== questionKey) continue;
-      const draft = state.drafts.get(key);
-      const mem = state.staged.get(key);
-      const matchedMem = mem ? [...mem.attachmentIds].some(id => idSet.has(id)) : false;
-      const matchedPersisted = draft?.stagedIds?.some(id => idSet.has(id)) ?? false;
-      if (!matchedMem && !matchedPersisted) continue;
-      const matchedSignature = draft?.stagedSignature ?? (draft && mem && draft.revision === mem.revision ? this.inkOnlySignature(draft) : undefined);
-      if (mem) {
-        for (const id of idSet) mem.attachmentIds.delete(id);
-        if (mem.attachmentIds.size === 0) state.staged.delete(key);
-      }
-      if (!draft) {
-        changed = true;
-        continue;
-      }
-      const remainingPersisted = (draft.stagedIds ?? []).filter(id => !idSet.has(id));
-      if (remainingPersisted.length === 0) {
-        draft.stagedIds = undefined;
-        draft.stagedSignature = undefined;
-        state.staged.delete(key);
-      } else {
-        draft.stagedIds = remainingPersisted;
-      }
+      const staged = draft.staged;
+      if (!staged?.size) continue;
+      const matched = attachmentIds.filter(id => staged.has(id));
+      if (!matched.length) continue;
+      const matchedSignature = staged.get(matched.at(-1)!);
+      for (const id of matched) staged.delete(id);
       if (state.kind === "practice") {
         // Keep the live practice board editable and record the submitted signature
         // so unchanged ink shows "Already sent" while newer ink becomes "Updated".
@@ -765,7 +727,6 @@ export class Sheets {
         changed = true;
       } else if (matchedSignature && this.inkOnlySignature(draft) === matchedSignature) {
         state.drafts.delete(key);
-        state.staged.delete(key);
         removePersistedDraft(sessionId, key);
         changed = true;
       } else {
@@ -791,7 +752,6 @@ export class Sheets {
       if (parked.includes(key)) continue;
       removePersistedDraft(state.id, key);
       state.drafts.delete(key);
-      state.staged.delete(key);
     }
     state.tool = "pen";
     this.newProblem(state);

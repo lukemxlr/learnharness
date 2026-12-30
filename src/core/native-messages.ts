@@ -395,7 +395,7 @@ export function newThinkingMessage(
 	text: string,
 	images?: readonly ImageContent[],
 	attachments?: readonly AttachmentRef[],
-	meta?: { worksheet?: boolean; batchId?: string; protectedProblemIds?: readonly string[] },
+	meta?: { worksheet?: boolean; batchId?: string; attemptId?: string; protectedProblemIds?: readonly string[] },
 ): LhMarkerMessage {
 	const header = meta?.batchId || meta?.worksheet ? `${THINKING_LABEL} (${problemCallId})` : THINKING_LABEL;
 	return {
@@ -410,6 +410,7 @@ export function newThinkingMessage(
 			...(images?.length ? { images: images.map(image => ({ ...image })) } : {}),
 			...(attachments?.length ? { attachments: attachments.map(a => ({ ...a })) } : {}),
 			...(meta?.batchId ? { batchId: meta.batchId } : {}),
+			...(meta?.attemptId ? { attemptId: meta.attemptId } : {}),
 			...(meta?.protectedProblemIds?.length ? { protectedProblemIds: [...new Set(meta.protectedProblemIds)] } : {}),
 		},
 		timestamp: Date.now(),

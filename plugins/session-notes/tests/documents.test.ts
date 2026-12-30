@@ -175,3 +175,25 @@ test("a read failure does not turn a closed-panel append into a write against a 
   assert.deepEqual(f.writes, [{ id: "teach", text: "actual source\n\nkept selection", expected: "base" }]);
   panel.close();
 });
+
+test("closing an observer after a save failure does not trigger a silent background write", async () => {
+  const f = fixture();
+  const panel = f.mount("teach"); await turn();
+  let fail = true;
+  f.setSave(async () => { if (fail) { fail = false; throw new Error("offline"); } });
+  panel.note.edit("unsaved draft");
+  await assert.rejects(panel.note.flush(), /offline/);
+  assert.equal(f.writes.length, 1);
+  assert.equal(panel.state().error?.kind, "save");
+  panel.close(); await turn();
+  assert.equal(f.writes.length, 1, "closing after a save failure must not silently retry");
+  const reopened = f.mount("teach");
+  assert.equal(reopened.state().text, "unsaved draft");
+  assert.equal(reopened.state().dirty, true);
+  assert.equal(reopened.state().error?.kind, "save");
+  await reopened.note.flush();
+  assert.equal(f.writes.length, 2);
+  assert.equal(reopened.state().dirty, false);
+  assert.equal(reopened.state().error, null);
+  reopened.close();
+});

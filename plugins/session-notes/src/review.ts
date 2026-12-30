@@ -14,7 +14,12 @@ export function sections(text: string): Section[] {
     const start = node.position?.start.offset;
     const end = node.position?.end.offset;
     if (start === undefined || end === undefined) continue;
-    if (node.type === "html" && readPassage(node.value)) { heading = undefined; continue; }
+    if (node.type === "html" && readPassage(node.value)) {
+      const last = result.at(-1);
+      if (last) last.end = end;
+      heading = undefined;
+      continue;
+    }
     if (heading && node.type !== "heading") {
       heading.end = end;
       heading.text = text.slice(heading.start, end);
@@ -29,7 +34,10 @@ export function sections(text: string): Section[] {
 
 export function revise(current: string, original: string, part: Section | undefined, proposal: string) {
   if (current !== original) throw new Error("Notes changed. Reopen the comparison.");
-  return part ? original.slice(0, part.start) + proposal + original.slice(part.end) : appendParagraph(original, proposal);
+  if (!part) return appendParagraph(original, proposal);
+  const after = original.slice(part.end);
+  const body = proposal.endsWith("\n") && /^(?:\r\n|\n|\r)/.test(after) ? proposal.slice(0, -1) : proposal;
+  return original.slice(0, part.start) + body + after;
 }
 
 export function reviewAnswer(ui: PluginUi, note: NoteDocument, selection: PluginSelection, answer: string) {
@@ -61,15 +69,35 @@ export function reviewAnswer(ui: PluginUi, note: NoteDocument, selection: Plugin
     let parts: Section[] = [];
     let current: DocumentState;
     let accepted = false;
+    let failure: string | null = null;
+    const render = (state: DocumentState) => {
+      const stale = state.text !== original;
+      status.textContent = state.error?.message ?? failure ?? (accepted ? "Saving…" : stale ? "Notes changed. Reopen the comparison."
+        : original === null ? "Loading…" : "Only this section will change. A lesson link will be included.");
+      apply.update({ disabled: accepted || !!state.error || state.reloading || original === null || stale });
+    };
     target.onchange = () => { mine.value = parts[target.selectedIndex - 1]?.text ?? ""; };
     const apply = ui.mountButton(body, { label: "Accept suggestion", disabled: true, async onClick() {
       if (accepted || signal.aborted || current.error || current.reloading || original === null || current.text !== original) return;
       const proposal = passageMarkdown({ ...selection, markdown: answer });
       const next = revise(current.text, original, parts[target.selectedIndex - 1], proposal);
       accepted = true;
-      note.edit(next);
-      try { await note.flush(); dialog.dispose(); }
-      catch { if (!signal.aborted) status.textContent = "Could not save. Open Notes to recover your draft."; }
+      failure = null;
+      render(current);
+      try {
+        await note.replace(original, next);
+        if (!signal.aborted) dialog.dispose();
+      } catch (error) {
+        accepted = false;
+        if (!signal.aborted) {
+          failure = current.text !== original
+            ? "Notes changed. Reopen the comparison."
+            : current.error
+              ? "Could not save. Open Notes to recover your draft."
+              : `Could not save: ${error instanceof Error ? error.message : String(error)}`;
+          render(current);
+        }
+      }
     } }, { signal });
     ui.mountButton(body, { label: "Dismiss", variant: "outline", onClick: () => dialog.dispose() }, { signal });
     const off = note.observe(state => {
@@ -79,11 +107,8 @@ export function reviewAnswer(ui: PluginUi, note: NoteDocument, selection: Plugin
         parts = sections(original);
         parts.forEach((part, i) => option((i + 1) + ". " + part.text.slice(0, 64)));
       }
-      const stale = state.text !== original;
-      status.textContent = state.error?.message ?? (accepted ? "Saving…" : stale ? "Notes changed. Reopen the comparison."
-        : original === null ? "Loading…" : "Only this section will change. A lesson link will be included.");
-      apply.update({ disabled: accepted || !!state.error || state.reloading || original === null || stale });
-    });
+      render(state);
+    }, { flushOnClose: false });
     return () => { off(); body.remove(); };
   } }, { signal: selection.signal });
 }

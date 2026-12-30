@@ -114,6 +114,7 @@ export interface PracticeToolContext {
 export interface PracticeGate {
 	problemActive: boolean;
 	openProblems?: Set<string>;
+	submittedProblems?: ReadonlySet<string>;
 	concludedProblems?: Set<string>;
 	protectedProblems?: Set<string>;
 	maxOpenProblems?: number;
@@ -145,7 +146,11 @@ export function createPracticeGate(ctx: PracticeToolContext): PracticeGate {
 	const record = ctx.chatStore.getChat(ctx.chatId);
 	const last = record?.messages.at(-1);
 	const config = record ? sessionPractice(record.messages, record.settings?.practice) : undefined;
-	const progress = record ? practiceProgress(record.messages, record.settings?.practice) : undefined;
+	// Only the answer observer resolves unambiguous native and matching plugin submissions.
+	const submittedProblems = new Set<string>();
+	const progress = record ? practiceProgress(record.messages, record.settings?.practice, undefined, (id, _message, event) => {
+		if (event === "answer") submittedProblems.add(id);
+	}) : undefined;
 	const openList = record ? openProblemsOf(record.messages) : [];
 	const openProblems = new Set(openList.map(entry => entry.toolCallId));
 	const concludedProblems = new Set(progress?.concludedProblemIds ?? []);
@@ -169,13 +174,14 @@ export function createPracticeGate(ctx: PracticeToolContext): PracticeGate {
 	const maxOpenProblems = populatingWorksheet
 		? Math.min(MAX_WORKSHEET_OPEN, remainingGoal, openProblems.size + requestedPopulateCount)
 		: Math.max(1, openProblems.size);
-	const supportOnly = Boolean(progress?.help || progress?.anyHelp || progress?.interimPending);
+	const supportOnly = Boolean(progress?.help || progress?.anyHelp || progress?.interimPending || progress?.interimRetry);
 	return {
 		config,
 		progress,
 		supportOnly,
 		problemActive: openProblems.size > 0,
 		openProblems,
+		submittedProblems,
 		concludedProblems,
 		protectedProblems,
 		maxOpenProblems,
@@ -280,7 +286,7 @@ export function admitPracticeProblem(
 		return invalidInputResult(toolName, ["Replace the unclear problem with a different example."]);
 	if (gate.config && gate.progress) {
 		const { level, format } = gate.progress;
-		if (level && !replacesId && input.difficulty !== level)
+		if (level && input.difficulty !== level)
 			return invalidInputResult(toolName, ["Set difficulty to " + level + " and match the problem to that level."]);
 		if (!levels.some(l => l === input.difficulty))
 			return invalidInputResult(toolName, ["Invalid difficulty."]);
@@ -401,6 +407,9 @@ export function concludeTool(gate: PracticeGate): AgentTool<typeof concludeInput
 			const targetId = explicitId ?? [...openProblems][0]!;
 			if (concludedProblems.has(targetId) || !openProblems.has(targetId)) {
 				return invalidInputResult("conclude", [`problem ${targetId} is not open or was already concluded`]);
+			}
+			if (!(targetId === "__active__" && !gate.submittedProblems) && !gate.submittedProblems?.has(targetId)) {
+				return invalidInputResult("conclude", [`Wait for the learner to submit an answer to problem ${targetId}.`]);
 			}
 			openProblems.delete(targetId);
 			if (targetId !== "__active__") concludedProblems.add(targetId);
