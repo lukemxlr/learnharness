@@ -189,6 +189,17 @@ function hydrateChatRecord(db: DatabaseSync, row: ChatRow): PersistedChatRecord 
 	return record;
 }
 
+/** Read within the caller's existing SQLite snapshot. */
+export function readChatInTransaction(db: DatabaseSync, id: string): StoredChatRecord | null {
+	const row = readChatRow(db, id);
+	if (!row) return null;
+	try {
+		return hydrateChatRecord(db, row);
+	} catch {
+		return null;
+	}
+}
+
 export function createSqliteChatStore(dataDir?: string): ChatStore {
 	function createChat(
 		title: string,
@@ -253,11 +264,7 @@ export function createSqliteChatStore(dataDir?: string): ChatStore {
 			// Header, messages and image snapshots must share one SQLite read
 			// snapshot; otherwise a second connection can commit a delete or
 			// message update between our individual SELECTs.
-			return withAppReadTransaction((db) => {
-				const row = readChatRow(db, id);
-				if (!row) return null;
-				return hydrateChatRecord(db, row);
-			}, dataDir);
+			return withAppReadTransaction((db) => readChatInTransaction(db, id), dataDir);
 		} catch {
 			return null;
 		}
@@ -516,6 +523,7 @@ export function createSqliteChatStore(dataDir?: string): ChatStore {
 			const result = db.prepare("DELETE FROM chats WHERE id = ?").run(id);
 			deleteKvKey(db, `${AGY_RESUME_PREFIX}${id}`);
 			deleteKvKey(db, `${AGY_SIDE_RESUME_PREFIX}${id}`);
+			deleteKvKey(db, `practice_review:${id}`);
 			return Number(result.changes) > 0;
 		}, dataDir);
 
