@@ -46,7 +46,15 @@ export interface BackupSnapshotMeta {
 	includesLibrary?: boolean;
 }
 
+export interface BackupFolderStatus {
+	name: string;
+	last?: string;
+	failedId?: string;
+	invalid?: boolean;
+}
+
 export interface BackupListResponse {
+	folder?: BackupFolderStatus;
 	plan?: BackupPlan;
 	privacy?: {
 		dataDir: string;

@@ -1343,6 +1343,9 @@ let downloadedUpdate = false;
 let installing = null;
 let backupRequestId = 0;
 function backupBeforeUpdate(child) {
+	return requestBackupOperation(child, { type: "lh:backup-before-update" }, "lh:backup-result");
+}
+function requestBackupOperation(child, message, responseType) {
 	if (!child?.connected) return Promise.resolve(false);
 	return new Promise(resolve => {
 		const id = ++backupRequestId;
@@ -1354,12 +1357,12 @@ function backupBeforeUpdate(child) {
 		};
 		const failed = () => finish(false);
 		const receive = msg => {
-			if (msg?.type === "lh:backup-result" && msg.id === id) finish(msg.ok === true);
+			if (msg?.type === responseType && msg.id === id) finish(msg.ok === true);
 		};
 		const timer = setTimeout(failed, 10 * 60 * 1000);
 		child.on("message", receive);
 		child.once("exit", failed);
-		try { child.send({ type: "lh:backup-before-update", id }, err => { if (err) failed(); }); }
+		try { child.send({ ...message, id }, err => { if (err) failed(); }); }
 		catch { failed(); }
 	});
 }
@@ -1714,6 +1717,18 @@ async function main() {
 		ipcMain.handle("lh:subscriptions:web-browser", async (event, action) => {
 			if (!devUrl || !trustedAppWindows.has(BrowserWindow.fromWebContents(event.sender)) || !trustedSender(event, getAllowedOrigin(url), BrowserWindow)) throw new Error("Untrusted development request.");
 			await openWebSubscriptionBrowser(action, getAllowedOrigin(url), { openExternal: (target) => shell.openExternal(target) });
+		});
+
+		ipcMain.handle("lh:backup:folder", async (event, action) => {
+			const origin = getAllowedOrigin(url);
+			const child = serverProcess;
+			if (!child?.connected || !trustedAppWindows.has(BrowserWindow.fromWebContents(event.sender)) ||
+				!trustedSender(event, origin, BrowserWindow) || !["choose", "disable"].includes(action)) return false;
+			const folder = action === "choose" ? await pickAttachmentPath(event, "folder", {
+				BrowserWindow, dialog, trustedAppWindows, origin,
+			}) : null;
+			if (action === "choose" && !folder) return true;
+			return requestBackupOperation(child, { type: "lh:backup-folder", folder }, "lh:folder-result");
 		});
 
 		ipcMain.handle("lh:attachment:pick", (event, mode) => pickAttachmentPath(event, mode, {

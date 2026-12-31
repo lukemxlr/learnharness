@@ -4,6 +4,7 @@ import { describe, it } from "node:test";
 import { runInNewContext } from "node:vm";
 
 interface PathBridge {
+	backupFolder: { choose(...args: unknown[]): Promise<boolean>; disable(): Promise<boolean> };
 	platform: string;
 	getPathForFile(file: unknown): string;
 	chooseAttachmentFolder(...args: unknown[]): Promise<string | null>;
@@ -76,7 +77,7 @@ describe("path-only preload bridge", () => {
 	it("adds just the narrow path resolver to the explicit surface, without exposing Electron or filesystem APIs", () => {
 		const f = fixture(() => "");
 		assert.deepEqual(Object.keys(f.bridge).sort(), [
-			"changeServerUrl", "chatgpt", "checkForUpdates", "chooseAttachmentFolder", "dismissStartupMessage", "expandWindow", "getPathForFile", "getUpdateState", "getZoom",
+			"backupFolder", "changeServerUrl", "chatgpt", "checkForUpdates", "chooseAttachmentFolder", "dismissStartupMessage", "expandWindow", "getPathForFile", "getUpdateState", "getZoom",
 			"installUpdate", "onOpenSettings", "onUpdateStatus", "onZoom", "platform", "setAppearance", "subscriptions", "takeStartupMessage", "uiPreferences",
 		]);
 		assert.equal(f.bridge.platform, "darwin");
@@ -84,6 +85,13 @@ describe("path-only preload bridge", () => {
 			assert.equal(Object.hasOwn(f.bridge, name), false, name);
 		}
 		assert.notEqual(f.bridge.getPathForFile, f.electron.webUtils.getPathForFile, "webUtils itself is not exposed");
+	});
+
+	it("backup folder selection never forwards renderer paths", async () => {
+		const f = fixture(() => "");
+		await f.bridge.backupFolder.choose("/private");
+		await f.bridge.backupFolder.disable();
+		assert.deepEqual(f.invoked, [["lh:backup:folder", "choose"], ["lh:backup:folder", "disable"]]);
 	});
 
 	it("folder picker invokes only its whitelisted mode, never forwarding renderer options", async () => {

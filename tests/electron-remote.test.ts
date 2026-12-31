@@ -308,6 +308,7 @@ describe("electron remote & setup preloads + static HTML CSP", () => {
 		for (const forbidden of [
 			"getPathForFile",
 			"chooseAttachmentFolder",
+			"backupFolder",
 			"chatgpt",
 			"subscriptions",
 			"subscriptionTransport",
@@ -577,6 +578,7 @@ describe("electron/main.cjs remote isolation, dynamic origin, CSP, and reconnect
 				"lh:subscriptions:control",
 				"lh:subscriptions:web-browser",
 				"lh:attachment:pick",
+				"lh:backup:folder",
 			]) {
 				assert.equal(m.handleMap.has(forbiddenIpc), false, `remote mode must not register ${forbiddenIpc}`);
 			}

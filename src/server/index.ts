@@ -92,7 +92,7 @@ export { renderHtmlToPdfBuffer } from "./print-pdf.ts";
 export * from "./exam-sim.ts";
 export * from "./user-auth.ts";
 export * from "./backup-guards.ts";
-export { backupPlan, saveBackupPlan, runBackupPlan } from "./backup-plan.ts";
+export { backupPlan, saveBackupPlan, runBackupPlan, folderStatus, retryFolderCopy, manualFolderCopy } from "./backup-plan.ts";
 export * from "./backups-v2.ts";
 export { assertProfileAdmitsOperation, assertProfileReady } from "../store/sqlite/profile-lock.ts";
 export {

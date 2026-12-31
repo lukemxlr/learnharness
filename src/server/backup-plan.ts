@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { PATHS } from "../../config.ts";
+import { configureFolder, copyToFolder, folderStatus } from "./backup-folder.ts";
+export { folderStatus };
 import type { BackupPlan, BackupFrequency } from "../core/contracts/backups.ts";
 import { writeFileAtomicSync } from "../store/atomic-write.ts";
 import { assertProfileWritable } from "../store/sqlite/profile-lock.ts";
@@ -103,6 +105,26 @@ export function saveBackupPlan(raw: unknown, dir = PATHS.data, now = new Date())
 		return plan;
 	});
 }
+export function setBackupFolder(folder: string | null, dir = PATHS.data) {
+	return serial(dir, async () => configureFolder(folder, dir));
+}
+
+export function retryFolderCopy(id: string, dir = PATHS.data) {
+	return serial(dir, async () => {
+		if (!id || folderStatus(dir)?.failedId !== id) throw new TypeError("No matching failed copy");
+		await copyToFolder(id, dir);
+	});
+}
+
+async function optionalCopy(id: string, dir: string) {
+	// A second destination must never invalidate a committed local backup.
+	await copyToFolder(id, dir).catch(() => console.warn("[backup] Folder copy failed."));
+}
+
+export function manualFolderCopy(id: string, dir = PATHS.data) {
+	return serial(dir, () => optionalCopy(id, dir));
+}
+
 export function runBackupPlan(trigger: "timer" | "retry" | "pre-update", dir = PATHS.data, now = new Date()) {
 	return serial(dir, async () => {
 		let plan: BackupPlan | undefined;
@@ -127,6 +149,7 @@ export function runBackupPlan(trigger: "timer" | "retry" | "pre-update", dir = P
 				delete plan.error;
 			}
 			store(dir, plan);
+			await optionalCopy(result.id, dir);
 			return result;
 		} catch (error) {
 			const message =
@@ -155,7 +178,15 @@ export function startBackupPlan() {
 	runtime.__lhBackupTimer = setInterval(tick, 15 * 60 * 1000);
 	runtime.__lhBackupTimer.unref();
 	process.on("message", (msg: unknown) => {
-		const request = msg as { type?: string; id?: number } | null;
+		const request = msg as { type?: string; id?: number; folder?: unknown } | null;
+		if (request?.type === "lh:backup-folder" && Number.isSafeInteger(request.id)) {
+			const reply = (ok: boolean) => {
+				if (process.connected) process.send?.({ type: "lh:folder-result", id: request.id, ok }, () => {});
+			};
+			if (request.folder !== null && typeof request.folder !== "string") return reply(false);
+			void setBackupFolder(request.folder).then(() => reply(true), () => reply(false));
+			return;
+		}
 		if (request?.type !== "lh:backup-before-update" || !Number.isSafeInteger(request.id)) return;
 		const reply = (ok: boolean) => {
 			if (process.connected) process.send?.({ type: "lh:backup-result", id: request.id, ok }, () => {});

@@ -154,6 +154,20 @@ export function BackupsAndMigrationSection() {
 		}
 	};
 
+	const configureFolder = async (action: "choose" | "disable") => {
+		setBusy("folder");
+		setError(null);
+		setNotice(null);
+		try {
+			if (!(await window.lh?.backupFolder?.[action]())) throw new Error();
+		} catch {
+			setError("Could not change the backup folder. Choose a writable folder outside the profile in the local desktop app.");
+		} finally {
+			await loadBackups();
+			setBusy(null);
+		}
+	};
+
 	const updatePlan = async (payload: object) => {
 		setBusy("schedule");
 		setError(null);
@@ -164,7 +178,7 @@ export function BackupsAndMigrationSection() {
 			});
 			const result = await response.json();
 			if (!response.ok) throw new Error(result.error);
-			setNotice(result.backup ? "Automatic backup completed." : "Backup schedule saved.");
+			setNotice(result.copied ? "Copy saved locally." : result.backup ? "Automatic backup completed." : "Backup schedule saved.");
 		} catch (err) {
 			setError(err instanceof Error ? err.message : "Could not update backups.");
 		} finally {
@@ -416,6 +430,34 @@ export function BackupsAndMigrationSection() {
 				{data.plan.error && <p role="alert" className="text-destructive">{data.plan.error}</p>}
 				{data.plan.updateError && <p role="alert" className="text-destructive">Update postponed. {data.plan.updateError}</p>}
 			</form>}
+			{data && (window.lh?.backupFolder || data.folder) && (
+				<section className="space-y-2 rounded-xl border p-4 text-sm" data-testid="backup-folder">
+					<h3 className="font-medium">Synced folder</h3>
+					<p className="text-xs text-muted-foreground">
+						Save an extra unencrypted copy of each manual, scheduled and pre-update backup.
+						Your sync app handles uploads. Copies stay in this folder until you remove them.
+					</p>
+					{data.folder?.name && <p className="break-all" role="status">
+						{data.folder.name} · {data.folder.last ? `Saved locally ${formatTimestamp(data.folder.last)}` : "No confirmed copy yet"}
+					</p>}
+					{data.folder?.invalid && <p role="alert">Folder settings unavailable. Choose the folder again on the desktop.</p>}
+					{data.folder?.failedId && <p role="alert" className="text-destructive">
+						{data.backups.some(b => b.id === data.folder?.failedId)
+							? "Folder copy failed. The local backup is safe. Check the folder and free space, then retry."
+							: "Folder copy failed. The original archive is no longer available. Create a new backup."}
+					</p>}
+					<div className="flex flex-wrap gap-2">
+						{window.lh?.backupFolder && <>
+							<Button disabled={!!busy} className="min-h-11" variant="outline" onClick={() => void configureFolder("choose")}>
+								{data.folder ? "Change folder" : "Choose folder"}
+							</Button>
+							{data.folder && <Button disabled={!!busy} className="min-h-11" variant="ghost" onClick={() => void configureFolder("disable")}>Stop copying</Button>}
+						</>}
+						{data.folder?.failedId && data.backups.some(b => b.id === data.folder?.failedId) &&
+							<Button disabled={!!busy} className="min-h-11" onClick={() => void updatePlan({ action: "retry-copy", id: data.folder?.failedId })}>Retry copy</Button>}
+					</div>
+				</section>
+			)}
 			<SettingsRow
 				label="Backups & Restore"
 				hint={

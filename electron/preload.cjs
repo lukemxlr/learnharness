@@ -50,6 +50,10 @@ contextBridge.exposeInMainWorld("lh", {
 	// uploads, copies, or DOM File IPC to main; sandbox/isolation stay on.
 	getPathForFile: (file) => webUtils.getPathForFile(file),
 	chooseAttachmentFolder: () => ipcRenderer.invoke("lh:attachment:pick", "folder"),
+	backupFolder: {
+		choose: () => ipcRenderer.invoke("lh:backup:folder", "choose"),
+		disable: () => ipcRenderer.invoke("lh:backup:folder", "disable"),
+	},
 	// Host-owned preferences only. Main checks the exact sender and key/codec.
 	uiPreferences: {
 		// One cached snapshot per renderer document, before any layout action.

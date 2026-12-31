@@ -9,6 +9,9 @@ import {
 	backupPlan,
 	saveBackupPlan,
 	runBackupPlan,
+	folderStatus,
+	retryFolderCopy,
+	manualFolderCopy,
 } from "@/src/server";
 
 export const dynamic = "force-dynamic";
@@ -18,7 +21,7 @@ export async function GET() {
 		const current = inspectDataDirCountsV2();
 		const backups = listBackupSnapshotsV2();
 		return NextResponse.json(
-			{ current, backups, privacy: privacySummary(), plan: backupPlan() },
+			{ current, backups, privacy: privacySummary(), plan: backupPlan(), folder: folderStatus() },
 			{ headers: { "Cache-Control": "no-store" } },
 		);
 	} catch (err) {
@@ -33,6 +36,10 @@ export async function PUT(request: Request) {
 	try {
 		assertProfileAdmitsOperation();
 		const body = await request.json().catch(() => null);
+		if (body?.action === "retry-copy") {
+			await retryFolderCopy(body.id);
+			return NextResponse.json({ copied: true });
+		}
 		if (body?.action === "run") return NextResponse.json({ backup: await runBackupPlan("retry") });
 		return NextResponse.json({ plan: await saveBackupPlan(body) });
 	} catch (error) {
@@ -61,6 +68,7 @@ export async function POST(request: Request) {
 			/* optional JSON body */
 		}
 		const backup = await createBackupSnapshotV2Async({ reason: "manual", label, includeLibrary });
+		await manualFolderCopy(backup.id);
 		return NextResponse.json({ backup }, { status: 201 });
 	} catch (err) {
 		return NextResponse.json(

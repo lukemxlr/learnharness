@@ -746,7 +746,7 @@ export const SETTINGS_CATALOG: readonly SettingsTargetEntry[] = [
 		label: "Automatic backups",
 		description: "Schedule daily, weekly or monthly backups and control retention.",
 		domTarget: "row-backup-plan",
-		keywords: ["schedule", "retention", "automatic backups", "zeitplan", "aufbewahrung", "automatische sicherungen"],
+		keywords: ["schedule", "retention", "automatic backups", "zeitplan", "aufbewahrung", "automatische sicherungen", "synced folder", "Cloud-Ordner", "OneDrive", "iCloud"],
 		questions: ["How do I schedule a backup?", "Wie plane ich automatische Sicherungen?"],
 	},
 	{
