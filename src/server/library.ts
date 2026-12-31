@@ -1849,7 +1849,9 @@ export function inspectLibraryStorageStats(dataDir: string = PATHS.data): {
 	libraryFolders: number;
 	libraryBytes: number;
 } {
-	const catalog = reconcileLibraryCatalog(dataDir);
+	// A backup inventory refresh must never repair a temporarily unavailable library
+	// into an empty catalog. The next export needs the original evidence.
+	const catalog = reconcileLibraryCatalog(dataDir, false);
 	let libraryFiles = 0;
 	let libraryFolders = 0;
 	let libraryBytes = 0;

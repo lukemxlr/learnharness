@@ -71,6 +71,28 @@ test("C07 skips first day, catches up once, preserves manual/safety copies and l
 			fault.mock.restore();
 		}
 	}
+	const { reconcileLibraryCatalog } = await import("../src/server/library.ts");
+	const { GET } = await import("../app/api/backups/route.ts");
+	assert.ok(reconcileLibraryCatalog(dir).entries.some((entry) => entry.relPath === "biology/notes.txt"));
+	const catalogFile = join(dir, "library", "catalog.json");
+	const catalog = fs.readFileSync(catalogFile);
+	const files = join(dir, "library", "files");
+	const offline = join(root, "offline");
+	fs.renameSync(files, offline);
+	try {
+		await assert.rejects(runBackupPlan("retry", dir), /directory is missing/);
+		const response = await GET();
+		assert.equal(response.status, 200);
+		assert.ok((await response.json()).plan.error);
+		assert.deepEqual(fs.readFileSync(catalogFile), catalog);
+		assert.equal(fs.existsSync(files), false);
+		await assert.rejects(runBackupPlan("retry", dir), /directory is missing/);
+		await assert.rejects(runBackupPlan("pre-update", dir), /directory is missing/);
+		assert.deepEqual(ids(), expected);
+	} finally {
+		if (fs.existsSync(files)) fs.rmdirSync(files);
+		fs.renameSync(offline, files);
+	}
 	const disk = t.mock.method(fs, "statfsSync", () => ({ bavail: 0, bsize: 4096 }));
 	try {
 		await assert.rejects(runBackupPlan("pre-update", dir), /ENOSPC/);
