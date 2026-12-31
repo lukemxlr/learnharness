@@ -31,6 +31,7 @@ import type {
 } from "../core/settings.ts";
 import { BACKGROUND_MODEL_ROLES, CACHE_RETENTIONS, COMPACTION_THRESHOLD_FLOOR, CUSTOM_MODEL_PIN_FLOOR, EXTRACTION_CHUNK_TOKENS_FLOOR, FEATURE_HINT_IDS, isFeatureHintId, isTranscriptMaxWidth, MODEL_SLOTS, TRANSCRIPT_WIDTH_MAX_REM, TRANSCRIPT_WIDTH_MIN_REM, type FeatureHintId } from "../core/settings.ts";
 import { MAX_FAVORITE_SETTINGS, MAX_RECENT_SETTINGS, type RecentSettingChange } from "../core/settings-catalog.ts";
+import { DISPLAY_CHOICES } from "../core/settings.ts";
 import { parseBackgroundPolicy, parseFavoriteModels } from "../core/background-policy.ts";
 import { WRITABLE_TOOL_KEYS } from "../core/pending.ts";
 import { isSearchEngineId, SEARCH_ENGINES } from "../core/search.ts";
@@ -355,6 +356,11 @@ export function parseAppearanceSettingsBody(body: unknown): SettingsBodyResult<A
 	const raw = asRecord(body);
 	if (!raw) return { ok: false, error: "Invalid JSON body" };
 	const settings: AppearanceSettings = {};
+	for (const [key, choices] of Object.entries(DISPLAY_CHOICES)) {
+		if (raw[key] === undefined) continue;
+		if (!choices.some(choice => choice === raw[key])) return { ok: false, error: "Invalid " + key };
+		Object.assign(settings, { [key]: raw[key] });
+	}
 	if (raw.theme !== undefined) {
 		if (!isThemeId(raw.theme)) return { ok: false, error: "theme must be a theme id (lowercase slug)" };
 		settings.theme = raw.theme;

@@ -224,6 +224,10 @@ export function resolveSettings(record: UserSettings | null): EffectiveSettings 
 			vision: resolveSlot(modelsSection.vision),
 		},
 		appearance: {
+			density: appearance.density ?? factoryAppearance.density,
+			paper: appearance.paper ?? factoryAppearance.paper,
+			contrast: appearance.contrast ?? factoryAppearance.contrast,
+			colorMode: appearance.colorMode ?? factoryAppearance.colorMode,
 			theme: appearance.theme ?? factoryAppearance.theme,
 			background: appearance.background ?? factoryAppearance.background,
 			colors: appearance.colors ?? factoryAppearance.colors,

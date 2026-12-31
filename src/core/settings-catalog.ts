@@ -215,6 +215,16 @@ export const SETTINGS_CATALOG: readonly SettingsTargetEntry[] = [
 
 	// ─── Appearance ────────────────────────────────────────────────────────────
 	{
+		id: "appearance.device",
+		section: "appearance",
+		sectionLabel: "Appearance",
+		label: "Device appearance",
+		description: "Set paper tint, contrast, density and system mode for this device or all devices.",
+		domTarget: "row-device-display",
+		keywords: ["ipad", "pc", "device", "paper", "density", "contrast", "gerät", "papierfarbe", "dichte", "kontrast"],
+		questions: ["How do I change only this device?", "Wie ändere ich die Darstellung auf dem iPad?"],
+	},
+	{
 		id: "appearance.theme",
 		section: "appearance",
 		sectionLabel: "Appearance",
@@ -1265,6 +1275,12 @@ export function diffChangedSettingIds(
 	check("study.exam-timer", prev?.learner?.defaultExamTimerVisibility, next.learner?.defaultExamTimerVisibility);
 
 	// Appearance
+	for (const key of ["paper", "density", "contrast", "colorMode"] as const) {
+		if (prev?.appearance?.[key] !== next.appearance?.[key]) {
+			check("appearance.device", prev?.appearance?.[key], next.appearance?.[key]);
+			break;
+		}
+	}
 	check("appearance.theme", prev?.appearance?.theme, next.appearance?.theme);
 	check(
 		"appearance.colors",

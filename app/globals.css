@@ -200,6 +200,8 @@ body {
    X - 2rem of content plus its own px-6 (3rem). Unset = Full: the calc is
    invalid at computed-value time and max-width falls back to none. */
 .lh-transcript-column {
+	background-color: var(--lh-paper, transparent);
+	padding-inline: var(--lh-reading-inset, 1.5rem);
 	max-width: calc(var(--lh-transcript-max) + 1rem);
 }
 

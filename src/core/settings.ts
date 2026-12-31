@@ -468,7 +468,18 @@ export interface MdRenderingSettings {
 }
 
 /** Appearance settings — theme, color overrides, type, markdown emphasis. */
+export const DISPLAY_CHOICES = {
+	density: ["compact", "normal", "spacious"],
+	contrast: ["normal", "high"],
+	paper: ["theme", "warm", "cool"],
+	colorMode: ["theme", "system"],
+} as const;
+
 export interface AppearanceSettings {
+	density?: "compact" | "normal" | "spacious";
+	contrast?: "normal" | "high";
+	paper?: "theme" | "warm" | "cool";
+	colorMode?: "theme" | "system";
 	/** The active theme id (core/themes.ts presets or a custom file under
 	 *  THEMES_DIR). Absent or gone = "default". The theme declares the
 	 *  mode (dark/light) — the old `mode`/`lightBackground` keys are no
@@ -622,6 +633,10 @@ export interface FactorySettings {
 	general: Required<Omit<GeneralSettings, "practiceDefaults" | "favoriteSettings" | "recentSettings">> & Pick<GeneralSettings, "practiceDefaults" | "favoriteSettings" | "recentSettings">;
 	dictation: Required<DictationSettings>;
 	appearance: {
+		density: NonNullable<AppearanceSettings["density"]>;
+		paper: NonNullable<AppearanceSettings["paper"]>;
+		contrast: NonNullable<AppearanceSettings["contrast"]>;
+		colorMode: NonNullable<AppearanceSettings["colorMode"]>;
 		theme: string;
 		background: string | null;
 		colors: AppearanceColorOverrides;
@@ -656,6 +671,10 @@ export const FACTORY_SETTINGS: FactorySettings = {
 	},
 	dictation: { language: "en" },
 	appearance: {
+		density: "normal",
+		paper: "theme",
+		contrast: "normal",
+		colorMode: "theme",
 		theme: "default",
 		background: null, // null = the active theme's background
 		colors: {}, // no overrides: every color is the theme's
@@ -966,8 +985,11 @@ function sanitizeMdRendering(raw: unknown): MdRenderingSettings {
 	return out;
 }
 
-function sanitizeAppearance(raw: Record<string, unknown>): AppearanceSettings {
+export function sanitizeAppearance(raw: Record<string, unknown>): AppearanceSettings {
 	const out: AppearanceSettings = {};
+	for (const [key, choices] of Object.entries(DISPLAY_CHOICES)) {
+		if (choices.some(choice => choice === raw[key])) Object.assign(out, { [key]: raw[key] });
+	}
 	// Theme wave (2026-11-04): `mode`/`lightBackground` (light-mode wave)
 	// are no longer read — the theme declares the mode. Dropped here like
 	// the graph's dead rungs; the next appearance write flushes them.

@@ -34,6 +34,7 @@ import {
 } from "react";
 import {
 	BUILTIN_THEMES,
+	DEVICE_APPEARANCE_KEY, readDeviceChanges, applyDeviceChanges, deviceChanges, type DeviceChanges,
 	effectiveColors,
 	FACTORY_SETTINGS,
 	resolveTheme,
@@ -48,6 +49,10 @@ import {
 export function resolveAppearance(delta: AppearanceSettings | undefined) {
 	const f = FACTORY_SETTINGS.appearance;
 	return {
+		density: delta?.density ?? "normal",
+		paper: delta?.paper ?? "theme",
+		contrast: delta?.contrast ?? "normal",
+		colorMode: delta?.colorMode ?? "theme",
 		theme: delta?.theme ?? f.theme,
 		background: delta?.background ?? f.background,
 		colors: delta?.colors ?? f.colors,
@@ -83,6 +88,16 @@ export function appearanceVars(
 	theme: Theme,
 ): Record<string, string> {
 	const vars: Record<string, string> = themeVars(effectiveColors(theme, a), theme.mode);
+	if (a.density !== "normal") {
+		vars["--lh-prose-leading"] = a.density === "compact" ? "1.35" : "1.8";
+		vars["--lh-reading-inset"] = a.density === "compact" ? "1rem" : "2rem";
+	}
+	if (a.paper !== "theme") vars["--lh-paper"] = `color-mix(in srgb, var(--background), ${a.paper === "warm" ? "#eeaa44" : "#569aea"} 10%)`;
+	if (a.contrast === "high") {
+		vars["--muted-foreground"] = vars["--foreground"]!;
+		vars["--border"] = "color-mix(in srgb, var(--foreground) 60%, var(--background))";
+		vars["--input"] = vars["--border"];
+	}
 	if (a.fontFamily !== null) {
 		const bundled = BUNDLED_READING_FONTS[a.fontFamily];
 		vars["--font-prose"] = `"${a.fontFamily}", ${bundled ? `${bundled}, ` : ""}var(--font-sans3), ui-sans-serif, system-ui, sans-serif`;
@@ -122,6 +137,9 @@ interface AppearanceContextValue {
 	appearance: ReturnType<typeof resolveAppearance>;
 	/** The raw record delta — what a section write composes onto. */
 	delta: AppearanceSettings | undefined;
+	hasLocal: boolean;
+	saveLocal: (next?: AppearanceSettings) => boolean;
+	systemDark: boolean;
 	/** The active theme's variant (the class on <html>). */
 	resolvedMode: RenderedMode;
 	/** The active theme (Default when the record's id is gone). */
@@ -141,6 +159,9 @@ const DEFAULT_CONTEXT_THEME = resolveTheme(undefined);
 const AppearanceContext = createContext<AppearanceContextValue>({
 	appearance: resolveAppearance(undefined),
 	delta: undefined,
+	hasLocal: false,
+	saveLocal: () => false,
+	systemDark: false,
 	resolvedMode: DEFAULT_CONTEXT_THEME.mode,
 	activeTheme: DEFAULT_CONTEXT_THEME,
 	colors: DEFAULT_CONTEXT_THEME.colors,
@@ -151,6 +172,12 @@ const AppearanceContext = createContext<AppearanceContextValue>({
 
 export function useAppearance() {
 	return useContext(AppearanceContext);
+}
+
+export function displayTheme(a: ReturnType<typeof resolveAppearance>, themes: Theme[], dark: boolean) {
+	const selected = resolveTheme(a.theme, themes.filter(t => !t.builtin));
+	if (a.colorMode !== "system" || selected.mode === (dark ? "dark" : "light")) return selected;
+	return BUILTIN_THEMES.find(t => t.mode === (dark ? "dark" : "light")) ?? selected;
 }
 
 export function AppearanceProvider({
@@ -164,15 +191,44 @@ export function AppearanceProvider({
 	/** The active theme the layout resolved (a custom one included). */
 	initialTheme: Theme;
 }) {
-	const [delta, setDelta] = useState<AppearanceSettings | undefined>(initialAppearance);
+	const [shared, setDelta] = useState<AppearanceSettings | undefined>(initialAppearance);
+	const [changes, setChanges] = useState<DeviceChanges>({});
+	const [systemDark, setSystemDark] = useState(initialTheme.mode === "dark");
+	useLayoutEffect(() => {
+		const refresh = () => {
+			try { setChanges(readDeviceChanges(window.localStorage.getItem(DEVICE_APPEARANCE_KEY))); }
+			catch { /* storage is optional */ }
+		};
+		const media = window.matchMedia?.("(prefers-color-scheme: dark)");
+		const sync = () => { if (media) setSystemDark(media.matches); };
+		refresh();
+		sync();
+		window.addEventListener("storage", refresh);
+		media?.addEventListener?.("change", sync);
+		return () => {
+			window.removeEventListener("storage", refresh);
+			media?.removeEventListener?.("change", sync);
+		};
+	}, []);
+	const saveLocal = useCallback((next?: AppearanceSettings) => {
+		const diff = next ? deviceChanges(shared, next) : {};
+		try {
+			if (Object.keys(diff).length) window.localStorage.setItem(DEVICE_APPEARANCE_KEY, JSON.stringify(diff));
+			else window.localStorage.removeItem(DEVICE_APPEARANCE_KEY);
+			setChanges(diff);
+			return true;
+		} catch { return false; }
+	}, [shared]);
+	const delta = useMemo(() => applyDeviceChanges(shared, changes), [shared, changes]);
+	const hasLocal = Object.keys(changes).length > 0;
 	const [themes, setThemes] = useState<Theme[]>(() =>
 		initialTheme.builtin ? [...BUILTIN_THEMES] : [...BUILTIN_THEMES, initialTheme],
 	);
 	const appliedRef = useRef<string>("");
 	const appearance = useMemo(() => resolveAppearance(delta), [delta]);
 	const activeTheme = useMemo(
-		() => resolveTheme(appearance.theme, themes.filter((t) => !t.builtin)),
-		[appearance.theme, themes],
+		() => displayTheme(appearance, themes, systemDark),
+		[appearance, themes, systemDark],
 	);
 	const mode = activeTheme.mode;
 	const colors = useMemo(() => effectiveColors(activeTheme, appearance), [activeTheme, appearance]);
@@ -248,8 +304,8 @@ export function AppearanceProvider({
 	}, []);
 
 	const value = useMemo(
-		() => ({ appearance, delta, resolvedMode: mode, activeTheme, colors, themes, refreshThemes, onAppearanceChange }),
-		[appearance, delta, mode, activeTheme, colors, themes, refreshThemes, onAppearanceChange],
+		() => ({ appearance, delta, hasLocal, saveLocal, systemDark, resolvedMode: mode, activeTheme, colors, themes, refreshThemes, onAppearanceChange }),
+		[appearance, delta, hasLocal, saveLocal, systemDark, mode, activeTheme, colors, themes, refreshThemes, onAppearanceChange],
 	);
 	return <AppearanceContext.Provider value={value}>{children}</AppearanceContext.Provider>;
 }

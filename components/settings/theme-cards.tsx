@@ -72,7 +72,9 @@ export function ThemeCards({
 	onSelect,
 	onRemoved,
 	onImported,
+	local = false,
 }: {
+	local?: boolean;
 	/** Presets, then customs (the provider's catalog). */
 	themes: readonly Theme[];
 	/** The active theme — its card is pressed. */
@@ -168,7 +170,7 @@ export function ThemeCards({
 									</span>
 								</span>
 							</button>
-							{!theme.builtin && (
+							{!local && !theme.builtin && (
 								<button
 									type="button"
 									aria-label={`Remove ${theme.name}`}
@@ -185,12 +187,12 @@ export function ThemeCards({
 				<button
 					type="button"
 					data-testid="theme-import"
-					disabled={busy}
+					disabled={busy || local}
 					onClick={() => fileRef.current?.click()}
 					className="flex min-h-27 flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed border-muted-foreground/50 p-3 text-center font-ui text-xs text-muted-foreground transition-colors hover:text-foreground"
 				>
 					<UploadIcon className="size-4" />
-					<span>Import JSON</span>
+					<span>{local ? "Import under Shared" : "Import JSON"}</span>
 					{importError ? (
 						<span data-testid="theme-import-error" className="text-error">{importError}</span>
 					) : (

@@ -39,6 +39,7 @@ import {
 	TRANSCRIPT_WIDTH_STEP_REM,
 	resolveSettings,
 	THEME_COLOR_KEYS,
+	DISPLAY_CHOICES, effectiveColors,
 	type AppearanceSettings,
 	type GraphSettings,
 	type ThemeColorKey,
@@ -46,7 +47,7 @@ import {
 import { MenuShell } from "@/components/menu-shell";
 import { useInteractionLayers } from "@/components/interaction-layers";
 import { Hint } from "@/components/ui/hint";
-import { BUNDLED_READING_FONTS, useAppearance } from "./appearance.tsx";
+import { BUNDLED_READING_FONTS, useAppearance, resolveAppearance, displayTheme, appearanceVars } from "./appearance.tsx";
 import { FontMenuList } from "./model-menu";
 import { ThemeCards } from "./theme-cards.tsx";
 import { CommitInput, SettingsMenuTrigger, SettingsRow, Toggle } from "./controls.tsx";
@@ -244,15 +245,27 @@ function ColorOverrideRow({
 }
 
 export function AppearanceSection({
-	appearance,
-	onSectionChange,
+	appearance: shared,
+	onSectionChange: saveShared,
 }: {
 	/** The record's appearance delta (absent = factory). */
 	appearance: AppearanceSettings | undefined;
 	/** PUT the whole appearance section; the page re-applies on success. */
 	onSectionChange: (next: AppearanceSettings) => boolean | Promise<boolean>;
 }) {
-	const { appearance: resolved, activeTheme, colors, themes, refreshThemes } = useAppearance();
+	const { themes, refreshThemes, delta, hasLocal, saveLocal, systemDark } = useAppearance();
+	const [local, setLocal] = useState(hasLocal);
+	const [storageError, setStorageError] = useState(false);
+	const appearance = local ? delta : shared;
+	const resolved = resolveAppearance(appearance);
+	const activeTheme = displayTheme(resolved, themes, systemDark);
+	const colors = effectiveColors(activeTheme, resolved);
+	function writeHere(next?: AppearanceSettings) {
+		const saved = saveLocal(next);
+		setStorageError(!saved);
+		return saved;
+	}
+	const onSectionChange = local ? writeHere : saveShared;
 	const md = appearance?.mdRendering;
 
 	// The font dropdown's open state + its enumeration cache. undefined =
@@ -337,11 +350,44 @@ export function AppearanceSection({
 
 	return (
 		<>
+			<section data-testid="row-device-display" className="mb-5 space-y-3 rounded-xl border p-3">
+				<div role="group" aria-label="Apply changes to" className="flex flex-wrap items-center gap-2">
+					{["Shared", "Only here"].map((label, index) => (
+						<button key={label} type="button" aria-pressed={local === Boolean(index)}
+							className="min-h-11 rounded-lg border px-3 text-sm aria-pressed:bg-primary aria-pressed:text-primary-foreground"
+							onClick={() => setLocal(Boolean(index))}>{label}</button>
+					))}
+					{hasLocal && <button type="button" className="min-h-11 text-sm underline" onClick={() => writeHere()}>Reset this device</button>}
+				</div>
+				<p className="text-xs text-muted-foreground">{local
+					? "Only changed values stay in this browser or app. Reset to follow shared settings again."
+					: "Shared defaults apply everywhere except where this browser or another device has its own settings."}</p>
+				{storageError && <p role="alert">Device storage unavailable. Your changes were not saved.</p>}
+				<div className="grid grid-cols-2 gap-3">
+					{(Object.keys(DISPLAY_CHOICES) as (keyof typeof DISPLAY_CHOICES)[]).map(key => (
+						<label key={key} className="text-sm">{({ density:"Density", contrast:"Contrast", paper:"Paper tint", colorMode:"Color mode" })[key]}
+							<select data-testid={"display-"+key} className="mt-1 min-h-11 w-full rounded-lg border bg-background px-2"
+								value={resolved[key]} onChange={event => void onSectionChange({...appearance, [key]:event.target.value})}>
+								{DISPLAY_CHOICES[key].map(choice => <option key={choice} value={choice}>{choice[0]!.toUpperCase()+choice.slice(1)}</option>)}
+							</select>
+						</label>
+					))}
+				</div>
+				<div data-testid="display-preview" className="overflow-hidden rounded-lg border bg-background text-foreground"
+					style={{ "--lh-prose-leading":"1.5", "--lh-reading-inset":"1.5rem", "--lh-paper":"var(--background)", ...appearanceVars(resolved, activeTheme) } as React.CSSProperties}>
+					<div className="border-b px-3 py-2 text-xs text-muted-foreground">Lesson preview · {activeTheme.name} · {transcriptWidthLabel(resolved.transcriptMaxWidth)}</div>
+					<div className="mx-auto py-3 font-prose" style={{ background:"var(--lh-paper)", fontSize:"var(--lh-prose-size)", lineHeight:"var(--lh-prose-leading)", paddingInline:"var(--lh-reading-inset)", maxWidth: resolved.transcriptMaxWidth ? (50 + 50 * resolved.transcriptMaxWidth / TRANSCRIPT_WIDTH_MAX_REM) + "%" : "100%" }}>
+						<strong style={{fontWeight:resolved.mdRendering.headingWeight}}>Equivalent fractions</strong>
+						<p>Two quarters make one half. How many eighths make the same amount?</p>
+					</div>
+				</div>
+			</section>
 			<ThemeCards
+				local={local}
 				themes={themes}
 				active={activeTheme}
 				appearance={appearance}
-				onSelect={(id) => onSectionChange({ ...appearance, theme: id })}
+				onSelect={(id) => onSectionChange({ ...appearance, theme: id, colorMode: undefined })}
 				onImported={() => void refreshThemes()}
 				onRemoved={(removed) => {
 					void refreshThemes();
