@@ -44,7 +44,7 @@ const bundle = await build({
 			export const usePlugins = () => ({
 				snapshot: { catalogAvailable: true, directory: "local", conflicts: [], plugins: [
 					{ info: { origin: "community", id: "geometry", repository: "owner/geometry", revision: "b".repeat(64),
-						manifest: { name: "Geometry", version: "1.0.0" }, enabled: false } },
+						manifest: { name: "Geometry", version: "1.0.0" }, enabled: false, error: window.geometryError } },
 					{ info: { origin: "community", id: "local", manifest: { name: "Local" }, enabled: false } }
 				] },
 				manager: { reload: async () => {}, setEnabled: (id, value) => { window.localChange = [id, value]; } }
@@ -127,6 +127,14 @@ for (const [engine, options] of [[chromium, { viewport: { width: 1366, height: 9
 		await press(button("Update"));
 		await press(button("Confirm update"));
 		await expect(panel).toContainText("Restart LearnHarness");
+		await page.evaluate(() => { window.geometryError = "Restart required: plugin package changed"; });
+		await press(tab("Community"));
+		await press(tab("Updates"));
+		await expect(panel.locator("summary")).toContainText("Restart required: plugin package changed");
+		await expect(panel).not.toContainText("Update available");
+		await press(panel.locator("summary"));
+		await expect(button("Update")).toHaveCount(0);
+		await page.evaluate(() => { delete window.geometryError; });
 		assert.equal(calls, 1);
 		await press(button("Turn off catalog"));
 		await expect(search).toHaveCount(0);

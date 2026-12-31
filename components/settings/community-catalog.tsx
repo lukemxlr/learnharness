@@ -164,7 +164,8 @@ export function CommunityCatalog({ catalog, installed, refresh, updates, favorit
 					return <details key={row.id + row.repository} className="border-t border-border/60">
 					<summary className="min-h-11 cursor-pointer py-3">
 						<bdi className="font-medium">{row.name}</bdi> · <bdi>{row.author}</bdi>
-						{update && <span className="block text-primary">Update available · {local?.manifest?.version} → {row.release?.version}</span>}
+						{update && <span className="block text-primary">{local?.error ||
+							`Update available · ${local?.manifest?.version} → ${row.release?.version}`}</span>}
 						{row.reason && <span className="block text-muted-foreground">{row.reason}</span>}
 					</summary>
 					<div className="space-y-2 pb-3">
@@ -178,8 +179,8 @@ export function CommunityCatalog({ catalog, installed, refresh, updates, favorit
 						<p>Source · github.com/{row.repository}</p>
 						{row.release && <p>Version {row.release.version} · API {row.release.apiVersion} · Minimum LearnHarness {row.release.minAppVersion}</p>}
 						{!row.reason && <p className="text-muted-foreground">Version requirements met. Plugin behavior has not been verified.</p>}
-						{row.release && row.sha256 && !row.reason && (!local || update) && (local?.enabled || local?.error
-							? <p>Disable the plugin and resolve any pending changes before updating.</p>
+						{row.release && row.sha256 && !row.reason && !local?.error && (!local || update) && (local?.enabled
+							? <p>Disable the plugin before updating.</p>
 							: <CatalogAction key={row.sha256 + (local?.revision ?? "")} action={local ? "update" : "install"} refresh={refresh}
 								selection={{ id: row.id, repository: row.repository, version: row.release.version, sha256: row.sha256, revision: local?.revision }} />)}
 						{local && local.repository !== row.repository && <p>This ID belongs to another installation.</p>}
