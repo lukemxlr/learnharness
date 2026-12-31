@@ -27,6 +27,7 @@
  * marker's id.
  */
 
+import { sideSafeHistory } from "./side-source-access.ts";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { Usage } from "@earendil-works/pi-ai";
 import {
@@ -203,7 +204,7 @@ async function compact(deps: CompactionDeps, chatId: string): Promise<void> {
 	if (isTurnRunning(chatId)) return;
 	const record = deps.chatStore.getChat(chatId);
 	if (!record) return;
-	const messages = record.messages;
+	const messages = sideSafeHistory(record);
 	const model = deps.includeReasoning ? deps.engine.model : undefined;
 	const tokensBefore = projectedContextTokens(deps.projectMessages?.(record) ?? messages, deps.systemPromptTokens, model);
 	if (tokensBefore <= deps.thresholdTokens) return; // settled beneath while we waited

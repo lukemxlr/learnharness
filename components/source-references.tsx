@@ -147,28 +147,31 @@ export function useFreshSourceAccess(
 	refreshAccess: (() => Promise<AccessRefreshResult>) | undefined,
 	resetKey: string,
 ) {
-	const [state, setState] = useState<{ status: "checking" | "ready" | "failed"; access?: SessionLibraryAccess; baseKey?: string }>(() => (
+	// Each session update supersedes earlier refreshes, even if access returns to the same value.
+	const key = JSON.stringify(baseAccess);
+	const revisionRef = useRef({ key, access: baseAccess });
+	if (revisionRef.current.key !== key) revisionRef.current = { key, access: baseAccess };
+	const revision = revisionRef.current;
+	const [state, setState] = useState<{ status: "checking" | "ready" | "failed"; access?: SessionLibraryAccess; revision?: typeof revision }>(() => (
 		refreshAccess ? { status: "checking" } : { status: "ready", access: baseAccess ?? undefined }
 	));
 	const sequence = useRef(0);
-	const baseAccessRef = useRef(baseAccess);
-	baseAccessRef.current = baseAccess;
 	const run = useCallback(async (): Promise<AccessRefreshResult> => {
 		const id = ++sequence.current;
 		if (!refreshAccess) {
-			if (id === sequence.current) setState({ status: "ready", access: baseAccessRef.current ?? undefined });
-			return baseAccessRef.current;
+			if (id === sequence.current) setState({ status: "ready", access: revisionRef.current.access ?? undefined });
+			return revisionRef.current.access;
 		}
 		setState((previous) => ({ status: "checking", ...(previous.access ? { access: previous.access } : {}) }));
 		try {
-			const baseKey = JSON.stringify(baseAccessRef.current);
+			const started = revisionRef.current;
 			const result = await refreshAccess();
 			if (id !== sequence.current) return null;
 			if (result === null) {
 				setState({ status: "failed", access: undefined });
 				return null;
 			}
-			setState({ status: "ready", access: result ?? undefined, baseKey });
+			setState({ status: "ready", access: result ?? undefined, revision: started });
 			return result;
 		} catch {
 			if (id !== sequence.current) return null;
@@ -181,8 +184,7 @@ export function useFreshSourceAccess(
 		void run();
 		return () => { sequence.current++; };
 	}, [run, refreshAccess, resetKey]);
-	// A later session update supersedes the grant cached by this view.
-	const currentAccess = state.baseKey === JSON.stringify(baseAccess) ? state.access : baseAccess ?? undefined;
+	const currentAccess = state.revision === revision ? state.access : baseAccess ?? undefined;
 	const hasRefresh = Boolean(refreshAccess);
 	const status = hasRefresh ? state.status : "ready";
 	return {

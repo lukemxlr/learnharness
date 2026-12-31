@@ -432,7 +432,10 @@ describe("side chat service", () => {
 		chatStore.saveSettings(chatId, { libraryAccess: { mode: "off", allowedIds: [] } });
 		assert.equal((await service.ask(chatId, retry)).status, 403);
 		chatStore.saveSettings(chatId, { libraryAccess: { mode: "selected", allowedIds: [folder.id] } });
+		assert.equal(service.snapshot(chatId).length, 1);
 		await moveOrRenameLibraryEntry(source.sourceId, { parentId: null, dataDir: TMP_DATA });
+		assert.deepEqual(service.snapshot(chatId), []);
+		assert.equal((await service.ask(chatId, parseSideAskInput({ threadId: thread.id, text: "follow up" }))).status, 403);
 		assert.equal((await service.ask(chatId, retry)).status, 403);
 		assert.equal((await service.ask(chatId, input)).status, 403);
 		assert.equal(contexts.length, 1);

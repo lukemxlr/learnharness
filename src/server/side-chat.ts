@@ -3,7 +3,7 @@
  * Every main request captures new raw activity across all threads. Delivery
  * is append-only; a live helper never delays the teacher. */
 import { createHash, randomUUID } from "node:crypto";
-import { canSendSource } from "./source-documents.ts";
+import { canSendSideThread } from "./side-source-access.ts";
 import { PATHS } from "../../config.ts";
 import { emit } from "../core/events.ts";
 import {
@@ -298,15 +298,8 @@ export function createSideChatService(deps: SideChatDeps): SideChatService {
 			modelThread = thread;
 		}
 		// Follow-ups and retries replay earlier quotes too.
-		const checked = new Set<string>();
-		for (const { source } of modelThread.messages) {
-			if (!source) continue;
-			const identity = JSON.stringify(source);
-			if (checked.has(identity)) continue;
-			if (!canSendSource(source, record.settings?.libraryAccess)) {
-				return Response.json({ error: "The document changed or is no longer shared with this session." }, { status: 403 });
-			}
-			checked.add(identity);
+		if (!canSendSideThread(modelThread, record)) {
+			return Response.json({ error: "The document changed or is no longer shared with this session." }, { status: 403 });
 		}
 		const native = engine.model.provider === ANTIGRAVITY_PROVIDER;
 		const supportsImages = !native && engine.model.input?.includes("image");
@@ -438,7 +431,8 @@ export function createSideChatService(deps: SideChatDeps): SideChatService {
 
 	function snapshot(chatId: string): SideChatThread[] {
 		const record = deps.chatStore.getChat(chatId);
-		return (record?.sideChats ?? []).map((thread) => {
+		if (!record) return [];
+		return (record.sideChats ?? []).filter(thread => canSendSideThread(thread, record)).map((thread) => {
 			const run = runs.get(runKey(chatId, thread.id));
 			const messages = run ? [...thread.messages, {
 				id: run.answerId, role: "assistant" as const, text: run.text, at: run.updatedAt, model: run.model, pending: true,

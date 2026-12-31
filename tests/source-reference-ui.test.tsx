@@ -831,6 +831,26 @@ describe("D02 document reader panel", () => {
 		assert.equal(document.querySelector('[data-testid="source-page-image"][data-page="1"]'), null);
 	});
 
+	it("keeps a reader revocation when access returns to its original off value", async () => {
+		mockFetch({ document: snapshot(), meta: snapshot() });
+		const off: SessionLibraryAccess = { mode: "off", allowedIds: [] };
+		const all: SessionLibraryAccess = { mode: "all", allowedIds: [] };
+		const refreshAccess = async () => all;
+		const panel = (access: SessionLibraryAccess) => (
+			<DocumentReaderPanel sourceKind="library_file" sourceId="lib_f_abcdefgh" excerpt={excerpt()}
+				access={access} sessionContext refreshAccess={refreshAccess} onAskTutor={() => false} />
+		);
+		const status = () => document.querySelector('[data-testid="document-reader-panel"]')?.getAttribute("data-source-status");
+		await mount(panel(off));
+		await waitFor(() => status() === "ready", "fresh grant");
+		await act(async () => { root!.render(panel(all)); });
+		await act(async () => { root!.render(panel(off)); });
+		assert.equal(status(), "revoked");
+		await act(async () => { selectArticleText("Energy is conserved"); });
+		assert.ok(document.querySelector('[data-testid="source-selection-copy"]'));
+		assert.equal(document.querySelector('[data-testid="source-selection-ask-tutor"]'), null);
+	});
+
 	it("gates selection tutor actions on reader access refresh and handles denial between open and click", async () => {
 		mockFetch({ document: snapshot(), meta: snapshot() });
 		const initialAccess = deferred<SessionLibraryAccess | undefined>();

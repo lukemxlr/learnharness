@@ -74,6 +74,7 @@ import {
 import { beginTurn, endTurn, isTurnRunning } from "./turn-liveness.ts";
 import { claimPreparingTurn, type TurnPreparation } from "./turn-preparation.ts";
 import { applyParkedDismissal } from "./dismissal-park.ts";
+import { sideSafeHistory } from "./side-source-access.ts";
 import { sideConversationEntries } from "../core/side-chat.ts";
 import { sideChats, type SideChatService } from "./side-chat.ts";
 import { ANTIGRAVITY_SIDE_CONTEXT_BUDGET_ERROR, SIDE_CONTEXT_BUDGET_ERROR, nativeSideBudget, sideBudgetRetryDrops, sideContextWindow } from "./side-context-budget.ts";
@@ -801,7 +802,7 @@ export async function handleChatInput(
 	// tail to start continue(), so its temporary history omits the trailing
 	// failures only. Count that SAME temporary prefix at settlement, or the
 	// retained failures would make persistTurn skip genuinely new output.
-	const agentMessages = input.type === "retry" ? merged.filter((m) => !retryOmissions.has(m.id)) : merged;
+	const agentMessages = sideSafeHistory(record, input.type === "retry" ? merged.filter((m) => !retryOmissions.has(m.id)) : merged);
 	const stagedAutomatic = isSubscriptionProvider(conversation.provider) && input.type === "steers";
 	let persistBaseCount = stagedAutomatic ? record.messages.length : agentMessages.length;
 	try {
@@ -988,7 +989,11 @@ export async function handleChatInput(
 			},
 		} : {}),
 		messages: asAgentMessages(agentMessages),
-		convertToLlm: (messages) => toLlmMessages(hydrateMessagesSync(messages, resolvedAttachments)),
+		convertToLlm: (messages) => {
+			const current = stores.chatStore.getChat(chatId);
+			const safe = current ? sideSafeHistory(current, messages as LhMessage[]) : [];
+			return toLlmMessages(hydrateMessagesSync(asAgentMessages(safe), resolvedAttachments));
+		},
 		validateContext: (messages) => {
 			// This is the SDK's ACTUAL request, after both prepared references
 			// and already-drained steering have joined it. A pre-queue estimate

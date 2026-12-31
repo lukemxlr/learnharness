@@ -105,6 +105,43 @@ async function mainInput(chatId: string, input: unknown, service: ReturnType<typ
 	return { response, contexts };
 }
 
+for (const delivered of [false, true]) {
+	it(`excludes revoked document exchanges from main model context (previously delivered: ${delivered})`, async () => {
+		const f = fixture();
+		const { uploadToLibrary } = await import("../src/server/library.ts");
+		const { sha256Hex } = await import("../src/server/source-excerpts.ts");
+		const bytes = Buffer.from(`PRIVATE PASSAGE ${delivered}`);
+		const { added } = await uploadToLibrary({ parentId: null, files: [{ relativePath: `notes-${delivered}.txt`, bytes }], dataDir: process.env.LH_DATA_DIR! });
+		const source = { sourceKind: "library_file", sourceId: added[0]!.id, versionHash: sha256Hex(bytes) } as const;
+		const access = (mode: "all" | "off") => chatStore.saveSettings(f.chatId, { ...chatStore.getChat(f.chatId)!.settings, libraryAccess: { mode, allowedIds: [] } });
+		access("all");
+		const response = await f.service.ask(f.chatId, { anchor: f.anchor, text: "PRIVATE QUESTION", quotes: [bytes.toString()], source });
+		const reader = await seenPartial(response);
+		assert.equal(f.service.snapshot(f.chatId)[0]?.messages.at(-1)?.pending, true);
+		access("off");
+		assert.deepEqual(f.service.snapshot(f.chatId), []);
+		access("all");
+		f.finish("PRIVATE ANSWER");
+		while (!(await reader.read()).done) { /* drain */ }
+		const answer = { type: "answer", toolCallId: "check", answer: gradedAnswer() };
+		if (delivered) {
+			const first = await mainInput(f.chatId, answer, f.service);
+			assert.match(JSON.stringify(first.contexts), /PRIVATE PASSAGE/);
+		}
+		access("off");
+		const next = await mainInput(f.chatId, delivered ? { type: "text", text: "Continue" } : answer, f.service);
+		assert.equal(next.contexts.length, 1);
+		assert.doesNotMatch(JSON.stringify(next.contexts[0]!.messages), /PRIVATE (PASSAGE|QUESTION|ANSWER)/);
+		const saved = chatStore.getChat(f.chatId)!;
+		assert.match(JSON.stringify(saved.sideChats), /PRIVATE ANSWER/);
+		assert.equal(JSON.stringify(saved.messages).includes("PRIVATE PASSAGE"), delivered);
+		access("all");
+		assert.equal(f.service.snapshot(f.chatId).length, 1);
+		await uploadToLibrary({ parentId: null, files: [{ relativePath: `notes-${delivered}.txt`, bytes: Buffer.from(`replacement ${delivered}`) }], dataDir: process.env.LH_DATA_DIR! });
+		assert.deepEqual(f.service.snapshot(f.chatId), []);
+	});
+}
+
 describe("reasoning option × side-request composition", () => {
 	const phases = ["initial", "internal", "first-assembled", "internal-assembled"] as const;
 	type Phase = typeof phases[number];
