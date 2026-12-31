@@ -224,6 +224,32 @@ export const REQUIRED_BACKGROUND_USAGE_COLUMNS = [
 	"reasoning_tokens",
 ] as const;
 
+/** Verify that `background_usage_events` has all required columns and a single-column PRIMARY KEY on `id`. */
+export function assertBackgroundUsageTableSchema(db: DatabaseSync): void {
+	const colRows = db
+		.prepare("PRAGMA table_info(background_usage_events)")
+		.all() as Array<{ name?: unknown; pk?: unknown }>;
+	const colNames = new Set<string>();
+	const pkCols: string[] = [];
+	for (const c of colRows) {
+		if (typeof c.name === "string") {
+			colNames.add(c.name);
+			if (typeof c.pk === "number" && c.pk > 0) pkCols.push(c.name);
+		}
+	}
+	const missingCols = REQUIRED_BACKGROUND_USAGE_COLUMNS.filter((col) => !colNames.has(col));
+	if (missingCols.length > 0) {
+		throw new Error(
+			`learnharness.db table background_usage_events is missing required column(s): ${missingCols.join(", ")}.`,
+		);
+	}
+	if (pkCols.length !== 1 || pkCols[0] !== "id") {
+		throw new Error(
+			"learnharness.db table background_usage_events must have a single-column PRIMARY KEY on id.",
+		);
+	}
+}
+
 /** Verify that all mandatory tables (and v2 event columns) for `version` exist in `db`. */
 export function assertAppDbTablesExistForVersion(db: DatabaseSync, version: number): void {
 	const required = version <= 1 ? REQUIRED_APP_DB_TABLES_V1 : REQUIRED_APP_DB_TABLES;
@@ -241,28 +267,7 @@ export function assertAppDbTablesExistForVersion(db: DatabaseSync, version: numb
 		);
 	}
 	if (version >= 2) {
-		const colRows = db
-			.prepare("PRAGMA table_info(background_usage_events)")
-			.all() as Array<{ name?: unknown; pk?: unknown }>;
-		const colNames = new Set<string>();
-		let idIsPrimaryKey = false;
-		for (const c of colRows) {
-			if (typeof c.name === "string") {
-				colNames.add(c.name);
-				if (c.name === "id" && c.pk === 1) idIsPrimaryKey = true;
-			}
-		}
-		const missingCols = REQUIRED_BACKGROUND_USAGE_COLUMNS.filter((col) => !colNames.has(col));
-		if (missingCols.length > 0) {
-			throw new Error(
-				`learnharness.db table background_usage_events is missing required column(s): ${missingCols.join(", ")}.`,
-			);
-		}
-		if (!idIsPrimaryKey) {
-			throw new Error(
-				"learnharness.db table background_usage_events is missing PRIMARY KEY constraint on id.",
-			);
-		}
+		assertBackgroundUsageTableSchema(db);
 	}
 }
 

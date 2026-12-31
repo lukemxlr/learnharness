@@ -513,12 +513,12 @@ describe("C05 · models, background tasks, fallbacks, limits & usage", () => {
 				fallbackFrom: "openai:gpt-4o-mini",
 				automatic: true,
 			});
-			insertBackgroundUsageEvent(dbA, e1);
-			insertBackgroundUsageEvent(dbB, e1);
-			insertBackgroundUsageEvent(dbB, e2);
+			insertBackgroundUsageEvent(dbA, e1, "2026-12-30");
+			insertBackgroundUsageEvent(dbB, e1, "2026-12-30");
+			insertBackgroundUsageEvent(dbB, e2, "2026-12-30");
 			validateBackgroundUsageEventsTable(dbA);
 			validateBackgroundUsageEventsTable(dbB);
-			mergeBackgroundUsageEvents(dbA, dbB);
+			mergeBackgroundUsageEvents(dbA, dbB, "2026-12-30");
 			assert.deepEqual(
 				readBackgroundUsageEvents(dbA).map((e) => e.id),
 				["e1", "e2"],
@@ -1199,19 +1199,29 @@ describe("C05 · models, background tasks, fallbacks, limits & usage", () => {
 			`);
 			assert.throws(() => readBackgroundUsageDaySummaryStrict(tamperDb, "2026-12-30"), /Corrupt row/i);
 
-			// Malformed day anywhere in table must fail strict quota read (cannot silently drop out of WHERE day = ?)
+			// Malformed day anywhere in table (including year-0001 JS/SQLite edge cases) must fail BOTH
+			// strict quota reads and backup validation identically!
 			tamperDb.exec(`DELETE FROM ${BACKGROUND_USAGE_TABLE};`);
 			tamperDb.exec(`
 				INSERT INTO ${BACKGROUND_USAGE_TABLE} (id, at, day, role, category, model, automatic, billing, known_api_usd)
 				VALUES ('bad-day', '2026-12-30T10:00:00.000Z', '2026-02-31', 'researcher', 'research', 'openai:gpt-4o-mini', 1, 'api', 0.01);
 			`);
 			assert.throws(() => readBackgroundUsageDaySummaryStrict(tamperDb, "2026-12-30"), /Corrupt day/i);
+			assert.throws(() => validateBackgroundUsageEventsTable(tamperDb), /Invalid row/i);
+
+			tamperDb.exec(`DELETE FROM ${BACKGROUND_USAGE_TABLE};`);
+			tamperDb.exec(`
+				INSERT INTO ${BACKGROUND_USAGE_TABLE} (id, at, day, role, category, model, automatic, billing, known_api_usd)
+				VALUES ('bad-day-0001', '2026-12-30T10:00:00.000Z', '0001-01-01', 'researcher', 'research', 'openai:gpt-4o-mini', 1, 'api', 0.01);
+			`);
+			assert.throws(() => readBackgroundUsageDaySummaryStrict(tamperDb, "2026-12-30"), /Corrupt day/i);
+			assert.throws(() => validateBackgroundUsageEventsTable(tamperDb), /Invalid row/i);
 		} finally {
 			tamperDb.close();
 		}
 
-		// P2 regression: empty malformed v2 table (missing required columns or PRIMARY KEY on id) must fail
-		// schema verification, backup validation, AND strict quota reads!
+		// P2 regression: empty malformed v2 table (missing required columns, missing PK, or composite PK)
+		// must fail schema verification, backup validation, AND strict quota reads!
 		const brokenSchemaDb = new DatabaseSync(":memory:");
 		try {
 			ensureAppDbSchema(brokenSchemaDb);
@@ -1234,6 +1244,23 @@ describe("C05 · models, background tasks, fallbacks, limits & usage", () => {
 			`);
 			assert.throws(() => assertAppDbTablesExistForVersion(brokenSchemaDb, 2), /PRIMARY KEY/i);
 			assert.throws(() => validateBackgroundUsageEventsTable(brokenSchemaDb), /PRIMARY KEY/i);
+			assert.throws(() => readBackgroundUsageDaySummaryStrict(brokenSchemaDb, "2026-12-30"), /PRIMARY KEY/i);
+
+			// Composite PRIMARY KEY(id, day) also lacks a unique constraint on `id` alone
+			brokenSchemaDb.exec(`DROP TABLE ${BACKGROUND_USAGE_TABLE};`);
+			brokenSchemaDb.exec(`
+				CREATE TABLE ${BACKGROUND_USAGE_TABLE} (
+					id TEXT, at TEXT, day TEXT, role TEXT, category TEXT, model TEXT,
+					automatic INTEGER, fallback_from TEXT, outcome TEXT, billing TEXT,
+					known_api_usd REAL, provider_label TEXT, input_tokens INTEGER,
+					output_tokens INTEGER, cache_read_tokens INTEGER, cache_write_tokens INTEGER,
+					cache_write_1h_tokens INTEGER, reasoning_tokens INTEGER,
+					PRIMARY KEY (id, day)
+				);
+			`);
+			assert.throws(() => assertAppDbTablesExistForVersion(brokenSchemaDb, 2), /single-column PRIMARY KEY/i);
+			assert.throws(() => validateBackgroundUsageEventsTable(brokenSchemaDb), /single-column PRIMARY KEY/i);
+			assert.throws(() => readBackgroundUsageDaySummaryStrict(brokenSchemaDb, "2026-12-30"), /single-column PRIMARY KEY/i);
 		} finally {
 			brokenSchemaDb.close();
 		}
@@ -1278,17 +1305,17 @@ describe("C05 · models, background tasks, fallbacks, limits & usage", () => {
 		const db40 = makeDb();
 		try {
 			for (let i = 0; i < 60; i++) {
-				insertBackgroundUsageEvent(db60, { ...sampleApi, id: `local-${i}` });
+				insertBackgroundUsageEvent(db60, { ...sampleApi, id: `local-${i}` }, day);
 			}
 			for (let i = 0; i < 40; i++) {
-				insertBackgroundUsageEvent(db40, { ...sampleApi, id: `inc-${i}` });
+				insertBackgroundUsageEvent(db40, { ...sampleApi, id: `inc-${i}` }, day);
 			}
-			mergeBackgroundUsageEvents(db60, db40);
+			mergeBackgroundUsageEvents(db60, db40, day);
 			const s1 = readBackgroundUsageDaySummaryStrict(db60, day);
 			assert.equal(s1.calls, 100);
 			assert.equal(s1.knownApiUsd, Math.round(unitUsd * 100 * 1e8) / 1e8);
 			// Re-merge idempotency
-			mergeBackgroundUsageEvents(db60, db40);
+			mergeBackgroundUsageEvents(db60, db40, day);
 			const s2 = readBackgroundUsageDaySummaryStrict(db60, day);
 			assert.equal(s2.calls, 100);
 			assert.equal(s2.knownApiUsd, Math.round(unitUsd * 100 * 1e8) / 1e8);
@@ -1302,16 +1329,16 @@ describe("C05 · models, background tasks, fallbacks, limits & usage", () => {
 		const db540B = makeDb();
 		try {
 			for (let i = 0; i < 540; i++) {
-				insertBackgroundUsageEvent(db540A, { ...sampleApi, id: `a-${i}` });
-				insertBackgroundUsageEvent(db540B, { ...sampleApi, id: `b-${i}` });
+				insertBackgroundUsageEvent(db540A, { ...sampleApi, id: `a-${i}` }, day);
+				insertBackgroundUsageEvent(db540B, { ...sampleApi, id: `b-${i}` }, day);
 			}
-			mergeBackgroundUsageEvents(db540A, db540B);
+			mergeBackgroundUsageEvents(db540A, db540B, day);
 			const m1 = readBackgroundUsageDaySummaryStrict(db540A, day);
 			assert.equal(m1.calls, 1080);
 			assert.equal(m1.knownApiUsd, Math.round(unitUsd * 1080 * 1e8) / 1e8);
 			// Repeated re-imports remain 1,080 -> 1,080
-			mergeBackgroundUsageEvents(db540A, db540B);
-			mergeBackgroundUsageEvents(db540A, db540B);
+			mergeBackgroundUsageEvents(db540A, db540B, day);
+			mergeBackgroundUsageEvents(db540A, db540B, day);
 			const m2 = readBackgroundUsageDaySummaryStrict(db540A, day);
 			assert.equal(m2.calls, 1080);
 			assert.equal(m2.knownApiUsd, Math.round(unitUsd * 1080 * 1e8) / 1e8);
@@ -1335,14 +1362,14 @@ describe("C05 · models, background tasks, fallbacks, limits & usage", () => {
 			const sub2 = { ...sub1, id: "shared-sub-2", at: `${day}T09:05:00.000Z` };
 			const apiA = { ...sampleApi, id: "distinct-api-a", knownApiUsd: 10 };
 			const apiB = { ...sampleApi, id: "distinct-api-b", knownApiUsd: 10 };
-			for (const ev of [sub1, sub2, apiA]) insertBackgroundUsageEvent(dbOverlapA, ev);
-			for (const ev of [sub1, sub2, apiB]) insertBackgroundUsageEvent(dbOverlapB, ev);
-			mergeBackgroundUsageEvents(dbOverlapA, dbOverlapB);
+			for (const ev of [sub1, sub2, apiA]) insertBackgroundUsageEvent(dbOverlapA, ev, day);
+			for (const ev of [sub1, sub2, apiB]) insertBackgroundUsageEvent(dbOverlapB, ev, day);
+			mergeBackgroundUsageEvents(dbOverlapA, dbOverlapB, day);
 			const sum = readBackgroundUsageDaySummaryStrict(dbOverlapA, day);
 			assert.equal(sum.calls, 4);
 			assert.equal(sum.subscriptionCalls, 2);
 			assert.equal(sum.knownApiUsd, 20);
-			mergeBackgroundUsageEvents(dbOverlapA, dbOverlapB);
+			mergeBackgroundUsageEvents(dbOverlapA, dbOverlapB, day);
 			const sumAgain = readBackgroundUsageDaySummaryStrict(dbOverlapA, day);
 			assert.equal(sumAgain.calls, 4);
 			assert.equal(sumAgain.subscriptionCalls, 2);

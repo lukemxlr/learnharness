@@ -6,7 +6,7 @@ import {
 	type BackgroundUsageLedgerEntry,
 	type ModelBillingKind,
 } from "../../core/background-policy.ts";
-import { REQUIRED_BACKGROUND_USAGE_COLUMNS } from "./schema.ts";
+import { assertBackgroundUsageTableSchema } from "./schema.ts";
 
 export const BACKGROUND_USAGE_TABLE = "background_usage_events";
 export const BACKGROUND_USAGE_RETENTION_DAYS = 35;
@@ -164,33 +164,9 @@ function rowToEntry(row: Record<string, unknown>): BackgroundUsageLedgerEntry {
 	};
 }
 
-/** Verify that `background_usage_events` has all required columns and `id` as PRIMARY KEY. */
-function assertBackgroundUsageTableColumns(db: DatabaseSync): void {
-	const colRows = db
-		.prepare(`PRAGMA table_info(${BACKGROUND_USAGE_TABLE})`)
-		.all() as Array<{ name?: unknown; pk?: unknown }>;
-	const colNames = new Set<string>();
-	let idIsPrimaryKey = false;
-	for (const c of colRows) {
-		if (typeof c.name === "string") {
-			colNames.add(c.name);
-			if (c.name === "id" && c.pk === 1) idIsPrimaryKey = true;
-		}
-	}
-	const missingCols = REQUIRED_BACKGROUND_USAGE_COLUMNS.filter((col) => !colNames.has(col));
-	if (missingCols.length > 0) {
-		throw new Error(
-			`${BACKGROUND_USAGE_TABLE} is missing required column(s): ${missingCols.join(", ")}`,
-		);
-	}
-	if (!idIsPrimaryKey) {
-		throw new Error(`${BACKGROUND_USAGE_TABLE} is missing PRIMARY KEY constraint on id`);
-	}
-}
-
-/** Validate schema columns AND every row in `background_usage_events`; throws on any missing column or corrupt row. */
+/** Validate schema columns, single-column PRIMARY KEY(id), AND every row in `background_usage_events`. */
 export function validateBackgroundUsageEventsTable(db: DatabaseSync): void {
-	assertBackgroundUsageTableColumns(db);
+	assertBackgroundUsageTableSchema(db);
 	const stmt = db.prepare(`SELECT * FROM ${BACKGROUND_USAGE_TABLE}`);
 	for (const row of stmt.iterate() as Iterable<Record<string, unknown>>) {
 		if (!isValidBackgroundUsageEventRow(row)) {
@@ -250,22 +226,20 @@ export function insertBackgroundUsageEvent(
 }
 
 /** Strict single-day aggregate query for quota enforcement (indexed by `day`).
- *  Uses the exact same schema and row validator as backup staging so strict quota reads
- *  and backup validation can never diverge. */
+ *  Uses the exact same schema, calendar-day, and row validators as backup staging so strict
+ *  quota reads and backup validation can never diverge. */
 export function readBackgroundUsageDaySummaryStrict(
 	db: DatabaseSync,
 	day: string,
 ): BackgroundUsageDaySummary {
-	assertBackgroundUsageTableColumns(db);
-	const badDayRow = db
-		.prepare(
-			`SELECT id FROM ${BACKGROUND_USAGE_TABLE}
-			WHERE typeof(day) != 'text' OR length(day) != 10 OR date(day) IS NOT day
-			LIMIT 1`,
-		)
-		.get() as { id?: unknown } | undefined;
-	if (badDayRow) {
-		throw new Error(`Corrupt day value in ${BACKGROUND_USAGE_TABLE} (id=${String(badDayRow.id ?? "unknown")})`);
+	assertBackgroundUsageTableSchema(db);
+	const distinctDays = db
+		.prepare(`SELECT DISTINCT day FROM ${BACKGROUND_USAGE_TABLE}`)
+		.all() as Array<{ day?: unknown }>;
+	for (const row of distinctDays) {
+		if (!isValidCalendarDay(row.day)) {
+			throw new Error(`Corrupt day value in ${BACKGROUND_USAGE_TABLE} (day=${String(row.day ?? "null")})`);
+		}
 	}
 
 	let calls = 0;
