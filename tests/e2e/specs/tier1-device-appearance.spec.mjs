@@ -49,13 +49,30 @@ test("C06: tablet reset preserves desktop overrides and shared defaults", async 
 		await expect(ipad.getByTestId("display-paper")).toHaveValue("warm");
 		await expect(ipad.getByTestId("display-contrast")).toHaveValue("high");
 		await expect(ipad.getByTestId("display-preview")).toContainText("736px");
+		const changed = await page.request.put(url + "/api/settings/appearance", {
+			data: { theme: "default", density: "compact" },
+		});
+		expect(changed.ok()).toBe(true);
 		await ipad.getByRole("button", { name: "Reset this device" }).click();
 		await expect(ipad.getByTestId("display-paper")).toHaveValue("theme");
-		await expect(ipad.getByTestId("display-density")).toHaveValue("spacious");
+		await expect(ipad.getByTestId("display-density")).toHaveValue("compact");
 		await expect(ipad.locator("html")).toHaveClass(/dark/);
 		await open(page);
 		await expect(page.getByTestId("display-paper")).toHaveValue("cool");
 		expect(writes).toEqual([]);
+		// Shared preview must not inherit the local reading font. A system palette
+		// can hide the actual selected custom theme while that file is removed.
+		await ipad.evaluate(() => localStorage.setItem("lh.appearance.v1", JSON.stringify({ fontFamily: "Georgia" })));
+		const custom = await page.request.put(url + "/api/settings/appearance", {data: {theme: "synth-dark", colorMode: "system"}});
+		expect(custom.ok()).toBe(true);
+		await open(ipad);
+		await expect(ipad.locator("html")).toHaveClass(/light/);
+		await ipad.getByRole("button", { name: "Shared", exact: true }).click();
+		const preview = ipad.getByTestId("display-preview");
+		expect(await preview.evaluate(el => getComputedStyle(el).getPropertyValue("--font-prose"))).not.toContain("Georgia");
+		const fallback = ipad.waitForRequest(r => r.method() === "PUT" && r.url().endsWith("/api/settings/appearance"));
+		await ipad.getByTestId("theme-remove-synth-dark").click();
+		expect((await fallback).postDataJSON().theme).toBe("default");
 		const after = await counts();
 		for (const key of ["chats", "competencies", "evidenceEntries", "graphNodes", "goals"])
 			expect(after[key]).toBe(before[key]);

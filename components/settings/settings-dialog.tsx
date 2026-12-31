@@ -522,6 +522,7 @@ export function SettingsDialogBody({
 			if (unchanged && loaded) {
 				authority.record = loaded;
 				authority.fileAccessError = fileAccessError;
+				onAppearanceChange(loaded.appearance);
 			}
 			setRecord(unchanged ? loaded : authority.record ?? loaded);
 			setFileAccessError(unchanged ? fileAccessError : authority.fileAccessError ?? null);
@@ -536,7 +537,7 @@ export function SettingsDialogBody({
 			})
 			.catch(() => applyLoaded(null));
 		return () => { alive = false; };
-	}, [writeOrder, reloadNonce]);
+	}, [writeOrder, reloadNonce, onAppearanceChange]);
 
 	// Per-section write queue so back-to-back PUTs to the same section
 	// (e.g. blocking a provider and editing a role fallback) always reach
@@ -1197,6 +1198,7 @@ export function SettingsDialogBody({
 									testid="section-appearance"
 								>
 									<AppearanceSection
+										refreshShared={() => setReloadNonce(n => n + 1)}
 										appearance={record.appearance}
 										onSectionChange={(next: AppearanceSettings) =>
 											write("appearance", next)

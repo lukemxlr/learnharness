@@ -246,8 +246,10 @@ function ColorOverrideRow({
 
 export function AppearanceSection({
 	appearance: shared,
+	refreshShared,
 	onSectionChange: saveShared,
 }: {
+	refreshShared?: () => void;
 	/** The record's appearance delta (absent = factory). */
 	appearance: AppearanceSettings | undefined;
 	/** PUT the whole appearance section; the page re-applies on success. */
@@ -357,7 +359,9 @@ export function AppearanceSection({
 							className="min-h-11 rounded-lg border px-3 text-sm aria-pressed:bg-primary aria-pressed:text-primary-foreground"
 							onClick={() => setLocal(Boolean(index))}>{label}</button>
 					))}
-					{hasLocal && <button type="button" className="min-h-11 text-sm underline" onClick={() => writeHere()}>Reset this device</button>}
+					{hasLocal && <button type="button" className="min-h-11 text-sm underline" onClick={() => {
+						if (writeHere()) refreshShared?.();
+					}}>Reset this device</button>}
 				</div>
 				<p className="text-xs text-muted-foreground">{local
 					? "Only changed values stay in this browser or app. Reset to follow shared settings again."
@@ -374,7 +378,7 @@ export function AppearanceSection({
 					))}
 				</div>
 				<div data-testid="display-preview" className="overflow-hidden rounded-lg border bg-background text-foreground"
-					style={{ "--lh-prose-leading":"1.5", "--lh-reading-inset":"1.5rem", "--lh-paper":"var(--background)", ...appearanceVars(resolved, activeTheme) } as React.CSSProperties}>
+					style={{ "--font-prose":"var(--font-sans3), ui-sans-serif, system-ui, sans-serif", "--lh-prose-leading":"1.5", "--lh-reading-inset":"1.5rem", "--lh-paper":"var(--background)", ...appearanceVars(resolved, activeTheme) } as React.CSSProperties}>
 					<div className="border-b px-3 py-2 text-xs text-muted-foreground">Lesson preview · {activeTheme.name} · {transcriptWidthLabel(resolved.transcriptMaxWidth)}</div>
 					<div className="mx-auto py-3 font-prose" style={{ background:"var(--lh-paper)", fontSize:"var(--lh-prose-size)", lineHeight:"var(--lh-prose-leading)", paddingInline:"var(--lh-reading-inset)", maxWidth: resolved.transcriptMaxWidth ? (50 + 50 * resolved.transcriptMaxWidth / TRANSCRIPT_WIDTH_MAX_REM) + "%" : "100%" }}>
 						<strong style={{fontWeight:resolved.mdRendering.headingWeight}}>Equivalent fractions</strong>
@@ -393,7 +397,7 @@ export function AppearanceSection({
 					void refreshThemes();
 					// The server already fell back to Default; the write keeps the
 					// dialog's record mirror and the live vars in step with it.
-					if (removed.id === activeTheme.id) onSectionChange({ ...appearance, theme: "default" });
+					if (removed.id === resolved.theme) onSectionChange({ ...appearance, theme: "default" });
 				}}
 			/>
 			<div data-testid="group-colors" className="mt-5 flex flex-col gap-2">
