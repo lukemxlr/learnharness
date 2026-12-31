@@ -38,49 +38,12 @@ import type { LibraryRef } from "@/src/core";
 import type { AttachmentRef } from "@/src/core";
 import { stashOpeningPrompt } from "@/components/opening-prompt";
 import { useServerEvent, useServerResync } from "@/components/server-events";
-import { formatDaysCountdown, isPastDateKey, todayDateKey } from "@/components/ui/study-format";
+import { formatDaysCountdown } from "@/components/ui/study-format";
 import { topicAction, type GoalKind, type GoalWithReadiness, type MockExamSimulationSummary } from "@/src/core";
 import { StatusSegmentBar, StatusSegmentLegend } from "./status-segment-bar";
+import { GoalCreationWizard } from "./goal-creation-wizard";
 import { FeatureHint } from "@/components/onboarding/onboarding-guide";
 import { cn } from "@/lib/utils";
-
-function subjectPlaceholders(subject: string): { title: string; topics: string } {
-	const s = subject.trim().toLowerCase();
-	if (s.includes("bio")) {
-		return {
-			title: "e.g. Cell Biology Final",
-			topics: "Cell Membrane & Transport\nCellular Respiration\nMitosis & Meiosis",
-		};
-	}
-	if (s.includes("hist")) {
-		return {
-			title: "e.g. Modern European History Midterm",
-			topics: "Industrial Revolution\nTreaty of Versailles\nCold War Origins",
-		};
-	}
-	if (s.includes("chem")) {
-		return {
-			title: "e.g. Organic Chemistry Exam 1",
-			topics: "Functional Groups\nStereochemistry\nNucleophilic Substitution",
-		};
-	}
-	if (s.includes("phys")) {
-		return {
-			title: "e.g. Classical Mechanics Midterm",
-			topics: "Newton's Laws\nConservation of Energy\nRotational Dynamics",
-		};
-	}
-	if (s.includes("python") || s.includes("comp") || s.includes("cs") || s.includes("program")) {
-		return {
-			title: "e.g. Algorithms & Data Structures Final",
-			topics: "Big-O Complexity\nTrees & Graph Traversal\nDynamic Programming",
-		};
-	}
-	return {
-		title: "e.g. Midterm Exam or Core Unit",
-		topics: "Key Concept 1\nKey Concept 2\nKey Concept 3",
-	};
-}
 
 export function ExamsOverview({
 	initialGoals,
@@ -102,19 +65,11 @@ export function ExamsOverview({
 	const [libraryRefs, setLibraryRefs] = useState<LibraryRef[]>(initialLibraryRef ? [initialLibraryRef] : []);
 	const [sourceAttachments, setSourceAttachments] = useState<AttachmentRef[]>([]);
 	const [uploadingMaterials, setUploadingMaterials] = useState(false);
-	const [kind, setKind] = useState<GoalKind>(initialCreateKind ?? "exam");
 	useEffect(() => {
 		if (!initialCreateKind || initialLibraryRef) return;
-		setKind(initialCreateKind);
 		setQuickExamOpen(false);
 		setCreateOpen(true);
 	}, [initialCreateKind, initialLibraryRef]);
-	const [title, setTitle] = useState("");
-	const [subject, setSubject] = useState("");
-	const [examDate, setExamDate] = useState("");
-	const [useManualTopics, setUseManualTopics] = useState(false);
-	const [topicsText, setTopicsText] = useState("");
-	const [creating, setCreating] = useState(false);
 	const [quickExamTitle, setQuickExamTitle] = useState("");
 	const [quickExamSubject, setQuickExamSubject] = useState("");
 	const [quickExamTopics, setQuickExamTopics] = useState("");
@@ -133,16 +88,10 @@ export function ExamsOverview({
 	const [simVisibleCount, setSimVisibleCount] = useState(9);
 	const [error, setError] = useState<string | null>(null);
 	const [aiCoachReady, setAiCoachReady] = useState<boolean | null>(null);
-	const createFormRef = useRef<HTMLFormElement>(null);
-	const createSubjectInputRef = useRef<HTMLInputElement>(null);
 
-	// Check AI connection status & focus/scroll the Create Plan form whenever it opens
+	// Check AI connection status whenever the Create Plan form opens
 	useEffect(() => {
 		if (!createOpen) return;
-		requestAnimationFrame(() => {
-			createFormRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-			createSubjectInputRef.current?.focus({ preventScroll: true });
-		});
 		let alive = true;
 		fetch("/api/models", { cache: "no-store" })
 			.then((r) => (r.ok ? (r.json() as Promise<{ models?: unknown[] }>) : null))
@@ -229,75 +178,8 @@ export function ExamsOverview({
 	const archivedIds = new Set(archivedGoals.map(({ goal }) => goal.id));
 	const simulations = allSimulations.filter(sim => !sim.goalId || !archivedIds.has(sim.goalId));
 	const inProgressSims = simulations.filter((s) => s.status === "in_progress");
-	const placeholders = subjectPlaceholders(subject);
 
 	const [errorRetry, setErrorRetry] = useState<(() => void) | null>(null);
-
-	async function submitCreateGoal(preferManual = false) {
-		if (!title.trim()) {
-			setError("Please enter a title for your exam or learning goal.");
-			setErrorRetry(null);
-			return;
-		}
-		if (kind === "exam" && examDate && isPastDateKey(examDate)) {
-			setError("Exam date cannot be in the past. Pick today or a future date.");
-			setErrorRetry(null);
-			return;
-		}
-		setCreating(true);
-		setError(null);
-		setErrorRetry(null);
-		setFailedStudyItem(null);
-		try {
-			const topics = useManualTopics
-				? topicsText
-						.split("\n")
-						.map((line) => line.trim())
-						.filter(Boolean)
-				: [];
-			const res = await fetch("/api/goals", {
-				method: "POST",
-				headers: { "content-type": "application/json" },
-				body: JSON.stringify({
-					kind,
-					title: title.trim(),
-					subject: subject.trim() || title.trim(),
-					...(kind === "exam" && examDate ? { examDate } : {}),
-					...(topics.length > 0 ? { topics } : {}),
-				}),
-			});
-			const data = (await res.json().catch(() => ({}))) as { goal?: { id: string }; error?: string };
-			if (!res.ok || !data.goal) {
-				setError(data.error ?? "Could not create exam or goal. Your entries are still here.");
-				setErrorRetry(() => () => void submitCreateGoal(preferManual));
-				return;
-			}
-			setCreateOpen(false);
-			setTitle("");
-			setSubject("");
-			setExamDate("");
-			setTopicsText("");
-			setUseManualTopics(false);
-			// Land directly in Study Plan when topics were supplied, manual editor when building manually, or Study Plan Coach otherwise!
-			router.push(
-				topics.length > 0
-					? `/exams/${data.goal.id}?tab=plan`
-					: preferManual
-						? `/exams/${data.goal.id}?tab=setup&manual=1`
-						: `/exams/${data.goal.id}?tab=setup`,
-			);
-		} catch {
-			setError("Network error while creating your exam or goal. Your entries are still here.");
-			setErrorRetry(() => () => void submitCreateGoal(preferManual));
-		} finally {
-			setCreating(false);
-		}
-	}
-
-	async function handleCreate(e: React.FormEvent) {
-		e.preventDefault();
-		await submitCreateGoal(aiCoachReady === false && !(useManualTopics && topicsText.trim()));
-	}
 
 	async function handleCreateQuickExam(templateOnly: boolean) {
 		const topics = quickExamTopics
@@ -931,7 +813,7 @@ export function ExamsOverview({
 										size="sm"
 										className="min-h-11"
 										variant="outline"
-										disabled={creating || creatingQuickExam || busyManageId !== null}
+										disabled={creatingQuickExam || busyManageId !== null}
 										onClick={errorRetry}
 									>
 										Retry
@@ -1150,186 +1032,17 @@ export function ExamsOverview({
 						</section>
 					)}
 
-					{/* Clean Goal / Exam Creation Sheet — seamlessly hands off to AI Study Plan Coach OR Manual Builder */}
+					{/* D01 guided creation: goal type, optional material/date, editable plan review before takeover */}
 					{createOpen && (
-						<form
-							ref={createFormRef}
-							id="create-goal-form"
-							onSubmit={(e) => void handleCreate(e)}
-							data-testid="create-goal-form"
-							className="rounded-2xl border border-border/70 bg-card p-5 sm:p-6 space-y-5"
-						>
-							<div className="flex flex-wrap items-start justify-between gap-3">
-								<div className="space-y-1">
-									<h2 className="text-lg font-semibold text-foreground">Plan an Exam or Learning Goal</h2>
-									<p className="text-sm text-muted-foreground">
-										Start with the basics — build your roadmap interactively with the AI Study Plan Coach or set up topics manually.
-									</p>
-								</div>
-								<div role="group" aria-label="Plan type" className="inline-flex rounded-xl border border-border/70 bg-background p-1">
-									<button
-										type="button"
-										aria-pressed={kind === "exam"}
-										onClick={() => setKind("exam")}
-										className={cn(
-											"min-h-11 min-w-11 rounded-lg px-3 py-1 text-xs font-medium transition-colors",
-											kind === "exam" ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground",
-										)}
-									>
-										Upcoming Exam
-									</button>
-									<button
-										type="button"
-										aria-pressed={kind === "learning_goal"}
-										onClick={() => setKind("learning_goal")}
-										className={cn(
-											"min-h-11 min-w-11 rounded-lg px-3 py-1 text-xs font-medium transition-colors",
-											kind === "learning_goal"
-												? "bg-accent text-foreground"
-												: "text-muted-foreground hover:text-foreground",
-										)}
-									>
-										Self-Paced Goal
-									</button>
-								</div>
-							</div>
-
-							{aiCoachReady === false && (
-								<div
-									role="status"
-									className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/70 bg-background/70 px-3.5 py-2.5 text-xs text-muted-foreground"
-								>
-									<span>
-										No AI provider is connected yet — you can create this plan now and add topics manually, or connect an AI provider to use the Study Plan Coach.
-									</span>
-									<button
-										type="button"
-										onClick={() => openSettings("keys")}
-										className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-lg border border-border/70 bg-card px-2.5 py-1 text-xs font-medium text-foreground hover:bg-accent"
-									>
-										<SettingsIcon className="size-3.5" />
-										<span>Open AI Providers →</span>
-									</button>
-								</div>
-							)}
-
-							<div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
-								<label className="space-y-1.5 text-xs">
-									<span className="font-medium text-muted-foreground">Subject</span>
-									<input
-										ref={createSubjectInputRef}
-										type="text"
-										value={subject}
-										onChange={(e) => setSubject(e.target.value)}
-										placeholder="e.g. Biology, Calculus, History"
-										className="min-h-11 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
-									/>
-								</label>
-								<label className="space-y-1.5 text-xs">
-									<span className="font-medium text-muted-foreground">
-										{kind === "exam" ? "Exam Name" : "Goal Name"}
-									</span>
-									<input
-										type="text"
-										required
-										value={title}
-										onChange={(e) => setTitle(e.target.value)}
-										placeholder={placeholders.title}
-										className="min-h-11 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
-									/>
-								</label>
-								{kind === "exam" && (
-									<label className="space-y-1.5 text-xs">
-										<span className="font-medium text-muted-foreground">Exam Date (leave blank if unsure)</span>
-										<input
-											type="date"
-											min={todayDateKey()}
-											value={examDate}
-											onChange={(e) => setExamDate(e.target.value)}
-											className="min-h-11 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
-										/>
-									</label>
-								)}
-							</div>
-
-							<div className="rounded-xl border border-border/50 bg-background/50 overflow-hidden">
-								<button
-									type="button"
-									aria-expanded={useManualTopics}
-									aria-controls="manual-topic-list-panel"
-									onClick={() => setUseManualTopics((v) => !v)}
-									className="flex min-h-11 w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-xs font-medium text-muted-foreground transition-colors hover:bg-accent/40 hover:text-foreground"
-								>
-									<span>Already have an exact topic list? Paste it here (optional)</span>
-									<ChevronDownIcon className={cn("size-4 shrink-0 transition-transform", useManualTopics && "rotate-180")} />
-								</button>
-								{useManualTopics && (
-									<div id="manual-topic-list-panel" className="border-t border-border/40 px-3.5 pb-3.5 pt-3 space-y-1.5">
-										<label
-											htmlFor="manual-topic-list-input"
-											className="block text-xs font-medium text-muted-foreground"
-										>
-											Topics, one per line
-										</label>
-										<textarea
-											id="manual-topic-list-input"
-											rows={3}
-											value={topicsText}
-											onChange={(e) => setTopicsText(e.target.value)}
-											placeholder={placeholders.topics}
-											className="w-full rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground"
-										/>
-									</div>
-								)}
-							</div>
-
-							<div className="flex flex-wrap items-center gap-2">
-								<Button
-									type="submit"
-									size="sm"
-									disabled={creating}
-									className="min-h-11 gap-1.5"
-								>
-									{useManualTopics && topicsText.trim() ? (
-										<PlusIcon className="size-3.5" />
-									) : aiCoachReady === false ? (
-										<PlusIcon className="size-3.5" />
-									) : (
-										<SparklesIcon className="size-3.5" />
-									)}
-									<span>
-										{creating
-											? "Creating…"
-											: useManualTopics && topicsText.trim()
-												? "Create Study Plan from List"
-												: aiCoachReady === false
-													? "Create & Add Topics Manually"
-													: "Continue to AI Study Plan Coach"}
-									</span>
-								</Button>
-								{!(useManualTopics && topicsText.trim()) && aiCoachReady !== false && (
-									<Button
-										type="button"
-										size="sm"
-										variant="outline"
-										disabled={creating}
-										onClick={() => void submitCreateGoal(true)}
-										className="min-h-11"
-									>
-										Build Manually Instead
-									</Button>
-								)}
-								<Button
-									type="button"
-									size="sm"
-									variant="ghost"
-									onClick={() => setCreateOpen(false)}
-									className="min-h-11"
-								>
-									Cancel
-								</Button>
-							</div>
-						</form>
+						<GoalCreationWizard
+							initialKind={initialCreateKind ?? "exam"}
+							aiCoachReady={aiCoachReady}
+							onCancel={() => setCreateOpen(false)}
+							onCreated={({ destination }) => {
+								setCreateOpen(false);
+								router.push(destination);
+							}}
+						/>
 					)}
 
 					{/* Top-Level Section Filter — semantic pressed filter buttons for one unified overview */}

@@ -104,6 +104,12 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
 		if (!validated) return Response.json({ error: "Invalid nodes array" }, { status: 400 });
 		nodes = validated;
 	}
+	const linkedArrays: Partial<Record<"linkedSessionIds" | "linkedExamSimIds" | "linkedCardIds", string[]>> = {};
+	for (const key of ["linkedSessionIds", "linkedExamSimIds", "linkedCardIds"] as const) {
+		if (body[key] === undefined) continue;
+		if (!isStringArray(body[key])) return Response.json({ error: `Invalid ${key} array` }, { status: 400 });
+		linkedArrays[key] = [...new Set(body[key].map((item) => item.trim()).filter(Boolean))];
+	}
 
 	try {
 		const updated = updateGoal(id, {
@@ -118,6 +124,7 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
 			...(modules !== undefined ? { modules } : {}),
 			...(nodes !== undefined ? { nodes } : {}),
 			...(Array.isArray(body.libraryRefs) ? { libraryRefs: parseLibraryRefArray(body.libraryRefs) } : {}),
+			...linkedArrays,
 		});
 		if (!updated) return Response.json({ error: "Goal not found" }, { status: 404 });
 		return Response.json(getGoalWithReadiness(id));

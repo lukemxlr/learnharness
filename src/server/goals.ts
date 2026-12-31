@@ -11,6 +11,7 @@ import {
 } from "../core/contracts/attachments.ts";
 import {
 	isGoalTopicTeachingChat,
+	type GoalAdoptedProfile,
 	type GoalKind,
 	type GoalStatus,
 	type GoalWithReadiness,
@@ -50,6 +51,7 @@ import { isValidLibraryEntryId, syncGoalLibraryAccess, type GoalLibrarySyncMeta,
 import { inspectPdfBytes } from "./pdf-page-inspector.ts";
 import { resolveConfiguredRoleEngine } from "./role-engine.ts";
 import { effectiveSettings, stores } from "./stores.ts";
+import { pruneGoalDeadCardLinks, pruneGoalsDeadCardLinks } from "./goal-links.ts";
 
 function deriveStateMap(now: Date, memory?: LearnerMemorySnapshot) {
 	if (memory) {
@@ -79,7 +81,7 @@ function deriveStateMap(now: Date, memory?: LearnerMemorySnapshot) {
 }
 
 export function listGoalsWithReadiness(now = new Date(), memory?: LearnerMemorySnapshot): GoalWithReadiness[] {
-	const goals = stores.goalsStore.listGoals();
+	const goals = pruneGoalsDeadCardLinks(stores.goalsStore.listGoals());
 	const { stateMap, canonicalIdMap, watchpoints, evidence } = deriveStateMap(now, memory);
 	const examSims = stores.examSimStore.listFullSimulations();
 	return goals.map((goal) => ({
@@ -98,8 +100,9 @@ export function listGoalsWithReadiness(now = new Date(), memory?: LearnerMemoryS
 }
 
 export function getGoalWithReadiness(id: string, now = new Date(), memory?: LearnerMemorySnapshot): GoalWithReadiness | null {
-	const goal = stores.goalsStore.getGoal(id);
-	if (!goal) return null;
+	const stored = stores.goalsStore.getGoal(id);
+	if (!stored) return null;
+	const goal = pruneGoalDeadCardLinks(stored);
 	const { stateMap, canonicalIdMap, watchpoints, evidence } = deriveStateMap(now, memory);
 	const examSims = stores.examSimStore.listFullSimulations();
 	return {
@@ -129,6 +132,10 @@ export function isPastExamDate(dateKey: string | undefined | null, now: Date = n
 	return dateKey < localTodayKey(now);
 }
 
+function dedupeIds(values: readonly string[] | undefined): string[] {
+	return [...new Set((values ?? []).map((value) => value.trim()).filter(Boolean))];
+}
+
 export function createGoal(input: {
 	kind: GoalKind;
 	title: string;
@@ -138,6 +145,13 @@ export function createGoal(input: {
 	topics?: string[];
 	excludedTopics?: string[];
 	permittedAids?: string[];
+	modules?: RoadmapModule[];
+	nodes?: RoadmapNode[];
+	libraryRefs?: LibraryRef[];
+	linkedSessionIds?: string[];
+	linkedExamSimIds?: string[];
+	linkedCardIds?: string[];
+	adoptedProfile?: GoalAdoptedProfile;
 }): LearningGoal {
 	if (input.kind === "exam" && input.examDate && isPastExamDate(input.examDate)) {
 		throw new Error("Exam date cannot be in the past.");
@@ -155,6 +169,9 @@ export function createGoal(input: {
 				permittedAids: input.permittedAids,
 			})
 		: null;
+	const explicitNodes = input.nodes !== undefined ? sanitizeRoadmapNodes(input.nodes) : null;
+	const modules = input.modules !== undefined ? input.modules : (manual?.modules ?? []);
+	const nodes = explicitNodes ?? manual?.nodes ?? [];
 
 	const goal: LearningGoal = {
 		id,
@@ -165,19 +182,22 @@ export function createGoal(input: {
 		...(input.kind === "exam" && input.examDate ? { examDate: input.examDate } : {}),
 		status: "active",
 		materials: [],
+		...(input.libraryRefs?.length ? { libraryRefs: input.libraryRefs } : {}),
 		scopeContract: manual?.scopeContract ?? {
 			summary: input.description?.trim() || "",
-			includedTopics: [],
+			includedTopics: nodes.map((node) => node.title),
 			excludedTopics: input.excludedTopics ?? [],
 			permittedAids: input.permittedAids ?? [],
 			sourceAnchors: [],
 		},
-		modules: manual?.modules ?? [],
-		nodes: manual?.nodes ?? [],
+		modules,
+		nodes,
 		architectRounds: [],
 		advisoryPivots: [],
-		linkedSessionIds: [],
-		linkedExamSimIds: [],
+		linkedSessionIds: dedupeIds(input.linkedSessionIds),
+		linkedExamSimIds: dedupeIds(input.linkedExamSimIds),
+		linkedCardIds: dedupeIds(input.linkedCardIds),
+		...(input.adoptedProfile ? { adoptedProfile: input.adoptedProfile } : {}),
 		createdAt: nowIso,
 		updatedAt: nowIso,
 	};
@@ -279,10 +299,12 @@ function linkCompetenciesForNodes(goal: LearningGoal, nodes: RoadmapNode[]): Roa
  * must never promote them to manual extras on the next sync.
  */
 function seedLegacyGoalSyncBaseline(goal: LearningGoal, previousGoalIds: string[]) {
-	const linked = new Set(goal.linkedSessionIds);
 	const previousSet = new Set(previousGoalIds);
 	for (const summary of stores.chatStore.listChats()) {
-		if (!linked.has(summary.id) && summary.learningContext?.goalId !== goal.id) continue;
+		// D01: only sessions whose PRIMARY goal is this goal carry its library grants.
+		// Sessions merely linked in as existing content from another goal must keep
+		// their original settings and access untouched.
+		if (summary.learningContext?.goalId !== goal.id) continue;
 		const settings = summary.settings;
 		if (!settings) continue;
 		const access = settings.libraryAccess;
@@ -320,6 +342,9 @@ export function updateGoal(
 		modules: RoadmapModule[];
 		nodes: RoadmapNode[];
 		libraryRefs: LibraryRef[];
+		linkedSessionIds: string[];
+		linkedExamSimIds: string[];
+		linkedCardIds: string[];
 	}>,
 ): LearningGoal | null {
 	const existing = stores.goalsStore.getGoal(id);
@@ -334,6 +359,9 @@ export function updateGoal(
 		...(patch.scopeContract !== undefined ? { scopeContract: patch.scopeContract } : {}),
 		...(patch.modules !== undefined ? { modules: patch.modules } : {}),
 		...(patch.libraryRefs !== undefined ? { libraryRefs: patch.libraryRefs, latestMaterialCoverage: undefined } : {}),
+		...(patch.linkedSessionIds !== undefined ? { linkedSessionIds: dedupeIds(patch.linkedSessionIds) } : {}),
+		...(patch.linkedExamSimIds !== undefined ? { linkedExamSimIds: dedupeIds(patch.linkedExamSimIds) } : {}),
+		...(patch.linkedCardIds !== undefined ? { linkedCardIds: dedupeIds(patch.linkedCardIds) } : {}),
 		updatedAt: new Date().toISOString(),
 	};
 
@@ -1055,7 +1083,7 @@ async function runGoalArchitectAction(goalId: string, action: GoalArchitectActio
 function topicTeachingChats(goal: LearningGoal) {
 	const chats = new Map<string, { id: string; title: string; hasMessages: boolean }>();
 	const nodeIds = new Set(goal.nodes.map((node) => node.id));
-	for (const id of goal.linkedSessionIds) {
+	for (const id of goal.linkedSessionIds ?? []) {
 		const chat = stores.chatStore.getChat(id);
 		const nodeId = isGoalTopicTeachingChat(chat, goal.id, nodeIds);
 		if (!chat || !nodeId) continue;
@@ -1241,7 +1269,7 @@ export function launchGoalSession(
 
 		const updatedGoal: LearningGoal = {
 			...goal,
-			linkedSessionIds: [chat.id, ...goal.linkedSessionIds.filter((id) => id !== chat.id)],
+			linkedSessionIds: [chat.id, ...(goal.linkedSessionIds ?? []).filter((id) => id !== chat.id)],
 			updatedAt: new Date().toISOString(),
 		};
 		stores.goalsStore.saveGoal(updatedGoal);
