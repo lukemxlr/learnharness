@@ -3,6 +3,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, it } from "node:test";
+import type { RecommendationsByBudget, RecommendedAction } from "../src/core/contracts/activity.ts";
+
+// Contract type check: presets are guaranteed arrays, custom durations may be absent.
+type AssertTrue<T extends true> = T;
+type _PresetRequired = AssertTrue<undefined extends RecommendationsByBudget["25"] ? false : RecommendationsByBudget["25"] extends RecommendedAction[] ? true : false>;
+type _UnlimitedRequired = AssertTrue<undefined extends RecommendationsByBudget["unlimited"] ? false : RecommendationsByBudget["unlimited"] extends RecommendedAction[] ? true : false>;
+type _CustomOptional = AssertTrue<undefined extends RecommendationsByBudget["37"] ? true : false>;
+const _typeCheck: [_PresetRequired, _UnlimitedRequired, _CustomOptional] = [true, true, true];
+void _typeCheck;
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "lh-d09-"));
 process.env.LH_DATA_DIR = tempDir;

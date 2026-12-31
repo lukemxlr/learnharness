@@ -102,7 +102,7 @@ export function DashboardPage({
 
 	const [skipping, setSkipping] = useState(false);
 	const [skipError, setSkipError] = useState<string | null>(null);
-	const [skipRetry, setSkipRetry] = useState<(() => void) | null>(null);
+	const [failedSkipIds, setFailedSkipIds] = useState<Set<string> | null>(null);
 
 	const budgetKey = timeBudgetKey(budget);
 	const hasBudget = Object.prototype.hasOwnProperty.call(snapshot.recommendationsByBudget, budgetKey);
@@ -113,14 +113,17 @@ export function DashboardPage({
 
 	const requestId = useRef(0);
 	const pendingSkips = useRef<Set<string> | null>(null);
+	const snapshotRef = useRef(snapshot);
+	snapshotRef.current = snapshot;
 	const refresh = useCallback(async (nextSkipped?: Set<string>, budgetOverride?: TimeBudget) => {
 		const id = ++requestId.current;
 		if (nextSkipped) pendingSkips.current = nextSkipped;
 		const pending = pendingSkips.current;
 		const skip = [...(pending ?? skippedIds)].join(",");
+		const effectiveBudget = budgetOverride ?? budget;
 		const query = new URLSearchParams();
 		if (skip) query.set("skip", skip);
-		query.set("budget", timeBudgetKey(budgetOverride ?? budget));
+		query.set("budget", timeBudgetKey(effectiveBudget));
 		setRefreshing(true);
 		setSkipping(!!pending);
 		try {
@@ -132,13 +135,14 @@ export function DashboardPage({
 			if (pending) setSkippedIds(pending);
 			setRefreshError(null);
 			setSkipError(null);
-			setSkipRetry(null);
+			setFailedSkipIds(null);
 		} catch {
 			if (id !== requestId.current) return;
 			if (pending) {
 				setSkipError("Could not load another suggestion right now. Your current suggestion was kept.");
-				setSkipRetry(() => () => void refresh(pending));
-			} else {
+				setFailedSkipIds(pending);
+			}
+			if (!pending || !Object.prototype.hasOwnProperty.call(snapshotRef.current.recommendationsByBudget, timeBudgetKey(effectiveBudget))) {
 				setRefreshError("Could not refresh dashboard. Showing your last loaded view.");
 			}
 		} finally {
@@ -547,13 +551,13 @@ export function DashboardPage({
 									>
 										<span>{skipError}</span>
 										<div className="flex items-center gap-2">
-											{skipRetry && (
+											{failedSkipIds && (
 												<Button
 													type="button"
 													size="xs"
 													variant="outline"
 													disabled={skipping}
-													onClick={skipRetry}
+													onClick={() => void refresh(failedSkipIds)}
 													className="min-h-11 min-w-11"
 												>
 													{skipping ? "Retrying…" : "Retry"}
@@ -563,7 +567,7 @@ export function DashboardPage({
 												type="button"
 												onClick={() => {
 													setSkipError(null);
-													setSkipRetry(null);
+													setFailedSkipIds(null);
 												}}
 												className="min-h-11 rounded-md px-2 text-muted-foreground hover:text-foreground"
 											>
@@ -628,7 +632,7 @@ export function DashboardPage({
 														</span>
 													) : (
 														<span className="text-warning">
-															(No remaining option fits {budget} min. Start only if you have extra time.)
+															(This suggestion exceeds {budget} min. Start only if you have extra time.)
 														</span>
 													)}
 												</div>
@@ -681,7 +685,8 @@ export function DashboardPage({
 										</div>
 									</div>
 								)}
-								<TodayShelf snapshot={snapshot} localDay={localDay} resumeId={resume?.id} budget={budget} suggestions={suggestions}
+								<TodayShelf snapshot={snapshot} localDay={localDay} resumeId={resume?.id} budget={budget}
+									hasBudget={hasBudget} refreshing={refreshing} suggestions={suggestions}
 									launchingId={launchingId} startAction={startAction}
 									resetSkips={skippedIds.size && !skipping ? handleResetSkips : undefined} />
 							</section>

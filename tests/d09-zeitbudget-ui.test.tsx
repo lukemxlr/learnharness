@@ -6,7 +6,7 @@ import { afterEach, it } from "node:test";
 import { parseHTML } from "linkedom";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime.js";
 import { buildRecommendationsByBudget, type RecommendationInput } from "../src/core/learner/recommendations.ts";
-import { parseTimeBudget, type DashboardSnapshot, type FlashcardsDueSummary, type TimeBudget } from "../src/core/contracts/activity.ts";
+import { parseTimeBudget, type DashboardSnapshot, type FlashcardsDueSummary, type RecommendedAction, type TimeBudget } from "../src/core/contracts/activity.ts";
 import type { GoalWithReadiness, LearningGoal } from "../src/core/contracts/goals.ts";
 import { computeExamReadiness } from "../src/core/goals/readiness.ts";
 import { InteractionLayersProvider } from "../components/interaction-layers.tsx";
@@ -266,6 +266,10 @@ it("switches between direct choices, More budgets, custom duration and unlimited
 		assert.equal(pending.length, 1);
 		assert.equal(pending[0]?.url.pathname, "/api/dashboard");
 		assert.equal(pending[0]?.url.searchParams.get("budget"), "37");
+		assert.match(doc.getElementById("today-panel")?.textContent ?? "", /Updating suggestions/);
+		await act(async () => pending.shift()!.resolve(new Response(null, { status: 503 })));
+		assert.match(doc.getElementById("today-panel")?.textContent ?? "", /Could not load suggestions for 37 minutes/);
+		await act(async () => click(dom.win, doc.querySelector('[data-testid="dashboard-refresh-error"] button')));
 		await settle(dom.win, pending, 37);
 		assert.equal(heroTitle(doc), snapshotFor(37).recommendationsByBudget["37"]![0]?.title);
 		assert.equal(doc.querySelector('[data-testid="budget-more"]')?.textContent?.trim(), "37 min");
@@ -301,7 +305,7 @@ it("switches between direct choices, More budgets, custom duration and unlimited
 		assert.equal(heroTitle(doc), snapshotFor(5).recommendationsByBudget["5"]![0]?.title);
 		const shortHero = doc.querySelector('[data-testid="dashboard-next-actions"]')?.textContent ?? "";
 		assert.match(shortHero, /~35 min/);
-		assert.match(shortHero, /No remaining option fits 5 min\. Start only if you have extra time\./);
+		assert.match(shortHero, /This suggestion exceeds 5 min\. Start only if you have extra time\./);
 		assert.equal(dom.storage.size, 0, "budget selection is never persisted");
 	} finally {
 		globalThis.fetch = originalFetch;
@@ -383,6 +387,103 @@ it("keeps a deferred suggestion out of later budgets and sends it along when ref
 		await settle(dom.win, pending, 37);
 		assert.equal(heroTitle(doc), snapshotFor(37, new Set([deferredId])).recommendationsByBudget["37"]![0]?.title);
 		assert.ok(!(doc.body.textContent ?? "").includes(deferredTitle), "deferred suggestion stays hidden for a custom duration");
+	} finally {
+		globalThis.fetch = originalFetch;
+	}
+});
+
+it("retries a failed skip with the currently selected custom budget", async () => {
+	const dom = await setup();
+	const pending: PendingFetch[] = [];
+	const originalFetch = globalThis.fetch;
+	globalThis.fetch = input => new Promise<Response>(resolve => {
+		pending.push({ url: new URL(String(input), "http://localhost"), resolve });
+	});
+	try {
+		const doc = await renderDashboard(dom, pending);
+		const choose = async (value: string) => {
+			await act(async () => click(dom.win, doc.querySelector('[data-testid="budget-more"]')));
+			await act(async () => setInput(dom.win, doc.querySelector<HTMLInputElement>('[data-testid="budget-custom-input"]')!, value));
+			await act(async () => click(dom.win, doc.querySelector('[data-testid="budget-custom-apply"]')));
+		};
+		await choose("37");
+		await settle(dom.win, pending);
+		await act(async () => click(dom.win, doc.querySelector('[data-testid="budget-25"]')));
+		await act(async () => click(dom.win, [...doc.querySelectorAll("button")].find(b => b.textContent?.trim() === "Show another")!));
+		await act(async () => pending.shift()!.resolve(new Response(null, { status: 503 })));
+		await choose("37");
+		await act(async () => click(dom.win, doc.querySelector('[data-testid="dashboard-skip-error"] button')));
+		assert.equal(pending[0]?.url.searchParams.get("budget"), "37");
+		await settle(dom.win, pending);
+		assert.ok(heroTitle(doc));
+		await choose("1");
+		await act(async () => pending.shift()!.resolve(new Response(null, { status: 503 })));
+		assert.match(doc.body.textContent ?? "", /Could not load suggestions for 1 minute\./);
+
+		// Switching to an uncached custom duration while a skip is in flight keeps a retry path if it fails.
+		await act(async () => click(dom.win, doc.querySelector('[data-testid="budget-25"]')));
+		await act(async () => click(dom.win, [...doc.querySelectorAll("button")].find(b => b.textContent?.trim() === "Show another")!));
+		await choose("38");
+		assert.equal(pending.length, 2);
+		await act(async () => pending.shift()!.resolve(new Response(null, { status: 503 })));
+		await act(async () => pending.shift()!.resolve(new Response(null, { status: 503 })));
+		assert.ok(doc.querySelector('[data-testid="dashboard-refresh-error"]'), "shows refresh error when uncached custom budget fails");
+		await act(async () => click(dom.win, doc.querySelector('[data-testid="dashboard-refresh-error"] button')));
+		assert.equal(pending[0]?.url.searchParams.get("budget"), "38");
+		await settle(dom.win, pending, 38);
+		assert.equal(heroTitle(doc), snapshotFor(38).recommendationsByBudget["38"]![0]?.title);
+	} finally {
+		globalThis.fetch = originalFetch;
+	}
+});
+
+it("keeps a due independent check ahead of shorter revealing cards without claiming nothing fits", async () => {
+	const dom = await setup();
+	const pending: PendingFetch[] = [];
+	const originalFetch = globalThis.fetch;
+	const dueCheck: RecommendedAction = {
+		id: "blind_retest:c1",
+		kind: "blind_retest",
+		title: "Independent check on Integration",
+		reason: "Due independent verification before revealing cards.",
+		estimatedMinutes: 10,
+		priorityScore: 100,
+		competencyIds: ["c1"],
+		launch: { type: "navigate", href: "/chat/new?mode=practice" },
+	};
+	const cards: RecommendedAction = {
+		id: "flashcards:due",
+		kind: "flashcards",
+		title: "Review due flashcards",
+		reason: "5 cards due.",
+		estimatedMinutes: 5,
+		priorityScore: 60,
+		launch: { type: "navigate", href: "/plugins/flashcards/due" },
+	};
+	const tightSnapshot: DashboardSnapshot = {
+		...snapshotFor(),
+		recommendationsByBudget: {
+			...snapshotFor().recommendationsByBudget,
+			"5": [dueCheck, cards],
+		},
+	};
+	globalThis.fetch = input => new Promise<Response>(resolve => {
+		pending.push({ url: new URL(String(input), "http://localhost"), resolve });
+	});
+	try {
+		const doc = await renderDashboard(dom, pending);
+		await act(async () => click(dom.win, doc.querySelector('[data-testid="budget-more"]')));
+		await act(async () => setInput(dom.win, doc.querySelector<HTMLInputElement>('[data-testid="budget-custom-input"]')!, "5"));
+		await act(async () => click(dom.win, doc.querySelector('[data-testid="budget-custom-apply"]')));
+		await act(async () => pending.shift()!.resolve(new Response(JSON.stringify(tightSnapshot), { status: 200, headers: { "content-type": "application/json" } })));
+		assert.equal(heroTitle(doc), dueCheck.title);
+		const heroText = doc.querySelector('[data-testid="dashboard-next-actions"]')?.textContent ?? "";
+		assert.match(heroText, /This suggestion exceeds 5 min\. Start only if you have extra time\./);
+		assert.ok(!heroText.includes("No remaining option fits 5 min"));
+		await act(async () => click(dom.win, doc.getElementById("today-Suggestions")));
+		const panelText = doc.getElementById("today-panel")?.textContent ?? "";
+		assert.match(panelText, /Review due flashcards/);
+		assert.ok(!panelText.includes("over 5 min"));
 	} finally {
 		globalThis.fetch = originalFetch;
 	}
