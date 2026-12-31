@@ -6,6 +6,8 @@ import { useRouter } from "next/navigation";
 import {
 	ArrowRightIcon,
 	BookOpenIcon,
+	CheckIcon,
+	ChevronDownIcon,
 	ClockIcon,
 	DumbbellIcon,
 	GraduationCapIcon,
@@ -14,6 +16,7 @@ import {
 } from "lucide-react";
 import { TopBar } from "@/components/top-bar";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { StatusSegmentBar, StatusSegmentLegend } from "@/components/exams/status-segment-bar";
 import { useModelCatalog } from "@/components/model-catalog";
 import { stashOpeningPrompt } from "@/components/opening-prompt";
@@ -21,13 +24,28 @@ import { useServerEvent, useServerResync } from "@/components/server-events";
 import { savedSlotsConfigured, strongKeyless } from "@/components/setup-cta";
 import { SetupDialog } from "@/components/setup-dialog";
 import { formatDaysCountdown, todayDateKey } from "@/components/ui/study-format";
-import { type DashboardSnapshot, type PersonalLearningProfile, type RecommendedAction, type TimeBudgetMinutes } from "@/src/core";
+import {
+	DEFAULT_TIME_BUDGET_MINUTES,
+	DIRECT_TIME_BUDGETS,
+	MAX_TIME_BUDGET_MINUTES,
+	MIN_TIME_BUDGET_MINUTES,
+	MORE_TIME_BUDGETS,
+	parseTimeBudget,
+	timeBudgetKey,
+	type DashboardSnapshot,
+	type PersonalLearningProfile,
+	type RecommendedAction,
+	type TimeBudget,
+} from "@/src/core";
 import { cn } from "@/lib/utils";
 import { subjectMotifFor } from "./subject-motif";
 import { ColdStart } from "./cold-start";
 import { TodayShelf } from "./today-shelf";
+import { timeBudgetLabel, timeBudgetPhrase } from "./time-budget";
 
-const BUDGETS: readonly TimeBudgetMinutes[] = [10, 25, 45];
+const MORE_OPTIONS: readonly TimeBudget[] = [...MORE_TIME_BUDGETS, "unlimited"];
+const isDirectBudget = (budget: TimeBudget) =>
+	typeof budget === "number" && (DIRECT_TIME_BUDGETS as readonly number[]).includes(budget);
 
 // The learner's calendar can differ from the server's. Recheck after sleep
 // as well as at midnight, without changing the server-rendered first frame.
@@ -68,7 +86,10 @@ export function DashboardPage({
 }) {
 	const router = useRouter();
 	const [snapshot, setSnapshot] = useState<DashboardSnapshot>(initialSnapshot);
-	const [budget, setBudget] = useState<TimeBudgetMinutes>(25);
+	const [budget, setBudget] = useState<TimeBudget>(DEFAULT_TIME_BUDGET_MINUTES);
+	const [moreBudgetsOpen, setMoreBudgetsOpen] = useState(false);
+	const [customBudgetInput, setCustomBudgetInput] = useState(String(DEFAULT_TIME_BUDGET_MINUTES));
+	const [customBudgetError, setCustomBudgetError] = useState<string | null>(null);
 	const [skippedIds, setSkippedIds] = useState<Set<string>>(() => new Set());
 	const [launchingId, setLaunchingId] = useState<string | null>(null);
 	const [error, setError] = useState<string | null>(null);
@@ -83,22 +104,27 @@ export function DashboardPage({
 	const [skipError, setSkipError] = useState<string | null>(null);
 	const [skipRetry, setSkipRetry] = useState<(() => void) | null>(null);
 
+	const budgetKey = timeBudgetKey(budget);
+	const hasBudget = Object.prototype.hasOwnProperty.call(snapshot.recommendationsByBudget, budgetKey);
 	const visibleRecommendations = useMemo(() => {
-		const list = snapshot.recommendationsByBudget[String(budget) as "10" | "25" | "45"] ?? [];
+		const list = snapshot.recommendationsByBudget[timeBudgetKey(budget)] ?? [];
 		return list.filter((item) => !skippedIds.has(item.id)).slice(0, 3);
 	}, [snapshot.recommendationsByBudget, budget, skippedIds]);
 
 	const requestId = useRef(0);
 	const pendingSkips = useRef<Set<string> | null>(null);
-	const refresh = useCallback(async (nextSkipped?: Set<string>) => {
+	const refresh = useCallback(async (nextSkipped?: Set<string>, budgetOverride?: TimeBudget) => {
 		const id = ++requestId.current;
 		if (nextSkipped) pendingSkips.current = nextSkipped;
 		const pending = pendingSkips.current;
 		const skip = [...(pending ?? skippedIds)].join(",");
+		const query = new URLSearchParams();
+		if (skip) query.set("skip", skip);
+		query.set("budget", timeBudgetKey(budgetOverride ?? budget));
 		setRefreshing(true);
 		setSkipping(!!pending);
 		try {
-			const res = await fetch(skip ? `/api/dashboard?skip=${encodeURIComponent(skip)}` : "/api/dashboard", { cache: "no-store" });
+			const res = await fetch(`/api/dashboard?${query.toString()}`, { cache: "no-store" });
 			if (!res.ok) throw new Error();
 			const data = await res.json() as DashboardSnapshot;
 			if (id !== requestId.current) return;
@@ -122,7 +148,7 @@ export function DashboardPage({
 				setSkipping(false);
 			}
 		}
-	}, [skippedIds]);
+	}, [skippedIds, budget]);
 
 	useServerEvent("learner-memory-changed", () => void refresh());
 	useServerEvent("goals-changed", () => void refresh());
@@ -154,6 +180,32 @@ export function DashboardPage({
 	function handleResetSkips() {
 		const empty = new Set<string>();
 		void refresh(empty);
+	}
+
+	function chooseBudget(next: TimeBudget) {
+		setBudget(next);
+		setMoreBudgetsOpen(false);
+		setCustomBudgetError(null);
+		if (!Object.prototype.hasOwnProperty.call(snapshot.recommendationsByBudget, timeBudgetKey(next))) {
+			void refresh(undefined, next);
+		}
+	}
+
+	function toggleMoreBudgets() {
+		if (!moreBudgetsOpen) {
+			setCustomBudgetInput(String(typeof budget === "number" ? budget : 30));
+			setCustomBudgetError(null);
+		}
+		setMoreBudgetsOpen((open) => !open);
+	}
+
+	function applyCustomBudget() {
+		const parsed = parseTimeBudget(customBudgetInput);
+		if (typeof parsed !== "number") {
+			setCustomBudgetError(`Enter a whole number of minutes from ${MIN_TIME_BUDGET_MINUTES} to ${MAX_TIME_BUDGET_MINUTES}.`);
+			return;
+		}
+		chooseBudget(parsed);
 	}
 
 	async function startAction(action: RecommendedAction, opts?: { fresh?: boolean }) {
@@ -369,28 +421,120 @@ export function DashboardPage({
 										</p>
 									</div>
 									<div
-										role="group"
-										aria-label="Study time budget"
-										className="inline-flex items-center gap-1 rounded-xl border border-border/70 bg-background/80 p-1"
+										className="relative"
+										onKeyDown={(event) => {
+											if (event.key === "Escape" && moreBudgetsOpen) setMoreBudgetsOpen(false);
+										}}
 									>
-										<ClockIcon className="ml-2 mr-0.5 size-3.5 text-muted-foreground" />
-										{BUDGETS.map((m) => (
+										<div
+											role="group"
+											aria-label="Study time budget"
+											className="inline-flex flex-wrap items-center gap-1 rounded-xl border border-border/70 bg-background/80 p-1"
+										>
+											<ClockIcon className="ml-2 mr-0.5 size-3.5 text-muted-foreground" />
+											{DIRECT_TIME_BUDGETS.map((m) => (
+												<button
+													key={m}
+													type="button"
+													data-testid={`budget-${m}`}
+													aria-pressed={budget === m}
+													onClick={() => chooseBudget(m)}
+													className={cn(
+														"min-h-11 rounded-lg px-3 py-1 text-xs font-medium transition-colors",
+														budget === m
+															? "bg-accent text-foreground shadow-xs"
+															: "text-muted-foreground hover:text-foreground",
+													)}
+												>
+													{m} min
+												</button>
+											))}
 											<button
-												key={m}
 												type="button"
-												data-testid={`budget-${m}`}
-												aria-pressed={budget === m}
-												onClick={() => setBudget(m)}
+												data-testid="budget-more"
+												aria-haspopup="true"
+												aria-expanded={moreBudgetsOpen}
+												aria-controls="budget-more-panel"
+												aria-pressed={!isDirectBudget(budget)}
+												onClick={toggleMoreBudgets}
 												className={cn(
-													"min-h-11 rounded-lg px-3 py-1 text-xs font-medium transition-colors",
-													budget === m
+													"inline-flex min-h-11 items-center gap-1 rounded-lg px-3 py-1 text-xs font-medium transition-colors",
+													!isDirectBudget(budget)
 														? "bg-accent text-foreground shadow-xs"
 														: "text-muted-foreground hover:text-foreground",
 												)}
 											>
-												{m} min
+												<span>{isDirectBudget(budget) ? "More" : timeBudgetLabel(budget)}</span>
+												<ChevronDownIcon className={cn("size-3.5 transition-transform", moreBudgetsOpen && "rotate-180")} />
 											</button>
-										))}
+										</div>
+										{moreBudgetsOpen && (
+											<div
+												id="budget-more-panel"
+												data-testid="budget-more-panel"
+												role="group"
+												aria-label="More time budgets"
+												className="absolute right-0 top-full z-30 mt-2 w-72 max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-card p-2 text-left shadow-lg"
+											>
+												{MORE_OPTIONS.map((option) => (
+													<button
+														key={option}
+														type="button"
+														data-testid={`budget-${option}`}
+														aria-pressed={budget === option}
+														onClick={() => chooseBudget(option)}
+														className={cn(
+															"flex min-h-11 w-full items-center justify-between gap-2 rounded-lg px-3 py-1.5 text-sm transition-colors",
+															budget === option
+																? "bg-accent text-foreground"
+																: "text-muted-foreground hover:bg-accent/50 hover:text-foreground",
+														)}
+													>
+														<span>{timeBudgetLabel(option)}</span>
+														{budget === option && <CheckIcon className="size-4" />}
+													</button>
+												))}
+												<div className="my-1.5 h-px bg-border" />
+												<div className="space-y-1.5 px-2 pb-1 pt-1">
+													<label htmlFor="budget-custom-input" className="block text-xs font-medium text-muted-foreground">
+														Custom duration (minutes)
+													</label>
+													<div className="flex items-center gap-2">
+														<Input
+															id="budget-custom-input"
+															data-testid="budget-custom-input"
+															type="number"
+															inputMode="numeric"
+															min={MIN_TIME_BUDGET_MINUTES}
+															max={MAX_TIME_BUDGET_MINUTES}
+															step={1}
+															value={customBudgetInput}
+															onChange={(event) => {
+																setCustomBudgetInput(event.target.value);
+																setCustomBudgetError(null);
+															}}
+															aria-invalid={!!customBudgetError}
+															aria-describedby={customBudgetError ? "budget-custom-error" : undefined}
+															className="h-11"
+														/>
+														<Button
+															type="button"
+															size="sm"
+															data-testid="budget-custom-apply"
+															onClick={applyCustomBudget}
+															className="min-h-11"
+														>
+															Use
+														</Button>
+													</div>
+													{customBudgetError && (
+														<p id="budget-custom-error" data-testid="budget-custom-error" role="alert" className="text-xs text-destructive">
+															{customBudgetError}
+														</p>
+													)}
+												</div>
+											</div>
+										)}
 									</div>
 								</div>
 
@@ -445,9 +589,11 @@ export function DashboardPage({
 									</div>
 								) : !heroRecommendation ? (
 									<div className="rounded-xl border border-dashed border-border/80 bg-background/40 p-5 text-center space-y-2.5 text-sm text-muted-foreground">
-										{skippedIds.size > 0 ? (
+										{!hasBudget ? (
+											<p>{refreshing ? "Updating suggestions…" : `Could not load suggestions for ${timeBudgetPhrase(budget)}.`}</p>
+										) : skippedIds.size > 0 ? (
 											<>
-												<p>You&apos;ve skipped all suggestions for {budget} minutes.</p>
+												<p>You&apos;ve skipped all suggestions for {timeBudgetPhrase(budget)}.</p>
 												<Button type="button" size="sm" variant="outline" onClick={handleResetSkips} className="gap-1.5">
 													<RotateCcwIcon className="size-3.5" />
 													<span>Show skipped suggestions</span>
@@ -473,7 +619,9 @@ export function DashboardPage({
 													{heroRecommendation.subject && (
 														<span className="text-foreground/75">{heroRecommendation.subject}</span>
 													)}
-													{heroRecommendation.estimatedMinutes <= budget ? (
+													{budget === "unlimited" ? (
+														<span className="sr-only">(no time limit)</span>
+													) : heroRecommendation.estimatedMinutes <= budget ? (
 														<span className="sr-only">
 															(fits your {budget} min slot)
 														</span>

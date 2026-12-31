@@ -3,7 +3,7 @@
  * read-only Flashcards summary, recent sessions, and budget-filtered recommendations.
  */
 
-import { activeProblemOf, buildRecommendationSnapshot, danglingQuestionOf, pendingPluginQuestionOf, projectActivityEffort, type DashboardSnapshot } from "../core/index.ts";
+import { activeProblemOf, buildRecommendationSnapshot, danglingQuestionOf, parseTimeBudget, pendingPluginQuestionOf, projectActivityEffort, type DashboardSnapshot, type TimeBudget } from "../core/index.ts";
 import { getOrBuildActivityIndex } from "./activity-index.ts";
 import { projectNativePoseMessages } from "./antigravity-pose.ts";
 import { recentCardSolutions } from "./flashcard-evidence.ts";
@@ -17,18 +17,22 @@ export function skippedRecommendationIds(req: Request) {
 	return new Set(raw.split(",").map(id => id.trim()).filter(Boolean));
 }
 
-export function getStudyRecommendations(now: Date, skippedIds?: ReadonlySet<string>) {
+export function requestedTimeBudget(req: Request): TimeBudget | undefined {
+	return parseTimeBudget(new URL(req.url).searchParams.get("budget"));
+}
+
+export function getStudyRecommendations(now: Date, skippedIds?: ReadonlySet<string>, budget?: TimeBudget) {
 	const memory = getLearnerMemorySnapshot(now);
 	const goals = listGoalsWithReadiness(now, memory);
 	const flashcards = readFlashcardsDueSummary(undefined, now.getTime());
 	const recentlyShown = recentCardSolutions(new Map(Object.entries(memory.canonicalCompetencyIds ?? {})));
 	const active = buildRecommendationSnapshot({ ...memory, goals, flashcards, skippedIds,
-		recentlyShown: id => recentlyShown(id, now.getTime()) });
+		recentlyShown: id => recentlyShown(id, now.getTime()) }, budget);
 	return { memory, goals, flashcards, ...active };
 }
 
-export function getDashboardSnapshot(now = new Date(), skippedIds?: ReadonlySet<string>): DashboardSnapshot {
-	const { memory, goals, flashcards, recommendations, competencies, watchpoints } = getStudyRecommendations(now, skippedIds);
+export function getDashboardSnapshot(now = new Date(), skippedIds?: ReadonlySet<string>, budget?: TimeBudget): DashboardSnapshot {
+	const { memory, goals, flashcards, recommendations, competencies, watchpoints } = getStudyRecommendations(now, skippedIds, budget);
 	const allGoals = goals.filter((g) => g.goal.status === "active");
 	const exams = allGoals.filter((g) => g.goal.kind === "exam");
 	const learningGoals = allGoals.filter((g) => g.goal.kind === "learning_goal");
