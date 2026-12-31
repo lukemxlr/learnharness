@@ -108,7 +108,7 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
 	for (const key of ["linkedSessionIds", "linkedExamSimIds", "linkedCardIds"] as const) {
 		if (body[key] === undefined) continue;
 		if (!isStringArray(body[key])) return Response.json({ error: `Invalid ${key} array` }, { status: 400 });
-		linkedArrays[key] = [...new Set(body[key].map((item) => item.trim()).filter(Boolean))];
+		linkedArrays[key] = body[key];
 	}
 	let adoptedProfile: GoalAdoptedProfile | null | undefined;
 	if (body.adoptedProfile !== undefined) {

@@ -540,8 +540,8 @@ describe("D01 linked content panel UI", () => {
 				const kind = parsed.searchParams.get("kind");
 				const id = parsed.searchParams.get("id");
 				if (kind === "card") {
-					const item = state.available.cards.find((entry) => entry.id === id)!;
-					item.linked = false;
+					const item = state.available.cards.find((entry) => entry.id === id);
+					if (item) item.linked = false;
 					state.linked.cards = state.linked.cards.filter((entry) => entry.id !== id);
 				}
 				return Response.json({ goal: { id: "goal_ui_links" }, link: { kind, id, removed: true } });
@@ -574,6 +574,18 @@ describe("D01 linked content panel UI", () => {
 		const del = calls.find((call) => call.method === "DELETE");
 		assert.ok(del?.url.includes("kind=card") && del.url.includes("id=c1"));
 		assert.equal(byTest("link-card-c1").textContent?.trim(), "Link");
+
+		state.available.cards = [];
+		state.linked.cards = [{ id: "missing", question: "missing", answer: "", deckNames: [], linked: true }];
+		await act(async () => {
+			root!.render(<GoalContentLinks key="offline" goalId="goal_ui_links" />);
+		});
+		await flush();
+		assert.equal(byTest("link-card-missing").textContent?.trim(), "Unlink");
+		await act(async () => byTest("link-card-missing").click());
+		await flush();
+		assert.equal(state.linked.cards.length, 0);
+		assert.equal(document.querySelector('[data-testid="link-card-missing"]'), null);
 	});
 });
 

@@ -134,7 +134,7 @@ export function isPastExamDate(dateKey: string | undefined | null, now: Date = n
 }
 
 function dedupeIds(values: readonly string[] | undefined): string[] {
-	return [...new Set((values ?? []).map((value) => value.trim()).filter(Boolean))];
+	return [...new Set((values ?? []).map((value) => value.trim()))];
 }
 
 export function createGoal(input: {

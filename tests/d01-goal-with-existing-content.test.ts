@@ -626,6 +626,7 @@ describe("D01 direct API validation, profile snapshot editing and backup hardeni
 			{ linkedExamSimIds: [chat.id] },
 			{ linkedSessionIds: [sim.id] },
 			{ linkedCardIds: ["card_missing"] },
+			{ linkedCardIds: ["  "] },
 		]) {
 			const res = await putGoalRoute(
 				await jsonRequest(`http://localhost/api/goals/${created.id}`, "PUT", patch),

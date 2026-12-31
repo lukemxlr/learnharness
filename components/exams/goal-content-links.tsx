@@ -77,6 +77,9 @@ export function GoalContentLinks({
 	const sessionCount = data?.linked.sessions.length ?? 0;
 	const exerciseCount = data?.linked.exercises.length ?? 0;
 	const cardCount = data?.linked.cards.length ?? 0;
+	// Unreadable originals are absent from the catalog but still have removable links.
+	const availableCardIds = new Set(data?.available.cards.map(card => card.id));
+	const cards = data ? [...data.available.cards, ...data.linked.cards.filter(card => !availableCardIds.has(card.id))] : [];
 
 	return (
 		<div data-testid="goal-content-links" className="space-y-4">
@@ -167,13 +170,15 @@ export function GoalContentLinks({
 
 			<section className="space-y-2" aria-labelledby="link-cards-heading">
 				<h3 id="link-cards-heading" className="text-sm font-semibold text-foreground">Flashcards</h3>
-				{data?.available.cards.length ? (
-					data.available.cards.map((card) => (
+				{cards.length ? (
+					cards.map((card) => (
 						<div key={card.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/60 bg-card/85 px-4 py-3">
 							<div className="min-w-0 flex-1">
 								<p className="font-medium text-sm text-foreground">{card.question}</p>
 								<p className="text-xs text-muted-foreground">
-									{card.deckNames.length > 0 ? card.deckNames.join(", ") : "No deck"} · {card.answer}
+									{availableCardIds.has(card.id)
+										? <>{card.deckNames.length > 0 ? card.deckNames.join(", ") : "No deck"} · {card.answer}</>
+										: "Original card unavailable"}
 								</p>
 							</div>
 							<LinkToggle
