@@ -16,6 +16,7 @@ import path from "node:path";
 import type { ChatRecord } from "../core/contracts/chat.ts";
 import type { LearningGoal } from "../core/contracts/goals.ts";
 import { zipEntries } from "./bounded-zip.ts";
+import { hadLibraryBackup } from "./backup-inventory.ts";
 import { PATHS } from "../../config.ts";
 import {
 	attachmentKindForMime,
@@ -409,7 +410,9 @@ export function reconcileLibraryCatalog(
 	const catalog = readLibraryCatalogRaw(dataDir, onCatalogRawRead);
 	// Only a complete scan may replace the catalog or become a backup.
 	if (!fs.lstatSync(/* turbopackIgnore: true */ filesRoot, { throwIfNoEntry: false })) {
-		if (catalog.entries.length === 0) return catalog;
+		// If the entire library is offline, its catalog is missing too. Check the
+		// independent archive inventory before any caller can recreate the root.
+		if (catalog.entries.length === 0 && !hadLibraryBackup(dataDir)) return catalog;
 		throw new LibraryValidationError("Study Library files directory is missing.", 409);
 	}
 
@@ -1824,17 +1827,17 @@ export function libraryFileResponseHeaders(entry: LibraryEntry): Record<string, 
 }
 
 export function inspectLibraryStorageStats(dataDir: string = PATHS.data): {
-	libraryFiles: number;
-	libraryFolders: number;
-	libraryBytes: number;
+	libraryFiles?: number;
+	libraryFolders?: number;
+	libraryBytes?: number;
 } {
 	// Keep backup history and retry controls available even when a scan fails.
-	// Only the size estimate may fall back to the last known catalog.
+	// Missing counts mean unavailable, not an empty library.
 	let catalog: LibraryCatalog;
 	try {
 		catalog = reconcileLibraryCatalog(dataDir, false);
 	} catch {
-		catalog = readLibraryCatalogRaw(dataDir);
+		return {};
 	}
 	let libraryFiles = 0;
 	let libraryFolders = 0;

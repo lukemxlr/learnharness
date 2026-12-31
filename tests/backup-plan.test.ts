@@ -73,11 +73,15 @@ test("C07 skips first day, catches up once, preserves manual/safety copies and l
 	}
 	const { GET } = await import("../app/api/backups/route.ts");
 	const { GET: getLibrary } = await import("../app/api/library/route.ts");
+	const { createLibraryFolder } = await import("../src/server/library.ts");
 	// No library UI or explicit reconciliation has ever indexed the directly copied book.
 	const library = join(dir, "library");
 	const offline = join(root, "offline");
 	fs.renameSync(library, offline);
 	try {
+		assert.equal(getLibrary(new Request("http://localhost/api/library")).status, 409);
+		await assert.rejects(createLibraryFolder({ name: "test", dataDir: dir }), /directory is missing/);
+		assert.equal(fs.existsSync(library), false);
 		await assert.rejects(runBackupPlan("pre-update", dir), /directory is missing/);
 		assert.deepEqual(ids(), expected);
 	} finally {
@@ -86,6 +90,19 @@ test("C07 skips first day, catches up once, preserves manual/safety copies and l
 	const catalogFile = join(dir, "library", "catalog.json");
 	const catalog = fs.readFileSync(catalogFile);
 	assert.ok(catalog.includes("biology/notes.txt"));
+	try {
+		fs.writeFileSync(catalogFile, "{");
+		await assert.rejects(runBackupPlan("retry", dir));
+		const response = await GET();
+		assert.equal(response.status, 200);
+		const body = await response.json();
+		assert.ok(body.plan.error);
+		assert.equal(body.current.libraryBytes, undefined);
+		assert.equal(body.backups.length, expected.length);
+		assert.deepEqual(ids(), expected);
+	} finally {
+		fs.writeFileSync(catalogFile, catalog);
+	}
 	const files = join(dir, "library", "files");
 	fs.renameSync(files, offline);
 	try {
@@ -94,7 +111,6 @@ test("C07 skips first day, catches up once, preserves manual/safety copies and l
 		assert.equal(response.status, 200);
 		assert.ok((await response.json()).plan.error);
 		assert.equal(getLibrary(new Request("http://localhost/api/library")).status, 409);
-		const { createLibraryFolder } = await import("../src/server/library.ts");
 		await assert.rejects(createLibraryFolder({ name: "test", dataDir: dir }), /directory is missing/);
 		assert.deepEqual(fs.readFileSync(catalogFile), catalog);
 		assert.equal(fs.existsSync(files), false);

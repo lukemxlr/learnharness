@@ -15,6 +15,7 @@ import { DatabaseSync } from "node:sqlite";
 import { StringDecoder } from "node:string_decoder";
 import { readPersonalProfile } from "../store/sqlite/personal-profile.ts";
 import { resolveRoleSpec } from "../core/settings-resolution.ts";
+import { listBackupSnapshotsInDir } from "./backup-inventory.ts";
 import { stores } from "./stores.ts";
 import { PATHS } from "../../config.ts";
 import { emit } from "../core/events.ts";
@@ -131,7 +132,6 @@ import {
 	inspectLibraryStorageStats,
 	isLibraryArchivePath,
 	iterateLibraryArchiveDiskEntries,
-	libraryFilesDir,
 	LIBRARY_ARCHIVE_CATALOG,
 	LibraryValidationError,
 	planLibraryRestore,
@@ -1445,28 +1445,6 @@ function makeBackupId(reason: BackupReason, now: Date): string {
 	return `${reason}_${stamp}_${suffix}`;
 }
 
-function listBackupSnapshotsInDir(dir: string): BackupSnapshotMeta[] {
-	if (!fs.existsSync(/* turbopackIgnore: true */ dir)) return [];
-	const items: BackupSnapshotMeta[] = [];
-	for (const d of fs.readdirSync(/* turbopackIgnore: true */ dir, { withFileTypes: true })) {
-		if (!d.isFile() || !d.name.endsWith(".meta.json")) continue;
-		const id = d.name.slice(0, -".meta.json".length);
-		if (!isValidBackupId(id)) continue;
-		const archivePath = path.join(/* turbopackIgnore: true */ dir, `${id}.tar.gz`);
-		if (!fs.existsSync(/* turbopackIgnore: true */ archivePath)) continue;
-		try {
-			const parsed = JSON.parse(
-				fs.readFileSync(/* turbopackIgnore: true */ path.join(/* turbopackIgnore: true */ dir, d.name), "utf8"),
-			) as BackupSnapshotMeta;
-			if (parsed && parsed.id === id && typeof parsed.createdAt === "string") items.push(parsed);
-		} catch {
-			/* ignore corrupt metadata */
-		}
-	}
-	items.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
-	return items;
-}
-
 function pruneOldBackups(dir: string, keepId: string, automaticKeep?: number): void {
 	const automatic = automaticKeep !== undefined;
 	const metas = listBackupSnapshotsInDir(dir).filter(m =>
@@ -1684,15 +1662,6 @@ export function createBackupSnapshotV2(options: {
 			}
 
 			if (includesLibrary) {
-				// The catalog itself may be offline along with the files. A previously
-				// populated library then cannot be distinguished from a first empty one locally.
-				if (automatic && !fs.lstatSync(/* turbopackIgnore: true */ libraryFilesDir(dataDir), { throwIfNoEntry: false })) {
-					const previous = listBackupSnapshotsInDir(dir).find(m =>
-						m.includesLibrary && (m.reason === "scheduled" || m.reason === "pre-update"));
-					if (previous && ((previous.counts.libraryFiles ?? 0) > 0 || (previous.counts.libraryFolders ?? 0) > 0)) {
-						throw new Error("Study Library files directory is missing.");
-					}
-				}
 				for (const libEntry of iterateLibraryArchiveDiskEntries(dataDir, true, automatic ? "index" : false, (size) => {
 					if (size > resolveLibraryQuotaBytes()) throw new Error("Study Library exceeds its storage quota.");
 					assertSufficientDiskSpace(dir, Math.ceil(size * 1.02) + 1024 * 1024, "writing library archive");

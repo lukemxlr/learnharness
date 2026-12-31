@@ -303,7 +303,7 @@ export function BackupsAndMigrationSection() {
 				<div className="min-w-0 space-y-3 text-sm [overflow-wrap:anywhere]">
 					{data?.privacy && <>
 						<p>Profile folder <code>{data.privacy.dataDir}</code><br/>
-							{formatCounts(data.current)} · {formatBytes((data.current.coreBytes ?? 0) + (data.current.libraryBytes ?? 0))}</p>
+							{formatCounts(data.current)} · {data.current.libraryBytes === undefined ? "Study Library size unavailable" : formatBytes((data.current.coreBytes ?? 0) + data.current.libraryBytes)}</p>
 						<p>{data.backups.length} backups in <code>{data.privacy.backupDir}</code>
 							{data.backups[0] && <> · Latest {formatTimestamp(data.backups[0].createdAt)}</>}</p>
 						<p>Default tutor · {data.privacy.tutor ?? "Not configured"}<br/>
@@ -430,8 +430,8 @@ export function BackupsAndMigrationSection() {
 				<div className="flex flex-wrap items-center gap-2">
 					<label className="flex min-h-11 w-full flex-wrap items-center gap-2 text-xs">
 						<input type="checkbox" checked={includeLibrary} disabled={busy !== null} onChange={(event) => setIncludeLibrary(event.target.checked)} className="accent-primary" />
-						Include Study Library{data ? ` (${formatBytes(data.current.libraryBytes ?? 0)})` : ""}
-						{data && <span className="text-muted-foreground">Estimated uncompressed size {formatBytes((data.current.coreBytes ?? 0) + (includeLibrary ? data.current.libraryBytes ?? 0 : 0))}</span>}
+						Include Study Library{data && (data.current.libraryBytes === undefined ? " (size unavailable)" : ` (${formatBytes(data.current.libraryBytes)})`)}
+						{data && (!includeLibrary || data.current.libraryBytes !== undefined) && <span className="text-muted-foreground">Estimated uncompressed size {formatBytes((data.current.coreBytes ?? 0) + (includeLibrary ? data.current.libraryBytes ?? 0 : 0))}</span>}
 					</label>
 					<Button
 						type="button"
