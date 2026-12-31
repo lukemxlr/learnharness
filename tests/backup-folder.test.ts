@@ -90,3 +90,32 @@ test("C08: HTTP cannot configure a destination and manual backups copy only afte
 	assert.equal(Object.hasOwn(result.folder, "folder"), false);
 	assert.equal(fs.readdirSync(target).filter(file => file.endsWith(".tar.gz")).length, 1);
 });
+
+test("C08: both IDs survive on disk before update approval even if the first copy stalls", async t => {
+	const target = join(root, "blocked");
+	fs.mkdirSync(target);
+	await setBackupFolder(target, dir);
+	const started = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	const ready = Promise.withResolvers<string[]>();
+	const stall = t.mock.method(fs.promises, "copyFile", async () => {
+		started.resolve();
+		await release.promise;
+		throw new Error("offline");
+	});
+	const first = runBackupPlan("retry", dir);
+	await started.promise;
+	const update = runBackupPlan("pre-update", dir, new Date(), () => {
+		ready.resolve(JSON.parse(fs.readFileSync(join(dir, ".backups", "folder.json"), "utf8")).failedIds);
+	});
+	const persisted = await ready.promise;
+	release.resolve();
+	const [a, b] = await Promise.all([first, update]);
+	stall.mock.restore();
+	assert.ok(a && b);
+	assert.deepEqual(persisted, [a.id, b.id]);
+	await retryFolderCopy(a.id, dir);
+	assert.deepEqual(folderStatus(dir)?.failedIds, [b.id]);
+	await retryFolderCopy(b.id, dir);
+	assert.deepEqual(folderStatus(dir)?.failedIds, []);
+});

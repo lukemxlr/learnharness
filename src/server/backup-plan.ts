@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { PATHS } from "../../config.ts";
-import { configureFolder, copyToFolder, folderStatus } from "./backup-folder.ts";
+import { configureFolder, copyToFolder, folderStatus, registerFolderCopy } from "./backup-folder.ts";
 export { folderStatus };
 import type { BackupPlan, BackupFrequency } from "../core/contracts/backups.ts";
 import { writeFileAtomicSync } from "../store/atomic-write.ts";
@@ -116,13 +116,12 @@ export function retryFolderCopy(id: string, dir = PATHS.data) {
 	});
 }
 
-async function optionalCopy(id: string, dir: string) {
-	// A second destination must never invalidate a committed local backup.
-	await copyToFolder(id, dir).catch(() => console.warn("[backup] Folder copy failed."));
-}
-
-export function queueFolderCopy(id: string, dir = PATHS.data) {
-	return serial("folder:" + dir, () => optionalCopy(id, dir));
+export async function queueFolderCopy(id: string, dir = PATHS.data) {
+	try {
+		if (registerFolderCopy(id, dir)) await serial("folder:" + dir, () => copyToFolder(id, dir));
+	} catch {
+		console.warn("[backup] Folder copy failed.");
+	}
 }
 
 export async function runBackupPlan(trigger: "timer" | "retry" | "pre-update", dir = PATHS.data, now = new Date(), localReady?: () => void) {
@@ -168,8 +167,9 @@ export async function runBackupPlan(trigger: "timer" | "retry" | "pre-update", d
 		}
 	});
 	if (backup) {
+		const copying = queueFolderCopy(backup.id, dir);
 		localReady?.();
-		await queueFolderCopy(backup.id, dir);
+		await copying;
 	}
 	return backup;
 }

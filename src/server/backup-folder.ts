@@ -63,15 +63,23 @@ async function digest(file: string) {
 	return hash.digest("hex");
 }
 
-export async function copyToFolder(id: string, dir: string) {
+// Synchronous read-modify-write before queue admission, so shutdown cannot lose waiting copies.
+export function registerFolderCopy(id: string, dir: string) {
 	const target = read(dir);
-	if (!target) return;
+	if (!target) return false;
 	if (!isValidBackupId(id) || !/^(manual|scheduled|pre-update)_/.test(id)) throw new Error("Invalid archive");
-	const { folder, identity } = target;
-	// Record outstanding copies before I/O, including shutdown during an update.
 	const failedIds = target.failedIds.filter(other => other !== id &&
 		fs.existsSync(/* turbopackIgnore: true */ path.join(/* turbopackIgnore: true */ dir, BACKUPS_SUBDIR, other + ".tar.gz")));
 	save(dir, { ...target, failedIds: [...failedIds, id] });
+	return true;
+}
+
+export async function copyToFolder(id: string, dir: string) {
+	const target = read(dir);
+	if (!target?.failedIds.includes(id) || !isValidBackupId(id) || !/^(manual|scheduled|pre-update)_/.test(id)) {
+		throw new Error("No matching folder copy");
+	}
+	const { folder, identity } = target;
 	const check = () => {
 		if (identify(folder, dir) !== identity) throw new Error("Choose the folder again.");
 	};
@@ -91,7 +99,9 @@ export async function copyToFolder(id: string, dir: string) {
 		check();
 		fs.renameSync(/* turbopackIgnore: true */ partial, base + ".tar.gz");
 		staged = false;
-		save(dir, { folder, identity, last: new Date().toISOString(), failedIds });
+		// Other archives may have joined the queue during this copy.
+		const current = read(dir);
+		if (current) save(dir, { ...current, last: new Date().toISOString(), failedIds: current.failedIds.filter(other => other !== id) });
 	} finally {
 		if (staged) {
 			check();
