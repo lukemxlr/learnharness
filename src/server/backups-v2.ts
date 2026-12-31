@@ -15,7 +15,7 @@ import { DatabaseSync } from "node:sqlite";
 import { StringDecoder } from "node:string_decoder";
 import { readPersonalProfile } from "../store/sqlite/personal-profile.ts";
 import { resolveRoleSpec } from "../core/settings-resolution.ts";
-import { listBackupSnapshotsInDir } from "./backup-inventory.ts";
+import { hadLibraryBackup, listBackupSnapshotsInDir } from "./backup-inventory.ts";
 import { stores } from "./stores.ts";
 import { PATHS } from "../../config.ts";
 import { emit } from "../core/events.ts";
@@ -133,6 +133,7 @@ import {
 	isLibraryArchivePath,
 	iterateLibraryArchiveDiskEntries,
 	LIBRARY_ARCHIVE_CATALOG,
+	libraryRootDir,
 	LibraryValidationError,
 	planLibraryRestore,
 	readLibraryTransfer,
@@ -4845,8 +4846,14 @@ export async function restoreFromArchiveSourceV2Async(options: {
 			}
 
 			// Capture verified pre-restore v2 safety snapshot of live targetDir BEFORE mutating anything.
+			// A lost library must not block recovery from an archive containing it.
+			// lstat distinguishes absence from permission errors and dangling links.
+			const missingLibrary = hasLibrary &&
+				!fs.lstatSync(libraryRootDir(targetDir), { throwIfNoEntry: false }) &&
+				hadLibraryBackup(targetDir);
 			const safetyBackup = createBackupSnapshotV2({
 				dataDir: targetDir,
+				includeLibrary: !missingLibrary,
 				reason: options.safetyReason,
 				label: options.safetyLabel ?? `Before replace restore (${nowIso})`,
 				_exclusiveToken: exclusiveToken,
@@ -4868,6 +4875,9 @@ export async function restoreFromArchiveSourceV2Async(options: {
 					throwIfNoEntry: false,
 				}),
 			);
+			if (missingLibrary && originals.includes("library")) {
+				throw new BackupConflictError("Study Library appeared during restore. Retry to include it in the safety backup.");
+			}
 			writeFileAtomicSync(journalPath, JSON.stringify({ version: 2, targets, originals, phase: "pre_db_swap" }), {
 				exclusiveToken,
 			});

@@ -157,9 +157,15 @@ test("C07 skips first day, catches up once, preserves manual/safety copies and l
 		if (original) fs.writeFileSync(settings, original);
 		else fs.unlinkSync(settings);
 	}
+	fs.renameSync(library, offline);
 	const preview = await restoreBackupSnapshotV2Async({ id: update.id, dataDir: dir, mode: "replace", dryRun: true });
 	assert.ok(preview.dryRun);
 	assert.deepEqual(ids(), expected);
+	assert.equal(fs.existsSync(library), false);
+	const restored = await restoreBackupSnapshotV2Async({ id: update.id, dataDir: dir, mode: "replace" });
+	assert.equal(fs.readFileSync(book, "utf8"), "Managed study notes");
+	assert.equal(restored.safetyBackup?.includesLibrary, false);
+	assert.ok(listBackupSnapshotsV2(dir).some(m => m.id === restored.safetyBackup?.id && m.reason === "pre-restore"));
 });
 
 test("C07 scheduled V2 restore recovers graph, cards and attachments without credentials", async () => {
