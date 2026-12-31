@@ -23,6 +23,23 @@ const entry = {
 const feed = (...plugins: unknown[]) => ({ schemaVersion: 1, plugins });
 const parse = (data: unknown) => parseCommunityFeed(data, "0.9.0-beta.1", ["flashcards"]);
 
+test("C10 keeps old listings and limits optional metadata and screenshot sources", () => {
+	const screenshot = "https://raw.githubusercontent.com/owner/example/main/screen.png";
+	const [row] = parse(feed({ ...entry, categories: ["Science"], declaredAccess: ["Network"],
+		screenshots: [screenshot], releases: [release, { ...release, version: "2.0.0", tag: "v2.0.0" }] }));
+	assert.deepEqual(row?.categories, ["Science"]);
+	assert.deepEqual(row?.screenshots, [screenshot]);
+	assert.deepEqual(row?.declaredAccess, ["Network"]);
+	assert.deepEqual(row?.versions, ["2.0.0", "1.0.0"]);
+	for (const url of ["http://localhost/x.png", "javascript:alert(1)", "https://raw.githubusercontent.com/other/example/main/x.png", "https://learnharness.ai.evil.test/x.jpg"]) {
+		const [bad] = parse(feed({ ...entry, screenshots: [url], categories: ["X".repeat(200)] }));
+		assert.equal(bad?.release?.version, release.version);
+		assert.deepEqual(bad?.screenshots, []);
+		assert.deepEqual(bad?.categories, []);
+	}
+	assert.deepEqual(parse(feed(entry))[0]?.declaredAccess, []);
+});
+
 test("catalog distinguishes compatible prerelease, future, API and empty listings, newest compatible first", () => {
 	const matching = { ...release, version: "2.0.0", tag: "2.0.0", minAppVersion: "0.9.0" };
 	const futureRelease = { ...release, version: "3.0.0", tag: "3.0.0", minAppVersion: "0.9.1" };

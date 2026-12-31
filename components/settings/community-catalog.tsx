@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import type { CommunityCatalogEntry, PluginInfo } from "@/src/core";
 import { Button } from "@/components/ui/button";
 
-type Load = (signal: AbortSignal) => Promise<CommunityCatalogEntry[]>;
+import { FavoriteButton, type Favorites } from "./plugin-favorites";
 
 export async function catalogRequest(body: object, signal: AbortSignal) {
 	const response = await fetch("/api/plugins", {
@@ -56,10 +56,9 @@ export function CatalogAction({ action, selection, refresh }: {
 	</div>;
 }
 
-export function CommunityCatalog({ load, installed = [], refresh }: { load: Load; installed?: PluginInfo[]; refresh?: () => Promise<void> }) {
+export function useCommunityCatalog() {
 	const request = useRef<AbortController | null>(null);
 	const [state, setState] = useState<"off" | "loading" | "offline" | CommunityCatalogEntry[]>("off");
-	const [search, setSearch] = useState("");
 	useEffect(() => () => request.current?.abort(), []);
 
 	async function open() {
@@ -68,7 +67,7 @@ export function CommunityCatalog({ load, installed = [], refresh }: { load: Load
 		request.current = controller;
 		setState("loading");
 		try {
-			const entries = await load(controller.signal);
+			const entries = await catalogRequest({ action: "browse" }, controller.signal);
 			if (!controller.signal.aborted) setState(entries);
 		} catch {
 			if (!controller.signal.aborted) setState("offline");
@@ -76,45 +75,103 @@ export function CommunityCatalog({ load, installed = [], refresh }: { load: Load
 	}
 	function close() {
 		request.current?.abort();
-		setSearch("");
 		setState("off");
 	}
+	return { state, open, close };
+}
+
+function Screenshots({ row }: { row: CommunityCatalogEntry }) {
+	const [show, setShow] = useState(false);
+	if (!row.screenshots.length) return <p>Screenshots unavailable.</p>;
+	return <div>
+		<Button type="button" variant="outline" aria-expanded={show} onClick={() => setShow(!show)}>
+			{show ? "Hide screenshots" : "Load external screenshots"}
+		</Button>
+		{show && row.screenshots.map((url, i) =>
+			// eslint-disable-next-line @next/next/no-img-element -- direct, opt-in request to a validated origin only
+			<img key={i} src={url} referrerPolicy="no-referrer" crossOrigin="anonymous" alt={`${row.name} screenshot ${i + 1}`}
+				className="mt-2 max-h-80 max-w-full rounded-lg object-contain" />)}
+	</div>;
+}
+
+function canUpdate(row: CommunityCatalogEntry, local?: PluginInfo) {
+	return local?.origin === "community" && local.repository === row.repository && local.manifest && row.release &&
+		!row.reason && row.release.version.localeCompare(local.manifest.version, "en", { numeric: true }) > 0;
+}
+
+export function CommunityCatalog({ catalog, installed, refresh, updates, favorites }: {
+	catalog: ReturnType<typeof useCommunityCatalog>;
+	installed: PluginInfo[];
+	refresh: () => Promise<void>;
+	updates: boolean;
+	favorites: Favorites;
+}) {
+	const { state, open, close } = catalog;
+	const [search, setSearch] = useState("");
+	const [category, setCategory] = useState("");
+	const [status, setStatus] = useState("");
+	const [onlyFavorites, setOnlyFavorites] = useState(false);
 	const query = search.trim().toLowerCase();
-	const matches = Array.isArray(state) && state.filter(row =>
-		[row.name, row.author, row.id, row.repository, row.description].some(s => s.toLowerCase().includes(query)));
+	const rows = Array.isArray(state) ? state : [];
+	const categories = [...new Set(rows.flatMap(row => row.categories))].sort();
+	const matches = Array.isArray(state) && rows.filter(row => {
+		const local = installed.find(item => item.id === row.id);
+		return (!updates || canUpdate(row, local)) &&
+			(!onlyFavorites || favorites.items.includes(row.repository + "/" + row.id)) &&
+			(!category || row.categories.includes(category)) &&
+			(!status || (status === "compatible" ? !row.reason : status === "installed" ? !!local : !local)) &&
+			[row.name, row.author, row.id, row.repository, row.description, ...row.categories].some(s => s.toLowerCase().includes(query));
+	});
 
 	return <div className="space-y-2 border-y border-border/60 py-3 text-sm" data-testid="community-catalog">
-		<h3 className="font-medium">Community catalog</h3>
+		<h3 className="font-medium">{updates ? "Community updates" : "Community catalog"}</h3>
 		<p className="text-muted-foreground">Browse listings from learnharness.ai. Browsing downloads metadata only.</p>
-		<Button type="button" className="min-h-11" variant="outline" onClick={state === "off" ? open : close}>
+		<Button type="button" className="min-h-11" variant="outline" onClick={state === "off" ? open : () => { close(); setSearch(""); setCategory(""); setStatus(""); setOnlyFavorites(false); }}>
 			{state === "off" ? "Browse catalog" : "Turn off catalog"}
 		</Button>
 		{state === "loading" && <p role="status">Loading catalog…</p>}
 		{state === "offline" && <>
-			<p role="alert">Catalog unavailable. Installed plugins are still available below.</p>
+			<p role="alert">Catalog unavailable. Manage local plugins under Installed.</p>
 			<Button type="button" className="min-h-11" variant="outline" onClick={open}>Try again</Button>
 		</>}
 		{matches && <>
 			<input type="search" aria-label="Search catalog" placeholder="Search by plugin or author"
 				className="block min-h-11 w-full rounded-md border bg-background px-3 text-base"
 				value={search} onChange={event => setSearch(event.target.value)} />
+			<div className="flex flex-wrap gap-2">
+				<select aria-label="Category" className="min-h-11 max-w-full rounded-lg border bg-background px-2" value={category} onChange={event => setCategory(event.target.value)}>
+					<option value="">All categories</option>
+					{categories.map(item => <option key={item}>{item}</option>)}
+				</select>
+				{!updates && <select aria-label="Catalog status" className="min-h-11 rounded-lg border bg-background px-2" value={status} onChange={event => setStatus(event.target.value)}>
+					<option value="">All listings</option><option value="compatible">Compatible</option>
+					<option value="installed">Installed</option><option value="new">Not installed</option>
+				</select>}
+				<label className="flex min-h-11 items-center gap-2"><input type="checkbox" checked={onlyFavorites} onChange={e => setOnlyFavorites(e.target.checked)} />Favorites only</label>
+			</div>
 			<p role="status" className="text-muted-foreground">{matches.length ? `${matches.length} results` : "No matching plugins."}</p>
 			<div className="max-h-[45dvh] overflow-y-auto [overflow-wrap:anywhere]">
 				{matches.map(row => {
 					const local = installed.find(plugin => plugin.id === row.id);
-					const update = local?.repository === row.repository && local.manifest && row.release &&
-						row.release.version.localeCompare(local.manifest.version, "en", { numeric: true }) > 0;
-					return <details key={row.id} className="border-t border-border/60">
+					const update = canUpdate(row, local);
+					return <details key={row.id + row.repository} className="border-t border-border/60">
 					<summary className="min-h-11 cursor-pointer py-3">
 						<bdi className="font-medium">{row.name}</bdi> · <bdi>{row.author}</bdi>
+						{update && <span className="block text-primary">Update available · {local?.manifest?.version} → {row.release?.version}</span>}
 						{row.reason && <span className="block text-muted-foreground">{row.reason}</span>}
 					</summary>
 					<div className="space-y-2 pb-3">
+						<FavoriteButton favorites={favorites} id={row.repository + "/" + row.id} name={row.name} />
 						<p dir="auto">{row.description}</p>
+						<p>Categories · {row.categories.join(", ") || "Not listed"}</p>
+						<p>Declared access · {row.declaredAccess.join(", ") || "Not declared"}</p>
+						<p className="text-muted-foreground">Authors supply these declarations. LearnHarness does not enforce them as limits.</p>
+						<Screenshots row={row} />
+						{row.versions.length > 0 && <p>Version history · {row.versions.join(", ")}</p>}
 						<p>Source · github.com/{row.repository}</p>
 						{row.release && <p>Version {row.release.version} · API {row.release.apiVersion} · Minimum LearnHarness {row.release.minAppVersion}</p>}
 						{!row.reason && <p className="text-muted-foreground">Version requirements met. Plugin behavior has not been verified.</p>}
-						{refresh && row.release && row.sha256 && !row.reason && (!local || update) && (local?.enabled || local?.error
+						{row.release && row.sha256 && !row.reason && (!local || update) && (local?.enabled || local?.error
 							? <p>Disable the plugin and resolve any pending changes before updating.</p>
 							: <CatalogAction key={row.sha256 + (local?.revision ?? "")} action={local ? "update" : "install"} refresh={refresh}
 								selection={{ id: row.id, repository: row.repository, version: row.release.version, sha256: row.sha256, revision: local?.revision }} />)}

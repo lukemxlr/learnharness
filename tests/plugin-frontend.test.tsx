@@ -657,7 +657,7 @@ describe("plugin frontend surface and native importer", () => {
 			assert.ok(document.body.textContent?.includes("Fixture custom settings"), "plugin settings work despite core fetch failure");
 			assert.equal(document.querySelector('[data-testid="settings-nav-plugin:fixture"]')?.getAttribute("aria-current"), "true");
 			assert.deepEqual(actions, []);
-			await click(button("Community plugins")); assert.equal(settingsCleanups, 1);
+			await click(button("Plugins")); assert.equal(settingsCleanups, 1);
 			await act(async () => { frames.get("record-changed")!(JSON.stringify({ chatId: "external" })); });
 			assert.deepEqual(events, [{ type: "record-changed", chatId: "external" }]);
 			await click(document.querySelector<HTMLButtonElement>('[role="switch"]')!);
@@ -726,6 +726,9 @@ describe("plugin frontend surface and native importer", () => {
 		for (const copy of ["trusted local code", "broad file and network access", "not sandboxed", "restarting LearnHarness", "disabled by default", "Refresh plugins", "How to install a plugin", "Build a plugin", "Download authoring skill", "npm run build", "Prebuilt packages", "Preserve", "data/"]) assert.ok(html.includes(copy), copy);
 		const document = parseHTML(html).document;
 		const help = document.querySelector('[data-testid="plugin-install-help"]')!;
+		assert.deepEqual([...document.querySelectorAll('[role="tab"]')].map(tab => tab.textContent), ["Installed", "Core plugins", "Community", "Updates"]);
+		assert.equal(document.querySelector('[role="tab"][aria-selected="true"]')?.textContent, "Installed");
+		assert.equal(document.querySelector('[data-testid="community-catalog"]'), null);
 		assert.equal(help.hasAttribute("open"), false);
 		const trigger = help.querySelector("summary")!;
 		assert.equal(trigger.textContent, "How to install a plugin");

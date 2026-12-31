@@ -1,6 +1,8 @@
 "use client";
 
-import { CatalogAction, catalogRequest, CommunityCatalog } from "./community-catalog";
+import { CatalogAction, useCommunityCatalog, CommunityCatalog } from "./community-catalog";
+import { useState } from "react";
+import { FavoriteButton, usePluginFavorites, type Favorites } from "./plugin-favorites";
 import { RefreshCw, Settings } from "lucide-react";
 import { PluginIdentityIcon } from "@/components/plugin-icon";
 import { usePlugins } from "@/components/plugins";
@@ -10,16 +12,79 @@ import { SettingsRow, SettingsSection, Toggle } from "./controls";
 
 export const PLUGIN_TRUST_WARNING = "Only enable plugins you trust. Plugins run trusted local code with broad file and network access; they are not sandboxed. A broken plugin may require restarting LearnHarness.";
 
-export function PluginsSection({ onOpenSettings, catalog, origin = "community" }: { catalog?: React.ReactNode; onOpenSettings?: (pluginId: string) => void; origin?: "core" | "community" }) {
+const tabs = { installed: "Installed", core: "Core plugins", community: "Community", updates: "Updates" };
+type Tab = keyof typeof tabs;
+const keys = Object.keys(tabs) as Tab[];
+
+function favoriteId({ info }: FrontendPlugin) {
+	return (info.repository ?? info.origin) + "/" + info.id;
+}
+
+export function PluginsSection({ onOpenSettings, origin = "installed" }: {
+	onOpenSettings?: (pluginId: string) => void;
+	origin?: Tab;
+}) {
 	const { manager, snapshot } = usePlugins();
-	const core = origin === "core";
-	const plugins = snapshot.plugins.filter(plugin => plugin.info.origin === origin);
-	return <SettingsSection title={core ? "Core plugins" : "Community plugins"} testid={core ? "section-core-plugins" : "section-plugins"}>
+	const [tab, setTab] = useState<Tab>(origin);
+	const [search, setSearch] = useState("");
+	const [status, setStatus] = useState("");
+	const [source, setSource] = useState("");
+	const [onlyFavorites, setOnlyFavorites] = useState(false);
+	const favorites = usePluginFavorites();
+	const catalog = useCommunityCatalog();
+	const core = tab === "core";
+	const remote = tab === "community" || tab === "updates";
+	const plugins = snapshot.plugins.filter(plugin => {
+		const { info, error } = plugin;
+		const state = error || info.error ? "error" : info.enabled ? "enabled" : "disabled";
+		return (!core || info.origin === "core") && (!source || info.origin === source) &&
+			(!status || status === state) && (!onlyFavorites || favorites.items.includes(favoriteId(plugin))) &&
+			[info.id, info.repository, info.manifest?.name, info.manifest?.description, info.manifest?.author]
+				.some(value => value?.toLowerCase().includes(search.trim().toLowerCase()));
+	});
+	function select(next: Tab) {
+		setTab(next);
+		setSearch("");
+		setStatus("");
+		setSource("");
+		setOnlyFavorites(false);
+	}
+	return <SettingsSection title="Plugins" testid={core ? "section-core-plugins" : "section-plugins"}>
+		<div role="tablist" aria-label="Plugin views" className="grid grid-cols-2 gap-1 rounded-xl bg-muted p-1 sm:grid-cols-4">
+			{keys.map((key, index) => <button key={key} type="button" role="tab" id={"plugins-tab-" + key}
+				data-testid={"plugins-tab-" + key} aria-controls="plugins-panel" aria-selected={tab === key} tabIndex={tab === key ? 0 : -1}
+				className="min-h-11 rounded-lg px-1 text-sm font-medium text-muted-foreground aria-selected:bg-background aria-selected:text-foreground aria-selected:shadow-sm"
+				onClick={() => select(key)} onKeyDown={event => {
+					const next = event.key === "ArrowRight" ? (index + 1) % keys.length : event.key === "ArrowLeft" ? (index + keys.length - 1) % keys.length :
+						event.key === "Home" ? 0 : event.key === "End" ? keys.length - 1 : -1;
+					if (next < 0) return;
+					event.preventDefault();
+					select(keys[next]!);
+					event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
+				}}>{tabs[key]}</button>)}
+		</div>
+		<div id="plugins-panel" role="tabpanel" aria-labelledby={"plugins-tab-" + tab} className="min-w-0 space-y-3">
+		{!core && <p className="font-prose text-sm text-muted-foreground">{PLUGIN_TRUST_WARNING}</p>}
+		{(core || tab === "updates") && <p className="text-sm text-muted-foreground">Core plugins update with LearnHarness.</p>}
+		{favorites.temporary && <p role="status">Favorites are available only until this panel closes.</p>}
+		{remote ? snapshot.catalogAvailable && manager ?
+			<CommunityCatalog key={tab} catalog={catalog} installed={snapshot.plugins.map(plugin => plugin.info)}
+				updates={tab === "updates"} favorites={favorites} refresh={() => manager.reload()} />
+			: <p role="status">The community catalog is off on this server. Manage local plugins under Installed.</p>
+		: <>
+		<input type="search" aria-label="Search installed plugins" placeholder="Search by plugin or author"
+			className="min-h-11 w-full rounded-lg border bg-background px-3 text-base" value={search} onChange={event => setSearch(event.target.value)} />
+		<div className="flex flex-wrap gap-2 text-sm">
+			<select aria-label="Plugin status" value={status} onChange={e => setStatus(e.target.value)} className="min-h-11 rounded-lg border bg-background px-2">
+				<option value="">All statuses</option><option value="enabled">Enabled</option><option value="disabled">Disabled</option><option value="error">Error</option>
+			</select>
+			{!core && <select aria-label="Plugin origin" value={source} onChange={e => setSource(e.target.value)} className="min-h-11 rounded-lg border bg-background px-2">
+				<option value="">All origins</option><option value="core">Core</option><option value="community">Community</option>
+			</select>}
+			<label className="flex min-h-11 items-center gap-2"><input type="checkbox" checked={onlyFavorites} onChange={e => setOnlyFavorites(e.target.checked)} />Favorites only</label>
+		</div>
+		<p className="text-xs text-muted-foreground">Disabling a plugin keeps its saved data. Favorites stay in this browser or app.</p>
 		{!core && <>
-		<p className="font-prose text-sm text-muted-foreground">{PLUGIN_TRUST_WARNING}</p>
-		{catalog ?? (snapshot.catalogAvailable && manager && <CommunityCatalog
-			load={signal => catalogRequest({ action: "browse" }, signal)}
-			installed={plugins.map(plugin => plugin.info)} refresh={() => manager.reload()} />)}
 		<details data-testid="plugin-install-help" className="text-xs text-muted-foreground">
 			<summary className="w-fit cursor-pointer list-none text-muted-foreground underline underline-offset-2 hover:text-foreground [&::-webkit-details-marker]:hidden">How to install a plugin</summary>
 			<ol className="mt-2 list-decimal space-y-2 pl-5">
@@ -48,31 +113,35 @@ export function PluginsSection({ onOpenSettings, catalog, origin = "community" }
 		</>}
 		{snapshot.error && <p role="alert" className="text-xs text-destructive">{snapshot.error}</p>}
 		{snapshot.loading ? <p role="status" className="text-xs text-muted-foreground">Loading plugins…</p>
-			: plugins.length === 0 ? <p className="text-xs text-muted-foreground">{core ? "No Core plugins available." : "No community plugins installed."}</p>
-				: plugins.map(plugin => <PluginRow key={plugin.info.id} plugin={plugin}
+			: plugins.length === 0 ? <p className="text-xs text-muted-foreground">No matching plugins.</p>
+				: plugins.map(plugin => <PluginRow favorites={favorites} key={plugin.info.id} plugin={plugin}
 					onSettings={() => onOpenSettings?.(plugin.info.id)} />)}
+		</>}
+		</div>
 	</SettingsSection>;
 }
 
-function PluginRow({ plugin, onSettings }: { plugin: FrontendPlugin; onSettings: () => void }) {
+function PluginRow({ plugin, onSettings, favorites }: { favorites: Favorites; plugin: FrontendPlugin; onSettings: () => void }) {
 	const { manager, snapshot } = usePlugins();
 	const { info } = plugin;
 	const name = info.manifest?.name ?? info.id;
 	const nameWithIcon = <span className="inline-flex min-w-0 items-center gap-2"><PluginIdentityIcon info={info} className="size-4 shrink-0 text-muted-foreground" /><span className="min-w-0 break-words">{name}</span></span>;
 	return <div className="border-t border-border/60 pt-3" data-testid={`plugin-${info.id}`}>
 		{info.repository && <p className="break-all text-sm">Source · github.com/{info.repository}. Enabling runs code on the host computer with file and network access.</p>}
-		<SettingsRow label={nameWithIcon} hint={[info.origin === "community" ? info.manifest?.version : undefined, plugin.busy ? "Saving…" : plugin.error ? "Error" : plugin.phase === "loading" ? "Loading…" : info.enabled ? "Enabled" : "Disabled"].filter(Boolean).join(" · ")}>
+		<SettingsRow label={nameWithIcon} hint={[info.origin === "core" ? "Core" : "Community", info.manifest?.version, info.manifest?.author, plugin.busy ? "Saving…" : plugin.error ? "Error" : plugin.phase === "loading" ? "Loading…" : info.enabled ? "Enabled" : "Disabled"].filter(Boolean).join(" · ")}>
 			<div className="flex shrink-0 items-center gap-2">
+				<FavoriteButton favorites={favorites} id={favoriteId(plugin)} name={name} />
 				{info.enabled && <button type="button" aria-label={`Settings for ${name}`} title={`Settings for ${name}`}
 					className="flex size-7 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
 					onClick={onSettings}><Settings className="size-3.5" aria-hidden="true" /></button>}
 				<Toggle label={`Enable ${name}`} checked={info.enabled} disabled={!manager || plugin.busy || snapshot.refreshing || (!info.enabled && (!info.manifest || !!(info.repository && info.error)))} onChange={enabled => void manager?.setEnabled(info.id, enabled)} />
 			</div>
 		</SettingsRow>
-		{snapshot.catalogAvailable && manager && info.repository && info.manifest && !info.enabled && !info.error &&
+		{info.origin === "community" && snapshot.catalogAvailable && manager && info.repository && info.manifest && !info.enabled && !info.error &&
 			<CatalogAction key={info.revision} action="remove" refresh={() => manager.reload()}
 				selection={{ id: info.id, repository: info.repository, revision: info.revision, version: info.manifest.version }} />}
 		{info.manifest?.description && <p className="mt-1 font-prose text-sm text-muted-foreground">{info.manifest.description}</p>}
+		<p className="mt-1 text-xs text-muted-foreground">{info.origin === "core" ? "Bundled with LearnHarness" : info.repository ? "Catalog installation" : "Local installation"} · {info.manifest?.backend ? "Includes server code" : "No server entry declared"} · Access limits are not enforced.</p>
 		{plugin.error && <p role="alert" className="mt-2 break-words text-xs text-destructive">{plugin.error}</p>}
 	</div>;
 }

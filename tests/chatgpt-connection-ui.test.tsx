@@ -72,10 +72,10 @@ async function begin() { await click(byTest("chatgpt-login")); await click(byTes
 async function confirmDisconnect() { await click(byTest("chatgpt-disconnect")); await click(byTest("chatgpt-confirm-disconnect")); }
 afterEach(async () => { await act(async () => root?.unmount()); host?.remove(); root = undefined; host = undefined; delete window.lh; globalThis.fetch = originalFetch; });
 
-test("Study is the default page; Providers remains in the native group before Core/Community plugins", () => {
+test("Study is the default page; Providers remains in the native group before Plugins", () => {
  const html = renderToStaticMarkup(<SettingsDialogBody onClose={() => {}} />);
  const ids = [...html.matchAll(/data-testid="settings-nav-([^"]+)"/g)].map((m) => m[1]);
- assert.deepEqual(ids, ["study", "appearance", "keys", "agent", "graph", "keyboard", "general", "core-plugins", "plugins"]);
+ assert.deepEqual(ids, ["study", "appearance", "keys", "agent", "graph", "keyboard", "general", "plugins"]);
  assert.match(html, /settings-nav-study[^>]*aria-current="true"/);
  assert.equal(parseHTML(html).document.querySelector('[data-testid="settings-nav-keys"]')?.textContent, "AI Providers");
 });

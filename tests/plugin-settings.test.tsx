@@ -62,8 +62,8 @@ it("dedicated plugin settings pages cover schema/custom/empty/loading/error, dee
 		await act(async () => { root.render(shell(<SettingsDialogBody initialSection="plugin:schema" onClose={() => {}} />)); });
 		assert.ok(page()?.textContent?.includes("Feature enabled"), "deep link renders while core settings are pending");
 		const nav = document.querySelector('[data-testid="settings-nav"]')!;
-		assert.deepEqual([...nav.querySelectorAll("button")].map(button => button.textContent), ["Study & Reviews", "Appearance", "AI Providers", "AI & Tools", "Knowledge Graph", "Keyboard", "General", "Core plugins", "Community plugins", "Plugin schema", "Plugin custom", "Plugin backend", "Plugin loading", "Plugin broken"]);
-		assert.equal(nav.querySelectorAll("svg").length, 9, "only built-in navigation entries receive icons");
+		assert.deepEqual([...nav.querySelectorAll("button")].map(button => button.textContent), ["Study & Reviews", "Appearance", "AI Providers", "AI & Tools", "Knowledge Graph", "Keyboard", "General", "Plugins", "Plugin schema", "Plugin custom", "Plugin backend", "Plugin loading", "Plugin broken"]);
+		assert.equal(nav.querySelectorAll("svg").length, 8, "only built-in navigation entries receive icons");
 		for (const button of nav.querySelectorAll("button")) {
 			if (button.getAttribute("data-testid")?.startsWith("settings-nav-plugin:")) {
 				assert.equal(button.querySelector("svg"), null, "individual plugin entries remain unchanged");
@@ -71,12 +71,16 @@ it("dedicated plugin settings pages cover schema/custom/empty/loading/error, dee
 		}
 		assert.equal(nav.querySelectorAll("hr").length, 2);
 		assert.ok(nav.className.includes("overflow-y-auto"));
-		await click('[data-testid="settings-nav-core-plugins"]');
+		await click('[data-testid="settings-nav-plugins"]');
+		await click('[data-testid="plugins-tab-core"]');
 		const corePage = page()!.textContent!;
 		assert.ok(corePage.includes("Plugin schema"));
-		for (const absent of ["Plugin custom", "trusted local code", "Refresh plugins", "/fixtures/plugins", "1.0.0", "reserved Core plugin ID"]) assert.ok(!corePage.includes(absent), absent);
-		await click('[data-testid="settings-nav-plugins"]');
-		assert.ok(page()!.textContent!.includes("Plugin custom")); assert.ok(!page()!.querySelector('[data-testid="plugin-schema"]'));
+		assert.ok(corePage.includes("1.0.0") && corePage.includes("update with LearnHarness"));
+		for (const absent of ["Plugin custom", "trusted local code", "Refresh plugins", "/fixtures/plugins", "reserved Core plugin ID"]) assert.ok(!corePage.includes(absent), absent);
+		await click('[data-testid="plugins-tab-community"]');
+		assert.ok(page()!.textContent!.includes("catalog is off"));
+		await click('[data-testid="plugins-tab-installed"]');
+		assert.ok(page()!.textContent!.includes("Plugin custom")); assert.ok(page()!.querySelector('[data-testid="plugin-schema"]'));
 		assert.ok(page()!.textContent!.includes("reserved Core plugin ID")); assert.ok(page()!.textContent!.includes("1.0.0"));
 		await click('[data-testid="settings-nav-plugin:schema"]');
 		await click('[data-testid="section-plugin-schema"] [role="switch"]');

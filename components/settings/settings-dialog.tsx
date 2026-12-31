@@ -35,7 +35,7 @@ import {
 	type ReactNode,
 	type RefObject,
 } from "react";
-import { BookOpenCheckIcon, BotIcon, ClockIcon, KeyIcon, KeyboardIcon, PaletteIcon, PlugIcon, PuzzleIcon, SearchIcon, SettingsIcon, StarIcon, WaypointsIcon, XIcon, type LucideIcon } from "lucide-react";
+import { BookOpenCheckIcon, BotIcon, ClockIcon, KeyIcon, KeyboardIcon, PaletteIcon, PuzzleIcon, SearchIcon, SettingsIcon, StarIcon, WaypointsIcon, XIcon, type LucideIcon } from "lucide-react";
 import { HostDialog } from "@/components/host-dialog";
 import { useInteractionLayers, type CloseOutcome } from "@/components/interaction-layers";
 import {
@@ -302,6 +302,7 @@ export function SettingsDialogBody({
 		};
 	}, []);
 	const [active, setActive] = useState<SectionId>(initialSection);
+	const [pluginLanding, setPluginLanding] = useState<"installed" | "community" | "updates">("installed");
 	// A deep-link fired while the dialog is ALREADY open (first exercised by
 	// the wave-6 embedding picker's "Add a provider key first…" link — the
 	// picker itself died with wave 7, the mechanism is general) changes
@@ -309,6 +310,7 @@ export function SettingsDialogBody({
 	// nothing.
 	useEffect(() => {
 		setActive(initialSection);
+		setPluginLanding("installed");
 		setSearchQuery(initialQuery ?? "");
 		setQuickView(null);
 	}, [initialSection, initialQuery, navigationRequest]);
@@ -327,6 +329,7 @@ export function SettingsDialogBody({
 		if (missingPlugin) setActive(management);
 	}, [missingPlugin, management]);
 	const selected = missingPlugin ? management : active;
+	const navSelection = selected === "core-plugins" ? "plugins" : selected;
 
 	// C01 · Live searchable catalog (built-in + core + dynamic enabled plugin settings).
 	const catalog = useMemo(() => {
@@ -383,6 +386,7 @@ export function SettingsDialogBody({
 		const nonce = Date.now() + Math.random();
 		setSearchQuery("");
 		setQuickView(null);
+		setPluginLanding(entry.id === "plugins.community" ? "community" : entry.id === "plugins.updates" ? "updates" : "installed");
 		setActive(entry.section as SectionId);
 		if (entry.revealGroup) {
 			setRevealRequest({ group: entry.revealGroup, nonce });
@@ -491,8 +495,7 @@ export function SettingsDialogBody({
 	}, [scrollRequest, selected]);
 	const navSections: { id: SectionId; label: string; icon?: LucideIcon }[] = [
 		...SECTIONS,
-		{ id: "core-plugins", label: "Core plugins", icon: PlugIcon },
-		{ id: "plugins", label: "Community plugins", icon: PuzzleIcon },
+		{ id: "plugins", label: "Plugins", icon: PuzzleIcon },
 		...enabledPlugins.map(plugin => ({ id: `plugin:${plugin.info.id}` as const, label: plugin.info.manifest?.name ?? plugin.info.id })),
 	];
 
@@ -921,8 +924,8 @@ export function SettingsDialogBody({
 						<span className="shrink-0">Section</span>
 						<select
 							aria-label="Settings section"
-							value={selected}
-							onChange={(e) => { setSearchQuery(""); setQuickView(null); setActive(e.target.value as SectionId); }}
+							value={navSelection}
+							onChange={(e) => { setSearchQuery(""); setQuickView(null); setPluginLanding("installed"); setActive(e.target.value as SectionId); }}
 							className="min-h-11 min-w-0 flex-1 rounded-lg border border-border bg-card px-3 py-1.5 text-sm font-medium text-foreground"
 						>
 							{navSections.map((s) => (
@@ -953,13 +956,13 @@ export function SettingsDialogBody({
 							<button
 								type="button"
 								data-testid={`settings-nav-${s.id}`}
-								aria-current={selected === s.id}
+								aria-current={navSelection === s.id}
 								className={`flex min-h-9 [@media(pointer:coarse)]:min-h-11 w-full items-center gap-2 whitespace-normal break-words rounded-lg px-3 py-1.5 text-left font-sans text-sm font-medium transition-colors ${
-									selected === s.id
+									navSelection === s.id
 										? "bg-accent text-foreground"
 										: "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
 								}`}
-								onClick={() => { setSearchQuery(""); setQuickView(null); setActive(s.id); }}
+								onClick={() => { setSearchQuery(""); setQuickView(null); setPluginLanding("installed"); setActive(s.id); }}
 							>
 								{s.icon && <s.icon aria-hidden="true" focusable="false" className="size-3.5 shrink-0" />}
 								<span className="min-w-0">{s.label}</span>
@@ -1016,7 +1019,7 @@ export function SettingsDialogBody({
 							{error}
 						</p>
 					)}
-					{selected === "plugins" || selected === "core-plugins" ? <PluginsSection origin={selected === "core-plugins" ? "core" : "community"} onOpenSettings={pluginId => setActive(`plugin:${pluginId}`)} />
+					{selected === "plugins" || selected === "core-plugins" ? <PluginsSection key={`${selected}-${pluginLanding}-${scrollRequest?.nonce}`} origin={selected === "core-plugins" ? "core" : pluginLanding} onOpenSettings={pluginId => setActive(`plugin:${pluginId}`)} />
 						: activePlugin ? <PluginSettingsPage key={`${activePlugin.info.id}/${activePlugin.info.revision}`} plugin={activePlugin} />
 							: activePluginId !== null ? <p role="status" className="px-6 py-5 text-xs text-muted-foreground">Loading plugins…</p>
 								: record === undefined ? (

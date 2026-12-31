@@ -11,7 +11,8 @@ const release = { version: "1.2.3", apiVersion: 1, minAppVersion: "0.8.0", publi
 	tag: "v1.2.3", asset: "example.zip", sha256: "a".repeat(64) };
 const entry = { id: "angles", name: "Angles", author: "Taylor", repository: "owner/angles",
 	description: '<img src="https://invalid.example/image.png"> [link](https://invalid.example)', releases: [release] };
-const data = { schemaVersion: 1, plugins: [entry, { ...entry, name: "Geometry", author: "Lee", id: "geometry", repository: "owner/geometry" }, { ...entry, id: "future", name: "Future", author: "Sam",
+const screenshot = "https://raw.githubusercontent.com/owner/angles/main/demo.png";
+const data = { schemaVersion: 1, plugins: [{ ...entry, categories: ["Science"], declaredAccess: ["Network"], screenshots: [screenshot] }, { ...entry, name: "Geometry", author: "Lee", id: "geometry", repository: "owner/geometry" }, { ...entry, id: "future", name: "Future", author: "Sam",
 	releases: [{ ...release, apiVersion: 2 }] }] };
 
 const bundle = await build({
@@ -34,6 +35,10 @@ const bundle = await build({
 	define: { "process.env.NODE_ENV": '"production"', "process.env.LH_VERSION": '"test"' },
 	bundle: true, write: false, jsx: "automatic",
 	plugins: [{ name: "isolated-local-plugins", setup(builder) {
+		// Bundle the actual icon normalizer without the unrelated Node-only coverage module.
+		builder.onResolve({ filter: /^@\/src\/core$/ }, () => builder.resolve("./src/core/plugin-icon.ts", {
+			kind: "import-statement", resolveDir: process.cwd(),
+		}));
 		builder.onResolve({ filter: /^@\/components\/plugins$/ }, args => ({ path: args.path, namespace: "fixture" }));
 		builder.onLoad({ filter: /.*/, namespace: "fixture" }, () => ({ contents: `
 			export const usePlugins = () => ({
@@ -56,6 +61,9 @@ for (const [engine, options] of [[chromium, { viewport: { width: 1366, height: 9
 		page.setDefaultTimeout(5000);
 		const external = [];
 		await page.route("**/*", route => { external.push(route.request().url()); return route.abort(); });
+		await page.route("https://fixture.test/", route => route.fulfill({ contentType: "text/html", body: "<main></main>" }));
+		await page.route("https://fixture.test/fonts/**", route => route.abort());
+		await page.goto("https://fixture.test/");
 		let calls = 0;
 		const pending = Promise.withResolvers();
 		await page.exposeFunction("catalogProbe", async () => {
@@ -69,12 +77,22 @@ for (const [engine, options] of [[chromium, { viewport: { width: 1366, height: 9
 		await page.addScriptTag({ content: bundle.outputFiles[0].text });
 		const button = name => page.getByRole("button", { name, exact: true });
 		const press = locator => options.hasTouch ? locator.tap() : locator.click();
+		const tab = name => page.getByRole("tab", { name, exact: true });
+		await expect(tab("Installed")).toHaveAttribute("aria-selected", "true");
+		await press(button("Favorite Geometry"));
+		await press(page.getByLabel("Favorites only"));
+		await expect(page.getByTestId("plugin-local")).toHaveCount(0);
+		assert.ok(await page.evaluate(() => JSON.parse(localStorage.getItem("lh.plugin-favorites.v1")).includes("owner/geometry/geometry")));
+		await press(tab("Community"));
 		await expect(button("Browse catalog")).toBeVisible();
 		assert.equal(calls, 0);
 		await press(button("Browse catalog"));
 		const panel = page.getByTestId("community-catalog");
 		await expect(panel).toContainText("Requires plugin API 2");
 		const search = panel.getByRole("searchbox");
+		await panel.getByLabel("Category").selectOption("Science");
+		await expect(panel.locator("summary")).toHaveCount(1);
+		await panel.getByLabel("Category").selectOption("");
 		await search.fill("tayLOR");
 		await expect(panel.locator("summary")).toHaveCount(1);
 		await press(panel.locator("summary"));
@@ -82,6 +100,11 @@ for (const [engine, options] of [[chromium, { viewport: { width: 1366, height: 9
 		await expect(panel.getByText("Source · github.com/owner/angles")).toBeVisible();
 		await expect(panel.getByText("Version 1.2.3 · API 1 · Minimum LearnHarness 0.8.0")).toBeVisible();
 		await expect(panel.locator("img, a, iframe, script")).toHaveCount(0);
+		await expect(panel).toContainText("Declared access · Network");
+		assert.deepEqual(external, []);
+		await press(button("Load external screenshots"));
+		await expect.poll(() => external.length).toBe(1);
+		assert.equal(external.pop(), screenshot);
 		await press(button("Install"));
 		await expect(panel).toContainText("file and network access");
 		await press(button("Cancel"));
@@ -96,8 +119,11 @@ for (const [engine, options] of [[chromium, { viewport: { width: 1366, height: 9
 		await press(panel.locator("summary"));
 		await expect(search).toHaveValue("tayLOR");
 		await expect(panel.getByText(entry.description)).toBeHidden();
-		await search.fill("geometry");
+		await press(tab("Updates"));
+		await expect(panel.locator("summary")).toHaveCount(1);
+		await expect(panel).toContainText("1.0.0 → 1.2.3");
 		await press(panel.locator("summary"));
+		await expect(button("Favorite Geometry")).toHaveAttribute("aria-pressed", "true");
 		await press(button("Update"));
 		await press(button("Confirm update"));
 		await expect(panel).toContainText("Restart LearnHarness");
@@ -106,6 +132,7 @@ for (const [engine, options] of [[chromium, { viewport: { width: 1366, height: 9
 		await expect(search).toHaveCount(0);
 		await press(button("Browse catalog"));
 		await expect(panel.getByRole("alert")).toBeVisible();
+		await press(tab("Installed"));
 		await press(page.getByRole("switch", { name: "Enable Local" }));
 		assert.deepEqual(await page.evaluate(() => window.localChange), ["local", true]);
 		await press(button("Remove"));
@@ -115,6 +142,7 @@ for (const [engine, options] of [[chromium, { viewport: { width: 1366, height: 9
 			{ action: "update", id: "geometry", repository: "owner/geometry", version: release.version, sha256: release.sha256, revision: "b".repeat(64) },
 			{ action: "remove", id: "geometry", repository: "owner/geometry", version: "1.0.0", revision: "b".repeat(64) },
 		]);
+		await press(tab("Community"));
 		await press(button("Try again"));
 		await expect(search).toHaveValue("");
 		assert.equal(calls, 3);

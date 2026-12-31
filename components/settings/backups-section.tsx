@@ -381,7 +381,7 @@ export function BackupsAndMigrationSection() {
 						<a className="py-3" href="/profile">Sharing &amp; profile deletion</a>
 						<a className="py-3" href="/settings?section=keys">AI providers</a>
 						<a className="py-3" href="/settings?section=core-plugins">Core plugins</a>
-						<a className="py-3" href="/settings?section=plugins">Community plugins</a>
+						<a className="py-3" href="/settings?target=plugins.community">Community plugins</a>
 					</div>
 					<p>Export with Backup &amp; download below. Backups can contain messages, profile versions and tutor request records. Deleting local data cannot recall provider copies or earlier exports.</p>
 				</div>

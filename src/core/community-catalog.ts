@@ -16,6 +16,9 @@ const listing = z.object({
 	name: z.string().max(128).trim().min(1), author: z.string().max(128).trim().min(1),
 	description: z.string().max(512).trim().min(1),
 	repository: z.string().regex(repositoryPattern),
+	categories: z.array(z.string().trim().min(1).max(48)).max(8).catch([]),
+	declaredAccess: z.array(z.string().trim().min(1).max(160)).max(16).catch([]),
+	screenshots: z.array(z.string().max(512)).max(6).catch([]),
 	releases: z.array(release).max(24),
 });
 const feed = z.object({ schemaVersion: z.literal(1), plugins: z.array(listing).max(256) });
@@ -44,9 +47,19 @@ export function parseCommunityFeed(data: unknown, appVersion: string, coreIds: r
 		ids.add(info.id);
 		releases.sort((a, b) => compareCommunityVersions(b.version, a.version));
 		const selected = releases.find(r => !reason(r)) ?? releases[0];
-		if (!selected) return { ...info, release: null, reason: "No release published." };
+		const screenshots = info.screenshots.filter(value => {
+			try {
+				const url = new URL(value);
+				return url.protocol === "https:" && !url.username && !url.password && !url.port &&
+					!url.search && !url.hash && /\.(png|jpe?g|webp)$/i.test(url.pathname) &&
+					((url.hostname === "raw.githubusercontent.com" && url.pathname.startsWith("/" + info.repository + "/")) ||
+						(url.hostname === "learnharness.ai" && url.pathname.startsWith("/screenshots/")));
+			} catch { return false; }
+		});
+		const details = { ...info, screenshots, versions: releases.map(r => r.version) };
+		if (!selected) return { ...details, release: null, reason: "No release published." };
 		const { version, apiVersion, minAppVersion } = selected;
-		return { ...info, sha256: selected.sha256, tag: selected.tag, asset: selected.asset, release: { version, apiVersion, minAppVersion }, reason: reason(selected) };
+		return { ...details, sha256: selected.sha256, tag: selected.tag, asset: selected.asset, release: { version, apiVersion, minAppVersion }, reason: reason(selected) };
 	});
 }
 
