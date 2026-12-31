@@ -41,8 +41,13 @@ test("C07 skips first day, catches up once, preserves manual/safety copies and l
 	assert.equal(results[0]?.includesLibrary, false);
 	assert.equal(backupPlan(dir).next, new Date(2028, 0, 12).toISOString());
 	await saveBackupPlan({ frequency: "off", keep: 1, includeLibrary: true }, dir, missed);
+	const folder = join(dir, "library", "files", "biology");
+	const book = join(folder, "notes.txt");
+	fs.mkdirSync(folder, { recursive: true });
+	fs.writeFileSync(book, "Managed study notes");
 	const update = await runBackupPlan("pre-update", dir, new Date(2028, 0, 12));
 	assert.ok(update?.includesLibrary);
+	assert.ok(gunzipSync(fs.readFileSync(join(dir, ".backups", update.id + ".tar.gz"))).includes("Managed study notes"));
 	assert.equal(await runBackupPlan("timer", dir, new Date(2028, 4, 1)), null);
 	const ids = () =>
 		listBackupSnapshotsV2(dir)
@@ -50,6 +55,22 @@ test("C07 skips first day, catches up once, preserves manual/safety copies and l
 			.sort();
 	const expected = [manual.id, safety.id, update.id].sort();
 	assert.deepEqual(ids(), expected);
+	for (const method of ["readdirSync", "lstatSync", "openSync"] as const) {
+		const blocked = method === "readdirSync" ? folder : book;
+		const fault = t.mock.method(fs, method, new Proxy(fs[method], {
+			apply(target, receiver, args) {
+				if (args[0] === blocked) throw Object.assign(new Error("Library read denied"), { code: "EACCES" });
+				return Reflect.apply(target, receiver, args);
+			},
+		}));
+		try {
+			await assert.rejects(runBackupPlan("pre-update", dir), /Library read denied/);
+			await assert.rejects(runBackupPlan("retry", dir), /Library read denied/);
+			assert.deepEqual(ids(), expected);
+		} finally {
+			fault.mock.restore();
+		}
+	}
 	const disk = t.mock.method(fs, "statfsSync", () => ({ bavail: 0, bsize: 4096 }));
 	try {
 		await assert.rejects(runBackupPlan("pre-update", dir), /ENOSPC/);

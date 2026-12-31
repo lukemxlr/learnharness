@@ -398,6 +398,7 @@ export function reconcileLibraryCatalog(
 	dataDir: string = PATHS.data,
 	persist = true,
 	onCatalogRawRead?: (diskPath: string, rawBytes: Buffer | null) => void,
+	scan: "browse" | "archive" = "browse",
 ): LibraryCatalog {
 	// Fail closed before recovery/mkdir/catalog writes when the profile is exclusively maintained.
 	// persist === false stays strictly read-only and intentionally skips this guard.
@@ -407,8 +408,11 @@ export function reconcileLibraryCatalog(
 	assertWithinRootNoSymlinks(dataDir, filesRoot);
 	if (persist) recoverLibraryMove(dataDir);
 	const catalog = readLibraryCatalogRaw(dataDir, onCatalogRawRead);
-	if (!fs.existsSync(/* turbopackIgnore: true */ filesRoot)) {
+	// Browsing tolerates inaccessible entries. An archive must never certify a partial scan.
+	const archive = scan === "archive";
+	if (!fs.lstatSync(/* turbopackIgnore: true */ filesRoot, { throwIfNoEntry: false })) {
 		if (catalog.entries.length === 0) return catalog;
+		if (archive) throw new Error("Study Library files directory is missing.");
 		const cleared = emptyCatalog();
 		if (persist) writeLibraryCatalogSync(cleared, dataDir);
 		return cleared;
@@ -422,7 +426,8 @@ export function reconcileLibraryCatalog(
 		let dirents: fs.Dirent[];
 		try {
 			dirents = fs.readdirSync(/* turbopackIgnore: true */ absDir, { withFileTypes: true });
-		} catch {
+		} catch (error) {
+			if (archive) throw error;
 			return;
 		}
 		for (const d of dirents) {
@@ -441,8 +446,8 @@ export function reconcileLibraryCatalog(
 					if (!st.isSymbolicLink() && st.isFile() && st.size > 0) {
 						diskFiles.set(rel, { sizeBytes: st.size, mtimeMs: st.mtimeMs, absPath: abs });
 					}
-				} catch {
-					/* skip unreadable */
+				} catch (error) {
+					if (archive) throw error;
 				}
 			}
 		}
@@ -530,7 +535,8 @@ export function reconcileLibraryCatalog(
 		let inspection: LibraryFileInspection | null;
 		try {
 			inspection = inspectLibraryFileSync(info.absPath, name);
-		} catch {
+		} catch (error) {
+			if (archive) throw error;
 			continue;
 		}
 		if (!inspection) continue;
@@ -2194,7 +2200,7 @@ export function* iterateLibraryArchiveDiskEntries(
 	if (!persist && (fs.existsSync(path.join(dataDir, RESTORE_JOURNAL)) || fs.existsSync(path.join(libraryRootDir(dataDir), "pending-move.json")))) {
 		throw new Error("Open Study Library to finish the interrupted file operation before exporting.");
 	}
-	const catalog = reconcileLibraryCatalog(dataDir, persist, onCatalogRawRead);
+	const catalog = reconcileLibraryCatalog(dataDir, persist, onCatalogRawRead, "archive");
 	const exportedEntries = catalog.entries.filter((entry) => !entry.relPath.split("/").some(isBackupExcludedLibrarySegment));
 	const exportedCatalog: LibraryCatalog = { ...catalog, entries: exportedEntries };
 	if (!includeEmpty && !exportedCatalog.entries.length) return;
