@@ -1508,6 +1508,50 @@ describe("C05 · models, background tasks, fallbacks, limits & usage", () => {
 			(err: unknown) => err instanceof BackgroundPolicyBlockedError && err.code === "ledger_unavailable",
 		);
 		assert.equal(readTodayBackgroundUsage().calls, 540, "permissive read must reconcile against union of retained and evicted IDs");
+
+		// P1 partial-overlap regression: two valid ledgers sharing 2 subscription calls (each side holds
+		// a rich summary for a DIFFERENT shared subscription) plus 1 distinct $10 API call in legacy evictedIds
+		// must reconcile overlapping legacy IDs against peer rich summaries -> exact 4 calls, 2 sub, $20 API!
+		const overlapA = {
+			entries: [],
+			daily: {
+				[day]: {
+					calls: 3,
+					knownApiUsd: 10,
+					unpricedCalls: 0,
+					subscriptionCalls: 2,
+					cliCalls: 0,
+					evicted: { "shared-sub-1": { billing: "subscription" as const } },
+					evictedIds: ["shared-sub-2", "distinct-api-a"],
+				},
+			},
+		};
+		const overlapB = {
+			entries: [],
+			daily: {
+				[day]: {
+					calls: 3,
+					knownApiUsd: 10,
+					unpricedCalls: 0,
+					subscriptionCalls: 2,
+					cliCalls: 0,
+					evicted: { "shared-sub-2": { billing: "subscription" as const } },
+					evictedIds: ["shared-sub-1", "distinct-api-b"],
+				},
+			},
+		};
+		assert.equal(isValidBackgroundUsagePayload({ version: 1, ...overlapA }), true);
+		assert.equal(isValidBackgroundUsagePayload({ version: 1, ...overlapB }), true);
+		const mergedOverlap = mergeBackgroundUsageStates(overlapA, overlapB, summarizeBackgroundUsageEntry);
+		assert.equal(isValidBackgroundUsagePayload(mergedOverlap), true);
+		assert.equal(mergedOverlap.daily[day]?.calls, 4);
+		assert.equal(mergedOverlap.daily[day]?.subscriptionCalls, 2);
+		assert.equal(mergedOverlap.daily[day]?.knownApiUsd, 20);
+		// Re-merging either side remains idempotent at 4 calls, 2 sub, $20
+		const mergedOverlapAgain = mergeBackgroundUsageStates(mergedOverlap, overlapB, summarizeBackgroundUsageEntry);
+		assert.equal(mergedOverlapAgain.daily[day]?.calls, 4);
+		assert.equal(mergedOverlapAgain.daily[day]?.subscriptionCalls, 2);
+		assert.equal(mergedOverlapAgain.daily[day]?.knownApiUsd, 20);
 	});
 
 	it("P2 re-review: usage overview counts individual conversation steps and discloses truncated background history", () => {

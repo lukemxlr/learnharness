@@ -475,36 +475,93 @@ function addEvictedSummariesDelta(
 	return out;
 }
 
+function buildRichSummaryMap(
+	retainedEntries: readonly BackgroundUsageLedgerEntry[],
+	evicted: Record<string, EvictedBackgroundEntrySummary> | undefined,
+	summarizeEntry?: (entry: BackgroundUsageLedgerEntry) => BackgroundEntryBillingDelta,
+): Map<string, EvictedBackgroundEntrySummary> {
+	const map = new Map<string, EvictedBackgroundEntrySummary>();
+	if (evicted) {
+		for (const [id, summary] of Object.entries(evicted)) {
+			map.set(id, summary);
+		}
+	}
+	for (const entry of retainedEntries) {
+		if (map.has(entry.id)) continue;
+		const delta = summarizeEntry?.(entry);
+		map.set(
+			entry.id,
+			delta
+				? {
+						billing: delta.billing,
+						...(delta.billing === "api" && delta.knownApiUsd > 0 ? { knownApiUsd: delta.knownApiUsd } : {}),
+					}
+				: { billing: "local_or_unpriced" },
+		);
+	}
+	return map;
+}
+
 function addLegacyEvictedResidualDelta(
 	base: DailyBackgroundCounter,
 	sourceCounter: DailyBackgroundCounter,
 	sourceRetainedEntries: readonly BackgroundUsageLedgerEntry[],
 	knownIds: ReadonlySet<string>,
+	peerRichSummaries: ReadonlyMap<string, EvictedBackgroundEntrySummary>,
+	deducedOut?: Record<string, EvictedBackgroundEntrySummary>,
 	summarizeEntry?: (entry: BackgroundUsageLedgerEntry) => BackgroundEntryBillingDelta,
 ): DailyBackgroundCounter {
 	const legacyIds = sourceCounter.evictedIds ?? [];
 	if (legacyIds.length === 0) return base;
-	const newLegacyCount = legacyIds.filter((id) => !knownIds.has(id)).length;
+
+	const newLegacyIds: string[] = [];
+	const overlappingRich: EvictedBackgroundEntrySummary[] = [];
+	let overlappingUnknownCount = 0;
+	for (const id of legacyIds) {
+		if (!knownIds.has(id)) {
+			newLegacyIds.push(id);
+		} else {
+			const peerSummary = peerRichSummaries.get(id);
+			if (peerSummary) overlappingRich.push(peerSummary);
+			else overlappingUnknownCount += 1;
+		}
+	}
+	const newLegacyCount = newLegacyIds.length;
 	if (newLegacyCount === 0) return base;
 
 	// Compute the exact residual billing of sourceCounter not already explained by
-	// its retained entries and rich evicted summaries.
+	// its retained entries and rich evicted summaries, then subtract any overlapping
+	// legacy IDs whose exact billing is known from the peer's rich summaries.
 	const explainedByRetained = sumEntriesDelta(sourceRetainedEntries, summarizeEntry);
 	const explainedTotal = addEvictedSummariesDelta(explainedByRetained, sourceCounter.evicted, new Set());
-	const residualCalls = Math.max(legacyIds.length, sourceCounter.calls - explainedTotal.calls);
-	const ratio = residualCalls > 0 ? Math.min(1, newLegacyCount / residualCalls) : 0;
+	let residualCalls = Math.max(legacyIds.length, sourceCounter.calls - explainedTotal.calls);
+	let residualUsd = Math.max(0, Math.round((sourceCounter.knownApiUsd - explainedTotal.knownApiUsd) * 1e8) / 1e8);
+	let residualSub = Math.max(0, sourceCounter.subscriptionCalls - explainedTotal.subscriptionCalls);
+	let residualCli = Math.max(0, sourceCounter.cliCalls - explainedTotal.cliCalls);
+	let residualUnpriced = Math.max(0, sourceCounter.unpricedCalls - explainedTotal.unpricedCalls);
 
-	const residualUsd = Math.max(0, Math.round((sourceCounter.knownApiUsd - explainedTotal.knownApiUsd) * 1e8) / 1e8);
-	const residualSub = Math.max(0, sourceCounter.subscriptionCalls - explainedTotal.subscriptionCalls);
-	const residualCli = Math.max(0, sourceCounter.cliCalls - explainedTotal.cliCalls);
-	const residualUnpriced = Math.max(0, sourceCounter.unpricedCalls - explainedTotal.unpricedCalls);
+	for (const knownOverlap of overlappingRich) {
+		residualCalls = Math.max(0, residualCalls - 1);
+		if (knownOverlap.billing === "api" && knownOverlap.knownApiUsd && knownOverlap.knownApiUsd > 0) {
+			residualUsd = Math.max(0, Math.round((residualUsd - knownOverlap.knownApiUsd) * 1e8) / 1e8);
+		} else if (knownOverlap.billing === "subscription") {
+			residualSub = Math.max(0, residualSub - 1);
+		} else if (knownOverlap.billing === "cli") {
+			residualCli = Math.max(0, residualCli - 1);
+		} else {
+			residualUnpriced = Math.max(0, residualUnpriced - 1);
+		}
+	}
 
-	let addSub = newLegacyCount === legacyIds.length ? Math.min(newLegacyCount, residualSub) : Math.round(residualSub * ratio);
-	let addCli = newLegacyCount === legacyIds.length ? Math.min(newLegacyCount - addSub, residualCli) : Math.round(residualCli * ratio);
-	let addUnpriced =
-		newLegacyCount === legacyIds.length
-			? Math.min(newLegacyCount - addSub - addCli, residualUnpriced)
-			: Math.round(residualUnpriced * ratio);
+	const remainingPoolCalls = Math.max(newLegacyCount + overlappingUnknownCount, residualCalls);
+	const allRemainingAreNew = overlappingUnknownCount === 0 && newLegacyCount === remainingPoolCalls;
+	const ratio = remainingPoolCalls > 0 ? Math.min(1, newLegacyCount / remainingPoolCalls) : 0;
+
+	let addSub = allRemainingAreNew ? Math.min(newLegacyCount, residualSub) : Math.round(residualSub * ratio);
+	let addCli = allRemainingAreNew ? Math.min(newLegacyCount - addSub, residualCli) : Math.round(residualCli * ratio);
+	let addUnpriced = allRemainingAreNew
+		? Math.min(newLegacyCount - addSub - addCli, residualUnpriced)
+		: Math.round(residualUnpriced * ratio);
 	// Preserve invariant: addSub + addCli + addUnpriced <= newLegacyCount
 	const excess = addSub + addCli + addUnpriced - newLegacyCount;
 	if (excess > 0) {
@@ -516,10 +573,25 @@ function addLegacyEvictedResidualDelta(
 		const rem2 = rem1 - trimCli;
 		addSub = Math.max(0, addSub - rem2);
 	}
-	const addUsd =
-		newLegacyCount === legacyIds.length
-			? residualUsd
-			: Math.round(residualUsd * ratio * 1e8) / 1e8;
+	const addUsd = allRemainingAreNew
+		? residualUsd
+		: Math.round(residualUsd * ratio * 1e8) / 1e8;
+
+	// When a single new legacy ID accounts for 100% of the remaining residual, promote its
+	// exact deduced summary into `evicted` so future merges have full per-ID fidelity too.
+	if (deducedOut && allRemainingAreNew && newLegacyCount === 1) {
+		const singleId = newLegacyIds[0]!;
+		if (!Object.prototype.hasOwnProperty.call(deducedOut, singleId)) {
+			deducedOut[singleId] =
+				addSub === 1
+					? { billing: "subscription" }
+					: addCli === 1
+						? { billing: "cli" }
+						: addUnpriced === 1
+							? { billing: "local_or_unpriced" }
+							: { billing: "api", ...(addUsd > 0 ? { knownApiUsd: addUsd } : {}) };
+		}
+	}
 
 	return {
 		...base,
@@ -659,6 +731,8 @@ export function mergeBackgroundUsageStates(
 			...Object.keys(b.evicted ?? {}),
 			...(b.evictedIds ?? []),
 		]);
+		const localRichSummaries = buildRichSummaryMap(localEntries, a.evicted, summarizeEntry);
+		const incomingRichSummaries = buildRichSummaryMap(incomingEntries, b.evicted, summarizeEntry);
 
 		const uniqueIncoming = addLegacyEvictedResidualDelta(
 			addEvictedSummariesDelta(
@@ -672,6 +746,8 @@ export function mergeBackgroundUsageStates(
 			b,
 			incomingEntries,
 			localKnownIds,
+			localRichSummaries,
+			mergedEvicted,
 			summarizeEntry,
 		);
 		const uniqueLocal = addLegacyEvictedResidualDelta(
@@ -686,8 +762,12 @@ export function mergeBackgroundUsageStates(
 			a,
 			localEntries,
 			incomingKnownIds,
+			incomingRichSummaries,
+			mergedEvicted,
 			summarizeEntry,
 		);
+		for (const id of Object.keys(mergedEvicted)) mergedLegacySet.delete(id);
+		const finalMergedLegacyIds = [...mergedLegacySet];
 		const subProviders = [
 			...new Set([
 				...(a.subscriptionProviders ?? []),
@@ -707,8 +787,8 @@ export function mergeBackgroundUsageStates(
 
 		// Pick one self-consistent candidate total (never mix sub-counters across candidates)
 		// so calls >= unpricedCalls + subscriptionCalls + cliCalls always holds algebraically.
-		const candFromA = combineCounterAndDelta(a, uniqueIncoming, subProviders, cliProviders, mergedEvicted, mergedLegacyIds);
-		const candFromB = combineCounterAndDelta(b, uniqueLocal, subProviders, cliProviders, mergedEvicted, mergedLegacyIds);
+		const candFromA = combineCounterAndDelta(a, uniqueIncoming, subProviders, cliProviders, mergedEvicted, finalMergedLegacyIds);
+		const candFromB = combineCounterAndDelta(b, uniqueLocal, subProviders, cliProviders, mergedEvicted, finalMergedLegacyIds);
 		daily[day] =
 			candFromB.calls > candFromA.calls ||
 			(candFromB.calls === candFromA.calls && candFromB.knownApiUsd > candFromA.knownApiUsd)
