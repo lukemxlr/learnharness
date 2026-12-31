@@ -1,10 +1,12 @@
 import type { DatabaseSync } from "node:sqlite";
 import {
 	isBackgroundTaskCategory,
+	localCalendarDay,
 	type BackgroundTaskCategory,
 	type BackgroundUsageLedgerEntry,
 	type ModelBillingKind,
 } from "../../core/background-policy.ts";
+import { REQUIRED_BACKGROUND_USAGE_COLUMNS } from "./schema.ts";
 
 export const BACKGROUND_USAGE_TABLE = "background_usage_events";
 export const BACKGROUND_USAGE_RETENTION_DAYS = 35;
@@ -162,8 +164,33 @@ function rowToEntry(row: Record<string, unknown>): BackgroundUsageLedgerEntry {
 	};
 }
 
-/** Validate every row in `background_usage_events`; throws with the offending row id if any row is corrupt. */
+/** Verify that `background_usage_events` has all required columns and `id` as PRIMARY KEY. */
+function assertBackgroundUsageTableColumns(db: DatabaseSync): void {
+	const colRows = db
+		.prepare(`PRAGMA table_info(${BACKGROUND_USAGE_TABLE})`)
+		.all() as Array<{ name?: unknown; pk?: unknown }>;
+	const colNames = new Set<string>();
+	let idIsPrimaryKey = false;
+	for (const c of colRows) {
+		if (typeof c.name === "string") {
+			colNames.add(c.name);
+			if (c.name === "id" && c.pk === 1) idIsPrimaryKey = true;
+		}
+	}
+	const missingCols = REQUIRED_BACKGROUND_USAGE_COLUMNS.filter((col) => !colNames.has(col));
+	if (missingCols.length > 0) {
+		throw new Error(
+			`${BACKGROUND_USAGE_TABLE} is missing required column(s): ${missingCols.join(", ")}`,
+		);
+	}
+	if (!idIsPrimaryKey) {
+		throw new Error(`${BACKGROUND_USAGE_TABLE} is missing PRIMARY KEY constraint on id`);
+	}
+}
+
+/** Validate schema columns AND every row in `background_usage_events`; throws on any missing column or corrupt row. */
 export function validateBackgroundUsageEventsTable(db: DatabaseSync): void {
+	assertBackgroundUsageTableColumns(db);
 	const stmt = db.prepare(`SELECT * FROM ${BACKGROUND_USAGE_TABLE}`);
 	for (const row of stmt.iterate() as Iterable<Record<string, unknown>>) {
 		if (!isValidBackgroundUsageEventRow(row)) {
@@ -172,34 +199,33 @@ export function validateBackgroundUsageEventsTable(db: DatabaseSync): void {
 	}
 }
 
-export function pruneOldBackgroundUsageEvents(db: DatabaseSync, anchorDay?: string): void {
-	let latestDay = anchorDay;
-	if (!latestDay) {
-		const row = db
-			.prepare(`SELECT MAX(day) AS maxDay FROM ${BACKGROUND_USAGE_TABLE}`)
-			.get() as { maxDay?: unknown } | undefined;
-		if (typeof row?.maxDay === "string" && isValidCalendarDay(row.maxDay)) {
-			latestDay = row.maxDay;
-		}
-	}
-	if (!latestDay || !isValidCalendarDay(latestDay)) return;
-	const cutoff = retentionCutoffDay(latestDay);
+/** Prune rows older than the 35-day retention window anchored strictly on wall-clock today
+ *  (never on MAX(day) in the table, so future-dated imports cannot delete today's usage). */
+export function pruneOldBackgroundUsageEvents(db: DatabaseSync, anchorDay: string = localCalendarDay()): void {
+	if (!isValidCalendarDay(anchorDay)) return;
+	const cutoff = retentionCutoffDay(anchorDay);
 	db.prepare(`DELETE FROM ${BACKGROUND_USAGE_TABLE} WHERE day < ?`).run(cutoff);
 }
 
-/** Single-row idempotent insert (PRIMARY KEY id guarantees exact deduplication) + 35-day retention pruning. */
-export function insertBackgroundUsageEvent(db: DatabaseSync, event: BackgroundUsageLedgerEntry): void {
+/** Single-row idempotent insert (ON CONFLICT(id) DO NOTHING suppresses duplicate IDs only,
+ *  never CHECK or NOT NULL constraint failures) + wall-clock 35-day retention pruning. */
+export function insertBackgroundUsageEvent(
+	db: DatabaseSync,
+	event: BackgroundUsageLedgerEntry,
+	pruneAnchorDay: string = localCalendarDay(),
+): void {
 	const knownApiUsd =
 		event.billing === "api" && Number.isFinite(event.knownApiUsd) && event.knownApiUsd > 0
 			? Math.round(event.knownApiUsd * 1e8) / 1e8
 			: 0;
 	db.prepare(
-		`INSERT OR IGNORE INTO ${BACKGROUND_USAGE_TABLE} (
+		`INSERT INTO ${BACKGROUND_USAGE_TABLE} (
 			id, at, day, role, category, model, automatic, fallback_from, outcome,
 			billing, known_api_usd, provider_label,
 			input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
 			cache_write_1h_tokens, reasoning_tokens
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO NOTHING`,
 	).run(
 		event.id,
 		event.at,
@@ -220,81 +246,73 @@ export function insertBackgroundUsageEvent(db: DatabaseSync, event: BackgroundUs
 		event.cacheWrite1hTokens ?? null,
 		event.reasoningTokens ?? null,
 	);
-	pruneOldBackgroundUsageEvents(db);
+	pruneOldBackgroundUsageEvents(db, pruneAnchorDay);
 }
 
 /** Strict single-day aggregate query for quota enforcement (indexed by `day`).
- *  Throws if the table is missing or any row for `day` violates data integrity. */
+ *  Uses the exact same schema and row validator as backup staging so strict quota reads
+ *  and backup validation can never diverge. */
 export function readBackgroundUsageDaySummaryStrict(
 	db: DatabaseSync,
 	day: string,
 ): BackgroundUsageDaySummary {
-	const badRow = db
+	assertBackgroundUsageTableColumns(db);
+	const badDayRow = db
 		.prepare(
 			`SELECT id FROM ${BACKGROUND_USAGE_TABLE}
-			WHERE day = ? AND (
-				typeof(id) != 'text' OR length(trim(id)) = 0 OR
-				typeof(at) != 'text' OR length(trim(at)) = 0 OR
-				typeof(role) != 'text' OR length(trim(role)) = 0 OR
-				typeof(model) != 'text' OR length(trim(model)) = 0 OR
-				automatic NOT IN (0, 1) OR
-				(outcome IS NOT NULL AND outcome NOT IN ('ok', 'error', 'aborted')) OR
-				typeof(billing) != 'text' OR billing NOT IN ('api', 'subscription', 'cli', 'local_or_unpriced') OR
-				typeof(known_api_usd) NOT IN ('integer', 'real') OR known_api_usd < 0 OR
-				(billing != 'api' AND known_api_usd != 0)
-			) LIMIT 1`,
+			WHERE typeof(day) != 'text' OR length(day) != 10 OR date(day) IS NOT day
+			LIMIT 1`,
 		)
-		.get(day) as { id?: unknown } | undefined;
-	if (badRow) {
-		throw new Error(`Corrupt row in ${BACKGROUND_USAGE_TABLE} for day ${day}`);
+		.get() as { id?: unknown } | undefined;
+	if (badDayRow) {
+		throw new Error(`Corrupt day value in ${BACKGROUND_USAGE_TABLE} (id=${String(badDayRow.id ?? "unknown")})`);
 	}
 
-	const agg = db
-		.prepare(
-			`SELECT
-				COUNT(*) AS calls,
-				COALESCE(SUM(CASE WHEN billing = 'api' THEN known_api_usd ELSE 0 END), 0) AS knownApiUsd,
-				COALESCE(SUM(CASE WHEN billing = 'local_or_unpriced' THEN 1 ELSE 0 END), 0) AS unpricedCalls,
-				COALESCE(SUM(CASE WHEN billing = 'subscription' THEN 1 ELSE 0 END), 0) AS subscriptionCalls,
-				COALESCE(SUM(CASE WHEN billing = 'cli' THEN 1 ELSE 0 END), 0) AS cliCalls
-			FROM ${BACKGROUND_USAGE_TABLE}
-			WHERE day = ?`,
-		)
-		.get(day) as {
-			calls: number;
-			knownApiUsd: number;
-			unpricedCalls: number;
-			subscriptionCalls: number;
-			cliCalls: number;
-		};
+	let calls = 0;
+	let knownApiUsd = 0;
+	let unpricedCalls = 0;
+	let subscriptionCalls = 0;
+	let cliCalls = 0;
+	const subscriptionProviders = new Set<string>();
+	const cliProviders = new Set<string>();
 
-	if (!Number.isSafeInteger(agg.calls) || !Number.isFinite(agg.knownApiUsd) || agg.knownApiUsd < 0) {
+	const stmt = db.prepare(`SELECT * FROM ${BACKGROUND_USAGE_TABLE} WHERE day = ?`);
+	for (const row of stmt.iterate(day) as Iterable<Record<string, unknown>>) {
+		if (!isValidBackgroundUsageEventRow(row)) {
+			throw new Error(`Corrupt row in ${BACKGROUND_USAGE_TABLE} for day ${day} (id=${String(row?.id ?? "unknown")})`);
+		}
+		calls += 1;
+		const billing = row.billing as ModelBillingKind;
+		if (billing === "api") {
+			knownApiUsd += Number(row.known_api_usd);
+		} else if (billing === "local_or_unpriced") {
+			unpricedCalls += 1;
+		} else if (billing === "subscription") {
+			subscriptionCalls += 1;
+			if (typeof row.provider_label === "string" && row.provider_label.trim()) {
+				subscriptionProviders.add(row.provider_label);
+			}
+		} else if (billing === "cli") {
+			cliCalls += 1;
+			if (typeof row.provider_label === "string" && row.provider_label.trim()) {
+				cliProviders.add(row.provider_label);
+			}
+		}
+	}
+
+	if (!Number.isSafeInteger(calls) || !Number.isFinite(knownApiUsd) || knownApiUsd < 0) {
 		throw new Error(`Invalid aggregate in ${BACKGROUND_USAGE_TABLE} for day ${day}`);
-	}
-
-	const labelRows = db
-		.prepare(
-			`SELECT DISTINCT billing, provider_label FROM ${BACKGROUND_USAGE_TABLE}
-			WHERE day = ? AND provider_label IS NOT NULL AND billing IN ('subscription', 'cli')`,
-		)
-		.all(day) as Array<{ billing: string; provider_label: string }>;
-
-	const subscriptionProviders: string[] = [];
-	const cliProviders: string[] = [];
-	for (const r of labelRows) {
-		if (r.billing === "subscription") subscriptionProviders.push(r.provider_label);
-		else if (r.billing === "cli") cliProviders.push(r.provider_label);
 	}
 
 	return {
 		day,
-		calls: agg.calls,
-		knownApiUsd: Math.round(agg.knownApiUsd * 1e8) / 1e8,
-		unpricedCalls: agg.unpricedCalls,
-		subscriptionCalls: agg.subscriptionCalls,
-		subscriptionProviders,
-		cliCalls: agg.cliCalls,
-		cliProviders,
+		calls,
+		knownApiUsd: Math.round(knownApiUsd * 1e8) / 1e8,
+		unpricedCalls,
+		subscriptionCalls,
+		subscriptionProviders: [...subscriptionProviders],
+		cliCalls,
+		cliProviders: [...cliProviders],
 	};
 }
 
@@ -432,21 +450,24 @@ export function readBackgroundUsageEvents(db: DatabaseSync, limit?: number): Bac
 }
 
 /** Exact, idempotent V2 backup merge via PRIMARY KEY (id): zero heuristics, zero residual algebra. */
-export function mergeBackgroundUsageEvents(targetDb: DatabaseSync, incomingDb: DatabaseSync): void {
+export function mergeBackgroundUsageEvents(
+	targetDb: DatabaseSync,
+	incomingDb: DatabaseSync,
+	pruneAnchorDay: string = localCalendarDay(),
+): void {
 	if (!hasBackgroundUsageTable(incomingDb)) return;
+	validateBackgroundUsageEventsTable(incomingDb);
 	const insertStmt = targetDb.prepare(
-		`INSERT OR IGNORE INTO ${BACKGROUND_USAGE_TABLE} (
+		`INSERT INTO ${BACKGROUND_USAGE_TABLE} (
 			id, at, day, role, category, model, automatic, fallback_from, outcome,
 			billing, known_api_usd, provider_label,
 			input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
 			cache_write_1h_tokens, reasoning_tokens
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO NOTHING`,
 	);
 	const incomingStmt = incomingDb.prepare(`SELECT * FROM ${BACKGROUND_USAGE_TABLE}`);
 	for (const row of incomingStmt.iterate() as Iterable<Record<string, unknown>>) {
-		if (!isValidBackgroundUsageEventRow(row)) {
-			throw new Error(`Invalid row in incoming ${BACKGROUND_USAGE_TABLE} (id=${String(row?.id ?? "unknown")})`);
-		}
 		insertStmt.run(
 			row.id as string,
 			row.at as string,
@@ -468,5 +489,5 @@ export function mergeBackgroundUsageEvents(targetDb: DatabaseSync, incomingDb: D
 			(row.reasoning_tokens as number | null) ?? null,
 		);
 	}
-	pruneOldBackgroundUsageEvents(targetDb);
+	pruneOldBackgroundUsageEvents(targetDb, pruneAnchorDay);
 }

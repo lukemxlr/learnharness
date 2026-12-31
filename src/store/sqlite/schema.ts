@@ -202,7 +202,29 @@ export function readDbSchemaVersion(db: DatabaseSync): number {
 	return typeof row?.user_version === "number" ? row.user_version : 0;
 }
 
-/** Verify that all mandatory tables for `version` (1 or 2) exist in `db`; throws deterministically if any are missing. */
+/** Required columns of the v2 `background_usage_events` table. */
+export const REQUIRED_BACKGROUND_USAGE_COLUMNS = [
+	"id",
+	"at",
+	"day",
+	"role",
+	"category",
+	"model",
+	"automatic",
+	"fallback_from",
+	"outcome",
+	"billing",
+	"known_api_usd",
+	"provider_label",
+	"input_tokens",
+	"output_tokens",
+	"cache_read_tokens",
+	"cache_write_tokens",
+	"cache_write_1h_tokens",
+	"reasoning_tokens",
+] as const;
+
+/** Verify that all mandatory tables (and v2 event columns) for `version` exist in `db`. */
 export function assertAppDbTablesExistForVersion(db: DatabaseSync, version: number): void {
 	const required = version <= 1 ? REQUIRED_APP_DB_TABLES_V1 : REQUIRED_APP_DB_TABLES;
 	const rows = db
@@ -217,6 +239,30 @@ export function assertAppDbTablesExistForVersion(db: DatabaseSync, version: numb
 		throw new Error(
 			`learnharness.db is missing required table(s): ${missing.join(", ")}. Refusing to open incomplete or corrupted database.`,
 		);
+	}
+	if (version >= 2) {
+		const colRows = db
+			.prepare("PRAGMA table_info(background_usage_events)")
+			.all() as Array<{ name?: unknown; pk?: unknown }>;
+		const colNames = new Set<string>();
+		let idIsPrimaryKey = false;
+		for (const c of colRows) {
+			if (typeof c.name === "string") {
+				colNames.add(c.name);
+				if (c.name === "id" && c.pk === 1) idIsPrimaryKey = true;
+			}
+		}
+		const missingCols = REQUIRED_BACKGROUND_USAGE_COLUMNS.filter((col) => !colNames.has(col));
+		if (missingCols.length > 0) {
+			throw new Error(
+				`learnharness.db table background_usage_events is missing required column(s): ${missingCols.join(", ")}.`,
+			);
+		}
+		if (!idIsPrimaryKey) {
+			throw new Error(
+				"learnharness.db table background_usage_events is missing PRIMARY KEY constraint on id.",
+			);
+		}
 	}
 }
 

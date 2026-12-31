@@ -33,7 +33,7 @@ const {
 	readBackgroundUsageEvents,
 	validateBackgroundUsageEventsTable,
 } = await import("../src/store/sqlite/background-usage.ts");
-const { ensureAppDbSchema } = await import("../src/store/sqlite/schema.ts");
+const { assertAppDbTablesExistForVersion, ensureAppDbSchema } = await import("../src/store/sqlite/schema.ts");
 const {
 	BackgroundPolicyBlockedError,
 	buildBackgroundUsageEvent,
@@ -1165,7 +1165,8 @@ describe("C05 · models, background tasks, fallbacks, limits & usage", () => {
 		assert.equal(today.calls, 1, "admitted call during transient SQLite write error must stay counted");
 		assert.ok(today.knownApiUsd > 0, "admitted API spend during transient write error must stay counted");
 
-		// A tampered/corrupt row in background_usage_events (e.g. non-zero USD on subscription) must fail closed!
+		// A tampered/corrupt row in background_usage_events (non-zero USD on subscription, invalid timestamp,
+		// invalid category, or malformed day) must fail closed in strict quota reads!
 		const tamperDb = new DatabaseSync(":memory:");
 		try {
 			tamperDb.exec(`
@@ -1181,9 +1182,74 @@ describe("C05 · models, background tasks, fallbacks, limits & usage", () => {
 			`);
 			assert.throws(() => readBackgroundUsageDaySummaryStrict(tamperDb, "2026-12-30"), /Corrupt row/i);
 			assert.throws(() => validateBackgroundUsageEventsTable(tamperDb), /Invalid row/i);
+
+			// Invalid category
+			tamperDb.exec(`DELETE FROM ${BACKGROUND_USAGE_TABLE};`);
+			tamperDb.exec(`
+				INSERT INTO ${BACKGROUND_USAGE_TABLE} (id, at, day, role, category, model, automatic, billing, known_api_usd)
+				VALUES ('bad-cat', '2026-12-30T10:00:00.000Z', '2026-12-30', 'researcher', 'bogusCat', 'openai:gpt-4o-mini', 1, 'api', 0.01);
+			`);
+			assert.throws(() => readBackgroundUsageDaySummaryStrict(tamperDb, "2026-12-30"), /Corrupt row/i);
+
+			// Invalid timestamp (including SQLite keyword 'now' that julianday() would accept)
+			tamperDb.exec(`DELETE FROM ${BACKGROUND_USAGE_TABLE};`);
+			tamperDb.exec(`
+				INSERT INTO ${BACKGROUND_USAGE_TABLE} (id, at, day, role, category, model, automatic, billing, known_api_usd)
+				VALUES ('bad-at', 'now', '2026-12-30', 'researcher', 'research', 'openai:gpt-4o-mini', 1, 'api', 0.01);
+			`);
+			assert.throws(() => readBackgroundUsageDaySummaryStrict(tamperDb, "2026-12-30"), /Corrupt row/i);
+
+			// Malformed day anywhere in table must fail strict quota read (cannot silently drop out of WHERE day = ?)
+			tamperDb.exec(`DELETE FROM ${BACKGROUND_USAGE_TABLE};`);
+			tamperDb.exec(`
+				INSERT INTO ${BACKGROUND_USAGE_TABLE} (id, at, day, role, category, model, automatic, billing, known_api_usd)
+				VALUES ('bad-day', '2026-12-30T10:00:00.000Z', '2026-02-31', 'researcher', 'research', 'openai:gpt-4o-mini', 1, 'api', 0.01);
+			`);
+			assert.throws(() => readBackgroundUsageDaySummaryStrict(tamperDb, "2026-12-30"), /Corrupt day/i);
 		} finally {
 			tamperDb.close();
 		}
+
+		// P2 regression: empty malformed v2 table (missing required columns or PRIMARY KEY on id) must fail
+		// schema verification, backup validation, AND strict quota reads!
+		const brokenSchemaDb = new DatabaseSync(":memory:");
+		try {
+			ensureAppDbSchema(brokenSchemaDb);
+			brokenSchemaDb.exec(`DROP TABLE ${BACKGROUND_USAGE_TABLE};`);
+			brokenSchemaDb.exec(`CREATE TABLE ${BACKGROUND_USAGE_TABLE} (id TEXT);`);
+			assert.throws(() => assertAppDbTablesExistForVersion(brokenSchemaDb, 2), /missing required column/i);
+			assert.throws(() => validateBackgroundUsageEventsTable(brokenSchemaDb), /missing required column/i);
+			assert.throws(() => readBackgroundUsageDaySummaryStrict(brokenSchemaDb, "2026-12-30"), /missing required column/i);
+
+			// All 18 columns present, but `id` lacks PRIMARY KEY (would break ON CONFLICT(id) DO NOTHING)
+			brokenSchemaDb.exec(`DROP TABLE ${BACKGROUND_USAGE_TABLE};`);
+			brokenSchemaDb.exec(`
+				CREATE TABLE ${BACKGROUND_USAGE_TABLE} (
+					id TEXT, at TEXT, day TEXT, role TEXT, category TEXT, model TEXT,
+					automatic INTEGER, fallback_from TEXT, outcome TEXT, billing TEXT,
+					known_api_usd REAL, provider_label TEXT, input_tokens INTEGER,
+					output_tokens INTEGER, cache_read_tokens INTEGER, cache_write_tokens INTEGER,
+					cache_write_1h_tokens INTEGER, reasoning_tokens INTEGER
+				);
+			`);
+			assert.throws(() => assertAppDbTablesExistForVersion(brokenSchemaDb, 2), /PRIMARY KEY/i);
+			assert.throws(() => validateBackgroundUsageEventsTable(brokenSchemaDb), /PRIMARY KEY/i);
+		} finally {
+			brokenSchemaDb.close();
+		}
+
+		// P2 regression: CHECK violation (negative token count) must throw rather than being silently ignored,
+		// so recordBackgroundUsage retains the admitted call in the in-memory unflushed fallback!
+		clearLedger();
+		recordBackgroundUsage({
+			role: "researcher",
+			category: "research",
+			model: "openai:gpt-4o-mini",
+			automatic: true,
+			inputTokens: -10,
+			outputTokens: 50,
+		});
+		assert.equal(readTodayBackgroundUsage().calls, 1, "CHECK-rejected insert must fall back to unflushed in-memory quota counter");
 	});
 
 	it("P2 re-review: SQLite table merges disjoint, large (>500), partial-overlap, and v1 backups exactly and idempotently", () => {
@@ -1286,25 +1352,45 @@ describe("C05 · models, background tasks, fallbacks, limits & usage", () => {
 			dbOverlapB.close();
 		}
 
-		// 4. Merging a schema-v1 backup (no background_usage_events table) succeeds cleanly, and 35-day pruning works!
+		// 4. Merging a schema-v1 backup succeeds, 35-day pruning uses wall-clock today, AND a future-dated
+		// import NEVER prunes today's usage or subsequent inserts for today!
 		const dbTarget = makeDb();
 		const dbLegacyV1 = new DatabaseSync(":memory:");
+		const dbFuture = makeDb();
 		try {
-			insertBackgroundUsageEvent(dbTarget, { ...sampleApi, id: "old-40d", at: "2026-11-10T10:00:00.000Z", day: "2026-11-10" });
-			insertBackgroundUsageEvent(dbTarget, { ...sampleApi, id: "recent-1", at: `${day}T10:00:00.000Z`, day });
-			// 2026-11-10 is > 35 days before 2026-12-30 and must have been pruned automatically
+			const todayDay = readTodayBackgroundUsage().day;
+			insertBackgroundUsageEvent(dbTarget, { ...sampleApi, id: "old-40d", at: "2026-11-10T10:00:00.000Z", day: "2026-11-10" }, day);
+			insertBackgroundUsageEvent(dbTarget, { ...sampleApi, id: "recent-1", at: `${todayDay}T10:00:00.000Z`, day: todayDay }, todayDay);
+			// 2026-11-10 is > 35 days before 2026-12-30 and must have been pruned
 			assert.deepEqual(
 				readBackgroundUsageEvents(dbTarget).map((e) => e.id),
 				["recent-1"],
 			);
-			mergeBackgroundUsageEvents(dbTarget, dbLegacyV1);
+			mergeBackgroundUsageEvents(dbTarget, dbLegacyV1, todayDay);
 			assert.deepEqual(
 				readBackgroundUsageEvents(dbTarget).map((e) => e.id),
 				["recent-1"],
 			);
+
+			// P1 regression: merge a future-dated event (year 2099) -> today's event MUST survive, and
+			// subsequent inserts for today MUST also survive!
+			insertBackgroundUsageEvent(
+				dbFuture,
+				{ ...sampleApi, id: "future-2099", at: "2099-06-15T10:00:00.000Z", day: "2099-06-15" },
+				todayDay,
+			);
+			mergeBackgroundUsageEvents(dbTarget, dbFuture, todayDay);
+			assert.equal(readBackgroundUsageDaySummaryStrict(dbTarget, todayDay).calls, 1, "future-dated merge must not delete today's usage");
+			insertBackgroundUsageEvent(
+				dbTarget,
+				{ ...sampleApi, id: "recent-2", at: `${todayDay}T11:00:00.000Z`, day: todayDay },
+				todayDay,
+			);
+			assert.equal(readBackgroundUsageDaySummaryStrict(dbTarget, todayDay).calls, 2, "subsequent insert for today must not be pruned by future-dated row");
 		} finally {
 			dbTarget.close();
 			dbLegacyV1.close();
+			dbFuture.close();
 		}
 	});
 
