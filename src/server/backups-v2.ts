@@ -4587,7 +4587,9 @@ export async function restoreFromArchiveSourceV2Async(options: {
 			if (sections && learning) {
 				const db = new DatabaseSync(stagedDbPath, { readOnly: true });
 				try {
-					requiredIds = new Set(Object.keys(readLibraryUsage(stageDir, db)));
+					requiredIds = new Set<string>();
+					const usage = readLibraryUsage(stageDir, { db, required: requiredIds });
+					for (const id of Object.keys(usage)) requiredIds.add(id);
 				} finally {
 					db.close();
 				}

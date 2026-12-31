@@ -65,6 +65,41 @@ test("C09: selection is merge-only, verifies dependencies before writing and pre
 	assert.equal(fs.readFileSync(other, "utf8"), "unrelated");
 });
 
+test("C09: failed generation batches still need their Library source before any cards exist", async () => {
+	const file = join(dir, "library", "files", "batch.txt");
+	fs.mkdirSync(join(file, ".."), { recursive: true });
+	fs.writeFileSync(file, "Retry this lesson");
+	const libraryId = reconcileLibraryCatalog(dir).entries.find(e => e.name === "batch.txt")!.id;
+	const cards = join(dir, "core-plugin-data", "flashcards", "flashcards.json");
+	fs.mkdirSync(join(cards, ".."), { recursive: true });
+	fs.writeFileSync(cards, JSON.stringify({
+		version: 1, decks: [{ id: "batch-deck", propositionIds: [] }], propositions: {},
+		fileSources: { s: { id: "s", deckId: "batch-deck", source: { kind: "library", id: libraryId, libraryId } } },
+		batches: [{ id: "b", kind: "file", status: "failed", sourceId: "s", chunks: [{ status: "failed" }] }],
+	}));
+	const complete = await createBackupSnapshotV2Async({ dataDir: dir, reason: "manual" });
+	const missing = await createBackupSnapshotV2Async({ dataDir: dir, reason: "manual", includeLibrary: false });
+	fs.unlinkSync(file);
+	fs.unlinkSync(cards);
+	reconcileLibraryCatalog(dir);
+	const before = listBackupSnapshotsV2(dir).length;
+	for (const dryRun of [true, false]) {
+		await assert.rejects(restoreBackupSnapshotV2Async({
+			id: missing.id, dataDir: dir, mode: "merge", sections: ["learning"], dryRun,
+		}), /Library/);
+		assert.equal(listBackupSnapshotsV2(dir).length, before);
+		assert.equal(fs.existsSync(cards), false);
+	}
+	for (const dryRun of [true, false]) {
+		const result = await restoreBackupSnapshotV2Async({
+			id: complete.id, dataDir: dir, mode: "merge", sections: ["learning"], dryRun,
+		});
+		assert.equal(result.counts.libraryFiles, 1);
+		assert.equal(fs.existsSync(file), !dryRun);
+	}
+	assert.equal(fs.readFileSync(file, "utf8"), "Retry this lesson");
+});
+
 test("C09: malformed selections fail closed and chunked imports honor the preview selection", async () => {
 	const { POST } = await import("../app/api/backups/import/route.ts");
 	const { POST: restore } = await import("../app/api/backups/[id]/restore/route.ts");

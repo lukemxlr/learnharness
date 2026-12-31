@@ -579,7 +579,7 @@ export function computeLibraryUsageMap(dataDir: string = PATHS.data): Record<str
 	return readLibraryUsage(dataDir);
 }
 
-export function readLibraryUsage(dataDir: string, stagedDb?: DatabaseSync): Record<string, LibraryUsageSummary> {
+export function readLibraryUsage(dataDir: string, staged?: { db: DatabaseSync; required: Set<string> }): Record<string, LibraryUsageSummary> {
 	const map: Record<string, LibraryUsageSummary> = {};
 	type OwnerKind = "chat" | "goal" | "examSim" | "flashcard";
 	const addRef = (kind: OwnerKind, libraryId: string, ownerId: string, title: string | undefined) => {
@@ -661,12 +661,26 @@ export function readLibraryUsage(dataDir: string, stagedDb?: DatabaseSync): Reco
 			}
 		}
 	};
-	if (stagedDb) readLinks(stagedDb);
+	if (staged) readLinks(staged.db);
 	else withAppReadTransaction(readLinks, dataDir);
 
 	const file = path.join(/* turbopackIgnore: true */ dataDir, "core-plugin-data", "flashcards", "flashcards.json");
 	if (fs.existsSync(file)) {
 		const state = asRecord(fs.readFileSync(file, "utf8"), "flashcards");
+		// Generation persists its source before producing the first card. A failed
+		// batch needs the same file for retry but is not itself a live flashcard.
+		if (staged) {
+			for (const source of Object.values(state.fileSources ?? {}) as Array<{ id: string; source?: { libraryId?: string } }>) {
+				if (source.source) {
+					const id = source.source.libraryId;
+					if (!isValidLibraryEntryId(id)) throw new Error("Invalid Study Library file source.");
+					staged.required.add(id);
+				} else if (typeof source.id !== "string" || !/^[a-f0-9-]{36}$/i.test(source.id) ||
+					!fs.existsSync(path.join(/* turbopackIgnore: true */ path.dirname(file), "sources", source.id + ".md"))) {
+					throw new Error("Missing flashcard generation source.");
+				}
+			}
+		}
 		for (const card of Object.values(state.propositions ?? {}) as Array<{ id: string; name: string; source?: { libraryId?: string } }>) {
 			const id = card.source?.libraryId;
 			if (id !== undefined) {
@@ -2330,7 +2344,7 @@ export function planLibraryRestore(
 				while (parent) {
 					if (required.has(parent)) keep.add(entry.id);
 					if (required.has(entry.id)) keep.add(parent);
-					parent = byId.get(parent)?.parentId;
+					parent = byId.get(parent)?.parentId ?? null;
 				}
 			}
 			incoming.catalog.entries = entries.filter(e => keep.has(e.id));
