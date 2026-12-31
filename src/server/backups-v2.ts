@@ -133,6 +133,7 @@ import {
 	isLibraryArchivePath,
 	iterateLibraryArchiveDiskEntries,
 	LIBRARY_ARCHIVE_CATALOG,
+	libraryFilesDir,
 	libraryRootDir,
 	LibraryValidationError,
 	planLibraryRestore,
@@ -4848,9 +4849,10 @@ export async function restoreFromArchiveSourceV2Async(options: {
 			// Capture verified pre-restore v2 safety snapshot of live targetDir BEFORE mutating anything.
 			// A lost library must not block recovery from an archive containing it.
 			// lstat distinguishes absence from permission errors and dangling links.
-			const missingLibrary = hasLibrary &&
-				!fs.lstatSync(libraryRootDir(targetDir), { throwIfNoEntry: false }) &&
-				hadLibraryBackup(targetDir);
+			const libraryRoot = hasLibrary && fs.lstatSync(libraryRootDir(targetDir), { throwIfNoEntry: false });
+			const missingLibrary = hasLibrary && (libraryRoot
+				? libraryRoot.isDirectory() && !fs.lstatSync(libraryFilesDir(targetDir), { throwIfNoEntry: false })
+				: hadLibraryBackup(targetDir));
 			const safetyBackup = createBackupSnapshotV2({
 				dataDir: targetDir,
 				includeLibrary: !missingLibrary,
@@ -4875,8 +4877,8 @@ export async function restoreFromArchiveSourceV2Async(options: {
 					throwIfNoEntry: false,
 				}),
 			);
-			if (missingLibrary && originals.includes("library")) {
-				throw new BackupConflictError("Study Library appeared during restore. Retry to include it in the safety backup.");
+			if (missingLibrary && originals.includes("library") !== Boolean(libraryRoot)) {
+				throw new BackupConflictError("Study Library changed during restore. Retry to refresh the safety backup.");
 			}
 			writeFileAtomicSync(journalPath, JSON.stringify({ version: 2, targets, originals, phase: "pre_db_swap" }), {
 				exclusiveToken,
@@ -4889,6 +4891,29 @@ export async function restoreFromArchiveSourceV2Async(options: {
 					const live = path.join(/* turbopackIgnore: true */ targetDir, item);
 					const saved = path.join(/* turbopackIgnore: true */ rollbackDir, item);
 					renameRetryingSync(/* turbopackIgnore: true */ live, /* turbopackIgnore: true */ saved, false, exclusiveToken);
+				}
+
+				// Keep the detached remainder outside the archive. A catalog without its
+				// files is not restorable. Any copy failure still rolls back the swap.
+				if (missingLibrary && libraryRoot) {
+					const previous = libraryRootDir(rollbackDir);
+					if (fs.lstatSync(libraryFilesDir(rollbackDir), { throwIfNoEntry: false })) {
+						throw new BackupConflictError("Study Library files appeared during restore. Retry the restore.");
+					}
+					const name = safetyBackup.id + ".library";
+					const staged = path.join(/* turbopackIgnore: true */ stageDir, name);
+					fs.cpSync(previous, staged, {
+						recursive: true,
+						force: false,
+						errorOnExist: true,
+						filter(source) {
+							const stat = fs.lstatSync(source);
+							if (!stat.isDirectory() && !stat.isFile()) throw new BackupConflictError("Unsupported Study Library entry.");
+							return true;
+						},
+					});
+					renameRetryingSync(staged, path.join(/* turbopackIgnore: true */ backupsDirFor(targetDir), name), false, exclusiveToken);
+					warnings.push(`Study Library files were missing. Remaining metadata saved in ${BACKUPS_SUBDIR}/${name}.`);
 				}
 
 				// Clear any leftover WAL/SHM sidecars and rebuildable derived search indexes before placing new DB/files.

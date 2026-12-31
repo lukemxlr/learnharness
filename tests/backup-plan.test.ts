@@ -166,6 +166,25 @@ test("C07 skips first day, catches up once, preserves manual/safety copies and l
 	assert.equal(fs.readFileSync(book, "utf8"), "Managed study notes");
 	assert.equal(restored.safetyBackup?.includesLibrary, false);
 	assert.ok(listBackupSnapshotsV2(dir).some(m => m.id === restored.safetyBackup?.id && m.reason === "pre-restore"));
+	const remaining = fs.readFileSync(catalogFile);
+	fs.renameSync(files, join(root, "offline-files"));
+	const replace = { id: update.id, dataDir: dir, mode: "replace" } as const;
+	assert.ok((await restoreBackupSnapshotV2Async({ ...replace, dryRun: true })).dryRun);
+	assert.deepEqual(fs.readFileSync(catalogFile), remaining);
+	const copy = t.mock.method(fs, "cpSync", () => { throw new Error("metadata copy failed"); });
+	try {
+		await assert.rejects(restoreBackupSnapshotV2Async(replace), /metadata copy failed/);
+		assert.deepEqual(fs.readFileSync(catalogFile), remaining);
+		assert.equal(fs.existsSync(files), false);
+	} finally {
+		copy.mock.restore();
+	}
+	const recovered = await restoreBackupSnapshotV2Async(replace);
+	assert.equal(fs.readFileSync(book, "utf8"), "Managed study notes");
+	assert.equal(recovered.safetyBackup?.includesLibrary, false);
+	const saved = recovered.safetyBackup!.id + ".library";
+	assert.deepEqual(fs.readFileSync(join(dir, ".backups", saved, "catalog.json")), remaining);
+	assert.ok(recovered.warnings?.some(warning => warning.includes(saved)));
 });
 
 test("C07 scheduled V2 restore recovers graph, cards and attachments without credentials", async () => {
