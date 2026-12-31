@@ -73,6 +73,7 @@ test("C07 skips first day, catches up once, preserves manual/safety copies and l
 	}
 	const { reconcileLibraryCatalog } = await import("../src/server/library.ts");
 	const { GET } = await import("../app/api/backups/route.ts");
+	const { GET: getLibrary } = await import("../app/api/library/route.ts");
 	assert.ok(reconcileLibraryCatalog(dir).entries.some((entry) => entry.relPath === "biology/notes.txt"));
 	const catalogFile = join(dir, "library", "catalog.json");
 	const catalog = fs.readFileSync(catalogFile);
@@ -84,6 +85,9 @@ test("C07 skips first day, catches up once, preserves manual/safety copies and l
 		const response = await GET();
 		assert.equal(response.status, 200);
 		assert.ok((await response.json()).plan.error);
+		assert.equal(getLibrary(new Request("http://localhost/api/library")).status, 409);
+		const { createLibraryFolder } = await import("../src/server/library.ts");
+		await assert.rejects(createLibraryFolder({ name: "test", dataDir: dir }), /directory is missing/);
 		assert.deepEqual(fs.readFileSync(catalogFile), catalog);
 		assert.equal(fs.existsSync(files), false);
 		await assert.rejects(runBackupPlan("retry", dir), /directory is missing/);

@@ -5,7 +5,12 @@ export const dynamic = "force-dynamic";
 
 export function GET(request: Request) {
 	const includeUsage = new URL(request.url).searchParams.get("usage") === "1";
-	return Response.json(listLibrary({ includeUsage }), { headers: { "Cache-Control": "no-store" } });
+	try {
+		return Response.json(listLibrary({ includeUsage }), { headers: { "Cache-Control": "no-store" } });
+	} catch (error) {
+		if (error instanceof LibraryValidationError) return Response.json({ error: error.message }, { status: error.statusCode });
+		throw error;
+	}
 }
 
 export async function POST(request: Request) {

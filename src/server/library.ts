@@ -398,7 +398,6 @@ export function reconcileLibraryCatalog(
 	dataDir: string = PATHS.data,
 	persist = true,
 	onCatalogRawRead?: (diskPath: string, rawBytes: Buffer | null) => void,
-	scan: "browse" | "archive" = "browse",
 ): LibraryCatalog {
 	// Fail closed before recovery/mkdir/catalog writes when the profile is exclusively maintained.
 	// persist === false stays strictly read-only and intentionally skips this guard.
@@ -408,14 +407,10 @@ export function reconcileLibraryCatalog(
 	assertWithinRootNoSymlinks(dataDir, filesRoot);
 	if (persist) recoverLibraryMove(dataDir);
 	const catalog = readLibraryCatalogRaw(dataDir, onCatalogRawRead);
-	// Browsing tolerates inaccessible entries. An archive must never certify a partial scan.
-	const archive = scan === "archive";
+	// Only a complete scan may replace the catalog or become a backup.
 	if (!fs.lstatSync(/* turbopackIgnore: true */ filesRoot, { throwIfNoEntry: false })) {
 		if (catalog.entries.length === 0) return catalog;
-		if (archive) throw new Error("Study Library files directory is missing.");
-		const cleared = emptyCatalog();
-		if (persist) writeLibraryCatalogSync(cleared, dataDir);
-		return cleared;
+		throw new LibraryValidationError("Study Library files directory is missing.", 409);
 	}
 
 	const diskFolders = new Map<string, string | undefined>();
@@ -423,13 +418,7 @@ export function reconcileLibraryCatalog(
 
 	const walk = (absDir: string, relPrefix: string, depth: number) => {
 		if (depth > MAX_LIBRARY_PATH_DEPTH) return;
-		let dirents: fs.Dirent[];
-		try {
-			dirents = fs.readdirSync(/* turbopackIgnore: true */ absDir, { withFileTypes: true });
-		} catch (error) {
-			if (archive) throw error;
-			return;
-		}
+		const dirents = fs.readdirSync(/* turbopackIgnore: true */ absDir, { withFileTypes: true });
 		for (const d of dirents) {
 			if (d.isSymbolicLink()) continue;
 			if (sanitizeLibrarySegment(d.name) !== d.name) continue;
@@ -441,13 +430,9 @@ export function reconcileLibraryCatalog(
 				diskFolders.set(rel, folderDiskIdentity(abs));
 				walk(abs, rel, depth + 1);
 			} else if (d.isFile()) {
-				try {
-					const st = fs.lstatSync(/* turbopackIgnore: true */ abs);
-					if (!st.isSymbolicLink() && st.isFile() && st.size > 0) {
-						diskFiles.set(rel, { sizeBytes: st.size, mtimeMs: st.mtimeMs, absPath: abs });
-					}
-				} catch (error) {
-					if (archive) throw error;
+				const st = fs.lstatSync(/* turbopackIgnore: true */ abs);
+				if (!st.isSymbolicLink() && st.isFile() && st.size > 0) {
+					diskFiles.set(rel, { sizeBytes: st.size, mtimeMs: st.mtimeMs, absPath: abs });
 				}
 			}
 		}
@@ -532,13 +517,7 @@ export function reconcileLibraryCatalog(
 		}
 
 		// Inspect the file via bounded streaming reads (no full-file readFileSync).
-		let inspection: LibraryFileInspection | null;
-		try {
-			inspection = inspectLibraryFileSync(info.absPath, name);
-		} catch (error) {
-			if (archive) throw error;
-			continue;
-		}
+		const inspection = inspectLibraryFileSync(info.absPath, name);
 		if (!inspection) continue;
 		const { mimeType: mime, kind, sizeBytes, sha256 } = inspection;
 
@@ -832,8 +811,8 @@ export function createLibraryFolder(
 	const dataDir = input.dataDir ?? PATHS.data;
 	return enqueueLibraryWork(() => {
 		assertProfilePathWritable(libraryRootDir(dataDir));
-		ensureLibraryDirs(dataDir);
 		const catalog = reconcileLibraryCatalog(dataDir);
+		ensureLibraryDirs(dataDir);
 		const safeName = sanitizeLibrarySegment(input.name);
 		if (!safeName) throw new LibraryValidationError("Folder name is invalid.", 400);
 		if (isSensitiveOrJunkSegment(safeName, true)) {
@@ -1107,8 +1086,8 @@ export function uploadToLibrary(input: {
 	const conflictPolicy = input.conflictPolicy ?? "overwrite";
 	return enqueueLibraryWork(() => {
 		assertProfilePathWritable(libraryRootDir(dataDir));
-		ensureLibraryDirs(dataDir);
 		const catalog = reconcileLibraryCatalog(dataDir);
+		ensureLibraryDirs(dataDir);
 		const quotaBytes = resolveLibraryQuotaBytes();
 		let currentTotalBytes = catalog.entries.reduce((s, e) => s + (e.kind === "file" ? (e.sizeBytes ?? 0) : 0), 0);
 
@@ -1849,9 +1828,14 @@ export function inspectLibraryStorageStats(dataDir: string = PATHS.data): {
 	libraryFolders: number;
 	libraryBytes: number;
 } {
-	// A backup inventory refresh must never repair a temporarily unavailable library
-	// into an empty catalog. The next export needs the original evidence.
-	const catalog = reconcileLibraryCatalog(dataDir, false);
+	// Keep backup history and retry controls available even when a scan fails.
+	// Only the size estimate may fall back to the last known catalog.
+	let catalog: LibraryCatalog;
+	try {
+		catalog = reconcileLibraryCatalog(dataDir, false);
+	} catch {
+		catalog = readLibraryCatalogRaw(dataDir);
+	}
 	let libraryFiles = 0;
 	let libraryFolders = 0;
 	let libraryBytes = 0;
@@ -2202,7 +2186,7 @@ export function* iterateLibraryArchiveDiskEntries(
 	if (!persist && (fs.existsSync(path.join(dataDir, RESTORE_JOURNAL)) || fs.existsSync(path.join(libraryRootDir(dataDir), "pending-move.json")))) {
 		throw new Error("Open Study Library to finish the interrupted file operation before exporting.");
 	}
-	const catalog = reconcileLibraryCatalog(dataDir, persist, onCatalogRawRead, "archive");
+	const catalog = reconcileLibraryCatalog(dataDir, persist, onCatalogRawRead);
 	const exportedEntries = catalog.entries.filter((entry) => !entry.relPath.split("/").some(isBackupExcludedLibrarySegment));
 	const exportedCatalog: LibraryCatalog = { ...catalog, entries: exportedEntries };
 	if (!includeEmpty && !exportedCatalog.entries.length) return;
