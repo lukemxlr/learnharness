@@ -20,6 +20,7 @@ function makeSnapshot(over: Partial<DailyGoalSnapshot> = {}): DailyGoalSnapshot 
 	const base: DailyGoalSnapshot = {
 		date: todayKey(),
 		today: todayKey(),
+		msUntilMidnight: 3600000,
 		goalId: null,
 		dailyGoalMinutes: 60,
 		totalMinutes: 30,
@@ -190,6 +191,26 @@ describe("D10 DailyGoal dashboard component", () => {
 			await new Promise((resolve) => setTimeout(resolve, 0));
 		});
 		assert.equal(mock.gets.length, 2);
+		await act(async () => {
+			handlers.get("goals-changed")?.("{}");
+			await new Promise(resolve => setTimeout(resolve, 0));
+		});
+		assert.equal(mock.gets.length, 3);
+	});
+
+	it("keeps a retry action on a plan after a failed goals refresh", async () => {
+		const handlers = new Map<string, (data: string) => void>();
+		await mountWithMock(makeSnapshot({ goalId: "goal-1" }), undefined, "goal-1", () => ({
+			close() {}, onOpen() {},
+			onEvent(name: string, cb: (data: string) => void) { handlers.set(name, cb); },
+		}));
+		const fetchOk = globalThis.fetch;
+		globalThis.fetch = async () => new Response(null, { status: 503 });
+		await act(async () => { handlers.get("goals-changed")?.("{}"); });
+		assert.ok(byTest("daily-goal-error"));
+		globalThis.fetch = fetchOk;
+		await click(button("Retry"));
+		assert.equal(document.querySelector('[data-testid="daily-goal-error"]'), null);
 	});
 
 	it("keeps archived goal entries named and editable while archived choices stay disabled", async () => {
@@ -382,6 +403,33 @@ describe("D10 DailyGoal dashboard component", () => {
 		await click(button("Retry", error));
 		assert.equal(document.querySelector('[data-testid="daily-goal-error"]'), null);
 		assert.match(byTest("daily-goal-summary").textContent ?? "", /45 of 60 min/);
+	});
+
+	for (const [label, timerGoal, expected] of [["other", "goal-2", 30], ["unassigned", undefined, 30], ["matching", "goal-1", 35]] as const) {
+		it(`counts only a matching plan timer (${label})`, async t => {
+			t.mock.timers.enable({ apis: ["Date", "setInterval"], now: Date.now() });
+			await mountWithMock(makeSnapshot({
+				goalId: "goal-1", timer: { status: "running", elapsedMs: 0, goalId: timerGoal },
+			}), undefined, "goal-1");
+			await act(async () => { t.mock.timers.tick(300_000); });
+			assert.ok(document.querySelector("summary")?.textContent?.includes(`${expected} min`));
+		});
+	}
+
+	it("does not grow a historical server day while the stopwatch keeps running", async t => {
+		t.mock.timers.enable({ apis: ["Date", "setInterval"], now: Date.now() });
+		await mountWithMock(makeSnapshot({ today: "2099-01-01", timer: { status: "running", elapsedMs: 0 } }));
+		await act(async () => { t.mock.timers.tick(300_000); });
+		assert.match(byTest("daily-goal-summary").textContent ?? "", /30 of 60 min/);
+		assert.equal(byTest("daily-goal-timer-elapsed").textContent, "05:00");
+	});
+
+	it("caps the displayed day's live minutes at server midnight", async t => {
+		t.mock.timers.enable({ apis: ["Date", "setInterval"], now: Date.now() });
+		await mountWithMock(makeSnapshot({ msUntilMidnight: 60_000, timer: { status: "running", elapsedMs: 0 } }));
+		await act(async () => { t.mock.timers.tick(300_000); });
+		assert.match(byTest("daily-goal-summary").textContent ?? "", /31 of 60 min/);
+		assert.equal(byTest("daily-goal-timer-elapsed").textContent, "05:00");
 	});
 
 	it("grows total minutes, progress and goal reached live while the timer runs", async (t) => {

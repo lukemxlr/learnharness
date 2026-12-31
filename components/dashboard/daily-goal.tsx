@@ -145,6 +145,7 @@ export function DailyGoal({ goalId }: { goalId?: string } = {}) {
 	useServerEvent("daily-goal-changed", () => {
 		void refresh();
 	});
+	useServerEvent("goals-changed", () => void refresh());
 	useServerResync(() => {
 		void refresh();
 	});
@@ -343,22 +344,34 @@ export function DailyGoal({ goalId }: { goalId?: string } = {}) {
 		</section>
 	);
 
-	if (!day || !snapshot || snapshot.date !== day.selected) return loadingView;
+	if (!day || !snapshot || snapshot.date !== day.selected || snapshot.goalId !== (goalId ?? null)) return loadingView;
 
 	const goal = snapshot.dailyGoalMinutes;
 	const timer = snapshot.timer;
 	const timerDeltaMs = timer.status === "running" ? Math.max(0, timerNow - fetchedAtRef.current) : 0;
-	const totalMinutes = snapshot.totalMinutes + Math.floor(timerDeltaMs / 60_000);
+	// The stopwatch is global. Its contribution to this snapshot is scoped to one plan and day.
+	const contributes = snapshot.date === snapshot.today && (!goalId || timer.goalId === goalId);
+	const dayDelta = contributes ? Math.min(timerDeltaMs, snapshot.msUntilMidnight ?? 0) : 0;
+	const totalMinutes = snapshot.totalMinutes + Math.floor(dayDelta / 60_000);
 	const remainingMinutes = goal === null ? null : Math.max(0, goal - totalMinutes);
 	const progress = goal === null ? null : totalMinutes / goal;
 	const goalReached = goal !== null && totalMinutes >= goal;
 	const goalPercent = goal === null ? 0 : Math.min(100, Math.max(0, Math.round((progress ?? 0) * 100)));
 	const timerElapsed = timer.elapsedMs + timerDeltaMs;
+	const refreshAlert = loadError && (
+		<div role="alert" data-testid="daily-goal-error" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 bg-background/60 px-3 py-2">
+			<p className="text-xs text-muted-foreground">{loadError}</p>
+			<Button type="button" size="sm" variant="outline" className="min-h-11" onClick={() => void refresh()} disabled={loading}>
+				Retry
+			</Button>
+		</div>
+	);
 
 	if (goalId) {
 		return (
 			<details className="text-sm text-muted-foreground">
 				<summary className="min-h-11 cursor-pointer py-3">Learning time for this plan · {totalMinutes} min</summary>
+				{refreshAlert}
 				<label className="flex items-center gap-2">Day
 					<input type="date" className="min-h-11 rounded-lg border px-2" value={day.selected}
 						onChange={event => selectDay(event.target.value)} />
@@ -546,14 +559,7 @@ export function DailyGoal({ goalId }: { goalId?: string } = {}) {
 				</Button>
 			</div>
 
-			{loadError && (
-				<div role="alert" data-testid="daily-goal-error" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 bg-background/60 px-3 py-2">
-					<p className="text-xs text-muted-foreground">{loadError}</p>
-					<Button type="button" size="sm" variant="outline" className="min-h-11" onClick={() => void refresh()} disabled={loading}>
-						Retry
-					</Button>
-				</div>
-			)}
+			{refreshAlert}
 
 			{actionError && (
 				<p role="alert" className="text-xs text-muted-foreground">{actionError}</p>

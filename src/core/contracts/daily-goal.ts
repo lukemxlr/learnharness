@@ -146,6 +146,8 @@ export interface DailyGoalOption {
 }
 
 export interface DailyGoalSnapshot {
+	/** Time until the next midnight in the server's calendar at snapshot creation. */
+	msUntilMidnight: number;
 	date: string;
 	today: string;
 	goalId: string | null;
