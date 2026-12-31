@@ -45,7 +45,7 @@ const bundle = await build({
 				snapshot: { allowRollback: true, catalogAvailable: true, directory: "local", conflicts: [], plugins: [
 					{ info: { origin: "community", id: "geometry", repository: "owner/geometry", revision: "b".repeat(64),
 						previousVersion: "0.9.0", pluginDependencies: ["missing"], declaredAccess: ["Network"], observedCalls: ["events.on"],
-						manifest: { name: "Geometry", version: "1.0.0" }, enabled: false, error: window.geometryError } },
+						manifest: { name: "Geometry", version: "1.0.0" }, enabled: false, pausedBySafeMode: window.paused, error: window.geometryError } },
 					{ info: { origin: "community", id: "local", manifest: { name: "Local" }, enabled: false } }
 				] },
 				manager: { reload: async () => {}, setEnabled: (id, value) => { window.localChange = [id, value]; } }
@@ -135,7 +135,13 @@ for (const [engine, options] of [[chromium, { viewport: { width: 1366, height: 9
 		await expect(panel).not.toContainText("Update available");
 		await press(panel.locator("summary"));
 		await expect(button("Update")).toHaveCount(0);
-		await page.evaluate(() => { delete window.geometryError; });
+		await page.evaluate(() => { delete window.geometryError; window.paused = true; });
+		await press(tab("Community"));
+		await press(tab("Updates"));
+		await press(panel.locator("summary"));
+		await expect(button("Update")).toHaveCount(0);
+		await expect(panel).toContainText("Keep disabled after restart");
+		await page.evaluate(() => { delete window.paused; });
 		assert.equal(calls, 1);
 		await press(button("Turn off catalog"));
 		await expect(search).toHaveCount(0);

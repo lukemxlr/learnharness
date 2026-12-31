@@ -744,7 +744,8 @@ export function createPluginHost(deps: PluginHostDependencies) {
 					const current = packages.get(id);
 					const root = path.join(/* turbopackIgnore: true */ directory, id);
 					const dist = path.join(/* turbopackIgnore: true */ root, "dist");
-					if (needsRestart.has(id) || recoveryErrors[id] || current?.restart || current?.activation || current?.info.enabled) {
+					if (needsRestart.has(id) || recoveryErrors[id] || current?.restart || current?.activation || current?.info.enabled ||
+						(action === "update" && state.enabled[id] === true)) {
 						throw new PluginHostError(409, "Disable the plugin or resolve pending changes first");
 					}
 					const save = (install: Install) => {

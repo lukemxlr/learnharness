@@ -181,8 +181,8 @@ export function CommunityCatalog({ catalog, installed, refresh, updates, favorit
 						<p>Source · github.com/{row.repository}</p>
 						{row.release && <p>Version {row.release.version} · API {row.release.apiVersion} · Minimum LearnHarness {row.release.minAppVersion}</p>}
 						{!row.reason && <p className="text-muted-foreground">Version requirements met. Plugin behavior has not been verified.</p>}
-						{row.release && row.sha256 && !row.reason && !local?.error && (!local || update) && (local?.enabled
-							? <p>Disable the plugin before updating.</p>
+						{row.release && row.sha256 && !row.reason && !local?.error && (!local || update) && (local?.enabled || local?.pausedBySafeMode
+							? <p>{local.pausedBySafeMode ? "Under Installed, choose “Keep disabled after restart” before updating." : "Disable the plugin before updating."}</p>
 							: <CatalogAction key={row.sha256 + (local?.revision ?? "")} action={local ? "update" : "install"} refresh={refresh}
 								selection={{ id: row.id, repository: row.repository, version: row.release.version, sha256: row.sha256, revision: local?.revision }} />)}
 						{local && local.repository !== row.repository && <p>This ID belongs to another installation.</p>}

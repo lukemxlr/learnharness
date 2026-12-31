@@ -505,6 +505,33 @@ function exampleRelease(version: string, id = "u62-example") {
 	return { selection, fetcher };
 }
 
+test("C11 safe mode requires explicit deactivation before a catalog update", async t => {
+	const f = fixture(t);
+	const first = exampleRelease("1.0.0"), second = exampleRelease("1.1.0");
+	const { id } = first.selection;
+	const signal = new AbortController().signal;
+	await f.host.changeCatalog({ action: "install", ...first.selection }, signal, first.fetcher);
+	await f.host.setEnabled(id, true);
+	const update = { action: "update" as const, ...second.selection, revision: f.host.list()[0]!.revision };
+	await f.host.dispose();
+	const safe = createPluginHost({ ...f.deps, safeMode: true });
+	t.after(() => safe.dispose());
+	await safe.initialize();
+	await assert.rejects(safe.changeCatalog(update, signal, second.fetcher), /Disable the plugin/);
+	await safe.dispose();
+	const normal = createPluginHost(f.deps);
+	t.after(() => normal.dispose());
+	await normal.initialize();
+	assert.equal(normal.list()[0]?.enabled, true);
+	assert.equal(await normal.call(id, "version"), "1.0.0");
+	await normal.dispose();
+	const retry = createPluginHost({ ...f.deps, safeMode: true });
+	t.after(() => retry.dispose());
+	await retry.initialize();
+	await retry.setEnabled(id, false);
+	await retry.changeCatalog(update, signal, second.fetcher);
+});
+
 test("C11 rollback is offline, version-bound, disabled and preserves plugin data", async t => {
 	const f = fixture(t);
 	const first = exampleRelease("1.0.0"), second = exampleRelease("1.1.0");
