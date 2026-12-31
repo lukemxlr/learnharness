@@ -203,10 +203,11 @@ function collectActivityEstimate(): DailyActivityEstimate {
 	for (const sim of stores.examSimStore.listFullSimulations()) {
 		const minutes = computeExamSimActivityMinutes(sim);
 		if (minutes <= 0) continue;
-		const dateKey = toDateKey(sim.submittedAt ?? sim.updatedAt);
+		const submitted = sim.submittedAt ?? sim.updatedAt;
+		const dateKey = toDateKey(submitted);
 		if (!isValidDailyGoalDateKey(dateKey)) continue;
-		const updated = new Date(sim.updatedAt);
-		const hour = Number.isFinite(updated.getTime()) ? updated.getHours() : 0;
+		const anchor = new Date(submitted);
+		const hour = Number.isFinite(anchor.getTime()) ? anchor.getHours() : 0;
 		const startMs = parseDailyGoalTimeMs(dateKey, `${String(hour).padStart(2, "0")}:00`);
 		intervals.push({
 			startMs,
@@ -218,25 +219,43 @@ function collectActivityEstimate(): DailyActivityEstimate {
 	if (index.flashcardsWatermark?.byDay) {
 		for (const [dateKey, count] of Object.entries(index.flashcardsWatermark.byDay)) {
 			if (count <= 0 || !isValidDailyGoalDateKey(dateKey)) continue;
-			for (const group of extractFlashcardActivityGroups(index, dateKey, count)) {
-				if (group.minutes <= 0) continue;
-				if (group.hour >= 0 && group.hour < 24) {
-					const startMs = parseDailyGoalTimeMs(dateKey, `${String(group.hour).padStart(2, "0")}:00`);
-					intervals.push({ startMs, endMs: startMs + group.minutes * MS_PER_MINUTE });
-				} else {
+			const groups = extractFlashcardActivityGroups(index, dateKey, count);
+			let cursorMs = Number.NEGATIVE_INFINITY;
+			const timedGroups = groups
+				.filter((group) => group.minutes > 0 && group.hour >= 0 && group.hour < 24)
+				.sort((a, b) => a.hour - b.hour);
+			for (const group of groups) {
+				if (group.minutes > 0 && (group.hour < 0 || group.hour >= 24)) {
 					untimed.push({ date: dateKey, minutes: group.minutes });
 				}
+			}
+			for (const group of timedGroups) {
+				const hourStartMs = parseDailyGoalTimeMs(dateKey, `${String(group.hour).padStart(2, "0")}:00`);
+				// Same-hour groups are packed back-to-back so they stay additive while a timer still overlaps once.
+				const startMs = Math.max(hourStartMs, cursorMs);
+				const endMs = startMs + group.minutes * MS_PER_MINUTE;
+				intervals.push({ startMs, endMs });
+				cursorMs = endMs;
 			}
 		}
 	}
 	return { intervals, untimed };
 }
 
-function listGoalOptions(): DailyGoalOption[] {
+function listGoalOptions(state: DailyGoalState): DailyGoalOption[] {
+	const referenced = new Set<string>();
+	for (const entry of state.entries) if (entry.goalId) referenced.add(entry.goalId);
+	if (state.timer.goalId) referenced.add(state.timer.goalId);
 	return stores.goalsStore
 		.listGoals()
-		.filter((goal) => goal.status === "active")
-		.map((goal) => ({ id: goal.id, title: goal.title, subject: goal.subject, kind: goal.kind }));
+		.filter((goal) => goal.status === "active" || referenced.has(goal.id))
+		.map((goal) => ({
+			id: goal.id,
+			title: goal.title,
+			subject: goal.subject,
+			kind: goal.kind,
+			...(goal.status === "archived" ? { archived: true } : {}),
+		}));
 }
 
 function buildTimerView(timer: DailyGoalTimer, nowMs: number): DailyGoalTimerView {
@@ -421,9 +440,17 @@ export function updateDailyGoalEntry(id: string, patch: DailyGoalEntryPatch, now
 		else delete candidate.startTime;
 	}
 	if (hasPatchField(patch, "goalId")) {
-		const goalId = resolveGoalId(patch.goalId);
-		if (goalId) candidate.goalId = goalId;
-		else delete candidate.goalId;
+		const raw = patch.goalId;
+		if (raw === undefined || raw === null || raw === "") {
+			delete candidate.goalId;
+		} else if (typeof raw !== "string") {
+			throw new DailyGoalError("Learning goal must be a goal id.");
+		} else {
+			const goalId = raw.trim();
+			if (!goalId) delete candidate.goalId;
+			else if (goalId === existing.goalId) candidate.goalId = goalId;
+			else candidate.goalId = resolveGoalId(goalId);
+		}
 	}
 	if (hasPatchField(patch, "note")) {
 		const note = validateOptionalText(patch.note, "note", 4000);
@@ -484,7 +511,7 @@ export function getDailyLearningTimeSeries(options: {
 	const from = validateDate(options.from, "from");
 	const to = validateDate(options.to, "to");
 	if (from > to) throw new DailyGoalError("from must not be after to.");
-	if (addDailyGoalDays(from, 366) < to) throw new DailyGoalError("Date range must not exceed 366 days.");
+	if (to > addDailyGoalDays(from, 365)) throw new DailyGoalError("Date range must not exceed 366 days.");
 	const goalId = normalizeReadGoalId(options.goalId);
 	const state = projectionState();
 	const activity = collectActivityEstimate();
@@ -520,6 +547,6 @@ export function getDailyGoalSnapshot(options: {
 		basis: day.basis,
 		timer: buildTimerView(state.timer, nowDate.getTime()),
 		entries,
-		goals: listGoalOptions(),
+		goals: listGoalOptions(state),
 	};
 }

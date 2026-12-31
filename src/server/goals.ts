@@ -24,6 +24,7 @@ import {
 	type ScopeMaterialCoverage,
 } from "../core/contracts/goals.ts";
 import type { ChatRecord } from "../core/contracts/chat.ts";
+import type { DailyGoalEntry } from "../core/contracts/daily-goal.ts";
 import type { LearnerMemorySnapshot, LearnerObservation, SessionIntent, SessionLearningContext } from "../core/contracts/learner.ts";
 import { withAppTransaction, emitAppDbEvent } from "../store/sqlite/db.ts";
 import { sanitizeRoadmapNodes } from "../core/goals/dag.ts";
@@ -396,6 +397,7 @@ export function deleteGoal(id: string): boolean {
 		let learnerDirty = false;
 		let simsDirty = false;
 		let chatsDirty = false;
+		let dailyGoalDirty = false;
 
 		// Cascade 1: scrub the deleted goalId and exclusively-deleted roadmap
 		// node ids from competencies so recommendations never point at dead goals.
@@ -605,10 +607,31 @@ export function deleteGoal(id: string): boolean {
 			learnerDirty = true;
 		}
 
+		// Cascade 6: detach the deleted goalId from daily-goal time entries and the active timer.
+		const dailyState = stores.dailyGoalStore.readState();
+		if (dailyState) {
+			const dailyEntries = dailyState.entries.map((entry): DailyGoalEntry => {
+				if (entry.goalId !== id) return entry;
+				const { goalId: _droppedGoalId, ...rest } = entry;
+				dailyGoalDirty = true;
+				return { ...rest, updatedAt: nowIso };
+			});
+			let dailyTimer = dailyState.timer;
+			if (dailyTimer.goalId === id) {
+				const { goalId: _droppedGoalId, ...rest } = dailyTimer;
+				dailyTimer = rest;
+				dailyGoalDirty = true;
+			}
+			if (dailyGoalDirty) {
+				stores.dailyGoalStore.writeState({ ...dailyState, updatedAt: nowIso, timer: dailyTimer, entries: dailyEntries });
+			}
+		}
+
 		// Events are queued and flushed only after COMMIT; a rollback emits none.
 		if (learnerDirty) emitAppDbEvent("learner-memory-changed", {});
 		if (simsDirty) emitAppDbEvent("exam-sim-changed", {});
 		if (chatsDirty) emitAppDbEvent("chats-changed", {});
+		if (dailyGoalDirty) emitAppDbEvent("daily-goal-changed", {});
 		emitAppDbEvent("goals-changed", { goalId: id });
 		return true;
 	});

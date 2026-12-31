@@ -315,10 +315,15 @@ export function usePersonalProfile(initialProfile?: PersonalLearningProfile): Pe
 
 	const hub = useNotifyHub();
 	useEffect(() => {
-		const unsubscribe = hub?.subscribe("daily-goal-changed", event => {
+		if (!hub) return;
+		const unsubscribe = hub.subscribe("daily-goal-changed", event => {
 			if (event.targetChanged) void loadPersonalProfileClient(true);
 		});
-		return () => { unsubscribe?.(); };
+		const stopResync = hub.onResync(() => { void loadPersonalProfileClient(true); });
+		return () => {
+			unsubscribe();
+			stopResync();
+		};
 	}, [hub]);
 
 	const getServerSnapshot = useCallback(() => initialSnapshot, [initialSnapshot]);

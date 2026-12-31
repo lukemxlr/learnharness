@@ -115,8 +115,8 @@ export function DailyGoal({ goalId }: { goalId?: string } = {}) {
 	}, []);
 
 	const selectedDate = day?.selected ?? "";
-	const refresh = useCallback(async () => {
-		if (!selectedDate) return;
+	const refresh = useCallback(async (): Promise<boolean> => {
+		if (!selectedDate) return false;
 		const id = ++requestId.current;
 		setLoading(true);
 		try {
@@ -125,13 +125,15 @@ export function DailyGoal({ goalId }: { goalId?: string } = {}) {
 			const response = await fetch(`/api/daily-goal?${query}`, { cache: "no-store" });
 			if (!response.ok) throw new Error();
 			const data = (await response.json()) as DailyGoalSnapshot;
-			if (id !== requestId.current) return;
+			if (id !== requestId.current) return true;
 			fetchedAtRef.current = Date.now();
 			setSnapshot(data);
 			setLoadError(null);
+			return true;
 		} catch {
-			if (id !== requestId.current) return;
+			if (id !== requestId.current) return true;
 			setLoadError("Could not load learning time right now.");
+			return false;
 		} finally {
 			if (id === requestId.current) setLoading(false);
 		}
@@ -171,7 +173,10 @@ export function DailyGoal({ goalId }: { goalId?: string } = {}) {
 				throw new Error(typeof body.error === "string" ? body.error : "Could not save learning time.");
 			}
 			if (payload.action === "setGoal") void loadPersonalProfileClient(true);
-			await refresh();
+			const refreshed = await refresh();
+			if (!refreshed) {
+				setLoadError("The change was saved, but the latest learning time could not be loaded. Retry before making another change.");
+			}
 			return true;
 		} catch (error) {
 			setActionError(error instanceof Error && error.message ? error.message : "Could not save learning time.");
@@ -340,10 +345,20 @@ export function DailyGoal({ goalId }: { goalId?: string } = {}) {
 
 	if (!day || !snapshot || snapshot.date !== day.selected) return loadingView;
 
+	const goal = snapshot.dailyGoalMinutes;
+	const timer = snapshot.timer;
+	const timerDeltaMs = timer.status === "running" ? Math.max(0, timerNow - fetchedAtRef.current) : 0;
+	const totalMinutes = snapshot.totalMinutes + Math.floor(timerDeltaMs / 60_000);
+	const remainingMinutes = goal === null ? null : Math.max(0, goal - totalMinutes);
+	const progress = goal === null ? null : totalMinutes / goal;
+	const goalReached = goal !== null && totalMinutes >= goal;
+	const goalPercent = goal === null ? 0 : Math.min(100, Math.max(0, Math.round((progress ?? 0) * 100)));
+	const timerElapsed = timer.elapsedMs + timerDeltaMs;
+
 	if (goalId) {
 		return (
 			<details className="text-sm text-muted-foreground">
-				<summary className="min-h-11 cursor-pointer py-3">Learning time for this plan · {snapshot.totalMinutes} min</summary>
+				<summary className="min-h-11 cursor-pointer py-3">Learning time for this plan · {totalMinutes} min</summary>
 				<label className="flex items-center gap-2">Day
 					<input type="date" className="min-h-11 rounded-lg border px-2" value={day.selected}
 						onChange={event => selectDay(event.target.value)} />
@@ -355,19 +370,17 @@ export function DailyGoal({ goalId }: { goalId?: string } = {}) {
 		);
 	}
 
-	const goal = snapshot.dailyGoalMinutes;
-	const goalPercent = goal === null ? 0 : Math.min(100, Math.max(0, Math.round(((snapshot.progress ?? 0) * 100))));
-	const timer = snapshot.timer;
-	const timerElapsed = timer.elapsedMs + (timer.status === "running" ? Math.max(0, timerNow - fetchedAtRef.current) : 0);
 	const goalTitles = new Map(snapshot.goals.map((option) => [option.id, option.title]));
+	const goalChoices = (selected: string) => snapshot.goals.filter((option) => !option.archived || option.id === selected);
+	const goalOptionLabel = (option: DailyGoalSnapshot["goals"][number]) => option.archived ? `${option.title} (archived)` : option.title;
 	const busyNow = busy !== null;
 
 	return (
 		<details data-testid="daily-goal" className="rounded-xl border border-border/70 bg-card/70 px-4 space-y-4 open:pb-4 [overflow-wrap:anywhere]">
 			<summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">
 				Daily goal · {day.selected !== day.today && day.selected + " · "}
-				{snapshot.totalMinutes}{goal !== null && ` of ${goal}`} min
-				{snapshot.goalReached && " · Goal reached"}
+				{totalMinutes}{goal !== null && ` of ${goal}`} min
+				{goalReached && " · Goal reached"}
 				{timer.status !== "idle" && ` · Timer ${timer.status}`}
 			</summary>
 			<div className="flex flex-wrap items-center justify-between gap-2">
@@ -396,16 +409,16 @@ export function DailyGoal({ goalId }: { goalId?: string } = {}) {
 				{goal === null ? (
 					<div className="flex flex-wrap items-baseline justify-between gap-2">
 						<p data-testid="daily-goal-summary" className="text-sm text-muted-foreground">No daily goal set</p>
-						<p data-testid="daily-goal-time" className="text-sm font-medium text-foreground">{snapshot.totalMinutes} min learned</p>
+						<p data-testid="daily-goal-time" className="text-sm font-medium text-foreground">{totalMinutes} min learned</p>
 					</div>
 				) : (
 					<>
 						<div className="flex flex-wrap items-baseline justify-between gap-2">
 							<p data-testid="daily-goal-summary" className="text-sm font-medium text-foreground">
-								{snapshot.totalMinutes} of {goal} min
+								{totalMinutes} of {goal} min
 							</p>
 							<span data-testid="daily-goal-remaining" className="text-xs text-muted-foreground">
-								{snapshot.goalReached ? "Daily goal reached" : `${snapshot.remainingMinutes ?? 0} min to go`}
+								{goalReached ? "Daily goal reached" : `${remainingMinutes ?? 0} min to go`}
 							</span>
 						</div>
 						<div
@@ -414,15 +427,15 @@ export function DailyGoal({ goalId }: { goalId?: string } = {}) {
 							aria-label="Daily goal progress"
 							aria-valuemin={0}
 							aria-valuemax={goal}
-							aria-valuenow={Math.min(snapshot.totalMinutes, goal)}
+							aria-valuenow={Math.min(totalMinutes, goal)}
 							className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
 						>
 							<div
-								className={cn("h-full rounded-full transition-[width] duration-500", snapshot.goalReached ? "bg-[var(--study-ink)]" : "bg-primary")}
+								className={cn("h-full rounded-full transition-[width] duration-500", goalReached ? "bg-[var(--study-ink)]" : "bg-primary")}
 								style={{ width: `${goalPercent}%` }}
 							/>
 						</div>
-						{snapshot.goalReached && (
+						{goalReached && (
 							<p className="flex items-center gap-1.5 text-xs text-muted-foreground">
 								<CheckIcon className="size-3.5 text-[var(--study-ink)]" />
 								Daily goal reached
@@ -485,8 +498,8 @@ export function DailyGoal({ goalId }: { goalId?: string } = {}) {
 							className="min-h-11 min-w-0 flex-1 rounded-lg border border-border/70 bg-background px-2 text-xs text-foreground"
 						>
 							<option value="">No goal</option>
-							{snapshot.goals.map((option) => (
-								<option key={option.id} value={option.id}>{option.title}</option>
+							{goalChoices(timerGoalId).map((option) => (
+								<option key={option.id} value={option.id} disabled={option.archived}>{goalOptionLabel(option)}</option>
 							))}
 						</select>
 						<Button
@@ -532,6 +545,15 @@ export function DailyGoal({ goalId }: { goalId?: string } = {}) {
 					Add correction
 				</Button>
 			</div>
+
+			{loadError && (
+				<div role="alert" data-testid="daily-goal-error" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 bg-background/60 px-3 py-2">
+					<p className="text-xs text-muted-foreground">{loadError}</p>
+					<Button type="button" size="sm" variant="outline" className="min-h-11" onClick={() => void refresh()} disabled={loading}>
+						Retry
+					</Button>
+				</div>
+			)}
 
 			{actionError && (
 				<p role="alert" className="text-xs text-muted-foreground">{actionError}</p>
@@ -599,8 +621,8 @@ export function DailyGoal({ goalId }: { goalId?: string } = {}) {
 								className="min-h-11 w-full rounded-lg border border-border/70 bg-background px-2 text-sm text-foreground"
 							>
 								<option value="">No goal</option>
-								{snapshot.goals.map((option) => (
-									<option key={option.id} value={option.id}>{option.title}</option>
+								{goalChoices(entryDraft.goalId).map((option) => (
+									<option key={option.id} value={option.id} disabled={option.archived}>{goalOptionLabel(option)}</option>
 								))}
 							</select>
 						</label>
@@ -733,8 +755,8 @@ export function DailyGoal({ goalId }: { goalId?: string } = {}) {
 								className="min-h-11 w-full rounded-lg border border-border/70 bg-background px-2 text-sm text-foreground"
 							>
 								<option value="">No goal</option>
-								{snapshot.goals.map((option) => (
-									<option key={option.id} value={option.id}>{option.title}</option>
+								{goalChoices(correctionDraft.goalId).map((option) => (
+									<option key={option.id} value={option.id} disabled={option.archived}>{goalOptionLabel(option)}</option>
 								))}
 							</select>
 						</label>

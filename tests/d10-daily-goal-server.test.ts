@@ -15,7 +15,7 @@ assert.equal(boot.ok, true, boot.ok ? "" : `bootstrap failed: ${boot.error}`);
 const { closeAllAppDbs, closeAppDb } = await import("../src/store/sqlite/db.ts");
 const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
 const { stores } = await import("../src/server/stores.ts");
-const { createGoal } = await import("../src/server/goals.ts");
+const { createGoal, deleteGoal, updateGoal } = await import("../src/server/goals.ts");
 const {
 	DailyGoalError,
 	addDailyGoalCorrection,
@@ -164,6 +164,37 @@ describe("D10 server daily goal, timer, external time and corrections", () => {
 		setDailyGoalMinutes(null, local(2026, 12, 21, 9, 5));
 	});
 
+	it("keeps running and paused timers out of another goal's snapshot and series", () => {
+		const goalA = createGoal({ kind: "learning_goal", title: "D10 timer goal A", subject: "Physics" });
+		const goalB = createGoal({ kind: "learning_goal", title: "D10 timer goal B", subject: "Physics" });
+		const day = "2026-12-25";
+		setDailyGoalMinutes(null, local(2026, 12, 25, 9, 0));
+		addDailyGoalExternalEntry({ minutes: 5, date: day, goalId: goalA.id }, local(2026, 12, 25, 9, 1));
+		startDailyGoalTimer({ goalId: goalA.id }, local(2026, 12, 25, 10, 0));
+		pauseDailyGoalTimer(local(2026, 12, 25, 10, 10));
+
+		const pausedB = getDailyGoalSnapshot({ date: day, goalId: goalB.id, now: local(2026, 12, 25, 10, 15) });
+		assert.equal(pausedB.totalMinutes, 0);
+		assert.equal(getDailyLearningTime({ date: day, goalId: goalB.id, now: local(2026, 12, 25, 10, 15) }).totalMinutes, 0);
+		assert.equal(getDailyLearningTimeSeries({ from: day, to: day, goalId: goalB.id, now: local(2026, 12, 25, 10, 15) })[0]!.totalMinutes, 0);
+		assert.equal(getDailyGoalSnapshot({ date: day, goalId: goalA.id, now: local(2026, 12, 25, 10, 15) }).totalMinutes, 15);
+
+		resumeDailyGoalTimer(local(2026, 12, 25, 10, 20));
+		const runningB = getDailyGoalSnapshot({ date: day, goalId: goalB.id, now: local(2026, 12, 25, 10, 35) });
+		assert.equal(runningB.totalMinutes, 0);
+		assert.equal(getDailyGoalSnapshot({ date: day, now: local(2026, 12, 25, 10, 35) }).totalMinutes, 30);
+
+		stopDailyGoalTimer(local(2026, 12, 25, 10, 35));
+		const afterStopB = getDailyGoalSnapshot({ date: day, goalId: goalB.id, now: local(2026, 12, 25, 11, 0) });
+		assert.equal(afterStopB.totalMinutes, 0);
+		assert.equal(afterStopB.entries.length, 0);
+		assert.equal(getDailyGoalSnapshot({ date: day, goalId: goalA.id, now: local(2026, 12, 25, 11, 0) }).totalMinutes, 30);
+
+		for (const entry of getDailyGoalSnapshot({ date: day, now: local(2026, 12, 25, 11, 0) }).entries) {
+			deleteDailyGoalEntry(entry.id, local(2026, 12, 25, 11, 1));
+		}
+	});
+
 	it("pauses, resumes, survives restart while running across midnight, and stops into one timer entry", () => {
 		const day1 = "2026-12-30";
 		const day2 = "2026-12-31";
@@ -225,6 +256,183 @@ describe("D10 server daily goal, timer, external time and corrections", () => {
 		assert.equal(snapshot.totalMinutes, 25);
 		assert.equal(snapshot.entries.length, 1);
 		assert.equal(snapshot.entries[0]!.kind, "timer");
+	});
+
+	it("counts same-hour flashcard groups additively and deduplicates a timer overlap once", () => {
+		const day = "2026-12-26";
+		const now = local(2026, 12, 26, 12, 0);
+		const directory = path.join(dataDir, "core-plugin-data", "flashcards");
+		const file = path.join(directory, "flashcards.json");
+		const reviews = [
+			...Array.from({ length: 10 }, () => ({ at: local(2026, 12, 26, 10, 5).toISOString(), propositionId: "p-math" })),
+			...Array.from({ length: 10 }, () => ({ at: local(2026, 12, 26, 10, 35).toISOString(), propositionId: "p-bio" })),
+		];
+		fs.mkdirSync(directory, { recursive: true });
+		fs.writeFileSync(file, JSON.stringify({
+			revision: 1,
+			reviews,
+			propositions: { "p-math": { source: { subject: "Mathematics" } }, "p-bio": { source: { subject: "Biology" } } },
+		}));
+		try {
+			const cardsOnly = getDailyGoalSnapshot({ date: day, now });
+			assert.equal(cardsOnly.basis.estimatedMinutes, 8, "20 reviews = 8 min across two subjects, counted additively");
+			assert.equal(cardsOnly.totalMinutes, 8);
+
+			startDailyGoalTimer({}, local(2026, 12, 26, 10, 2));
+			stopDailyGoalTimer(local(2026, 12, 26, 10, 6));
+			const withTimer = getDailyGoalSnapshot({ date: day, now });
+			assert.equal(withTimer.basis.estimatedMinutes, 8);
+			assert.equal(withTimer.basis.timerMinutes, 4);
+			assert.equal(withTimer.overlapMinutes, 4);
+			assert.equal(withTimer.totalMinutes, 8);
+			for (const entry of withTimer.entries) deleteDailyGoalEntry(entry.id, local(2026, 12, 26, 12, 1));
+		} finally {
+			fs.rmSync(file, { force: true });
+		}
+	});
+
+	it("anchors a practice exam window to its submission time instead of a later update", () => {
+		const day = "2026-12-27";
+		const simId = "d10-practice-exam";
+		stores.examSimStore.saveSimulation({
+			id: simId,
+			title: "D10 synthetic practice exam",
+			subject: "Mathematics",
+			sourceMode: "prompt",
+			status: "graded",
+			durationMinutes: 60,
+			permittedAids: [],
+			instructions: "",
+			tasks: [],
+			answers: {},
+			submittedAt: local(2026, 12, 27, 20, 0).toISOString(),
+			elapsedSeconds: 3600,
+			createdAt: local(2026, 12, 27, 19, 0).toISOString(),
+			updatedAt: local(2026, 12, 28, 8, 0).toISOString(),
+		});
+		try {
+			startDailyGoalTimer({}, local(2026, 12, 27, 20, 30));
+			stopDailyGoalTimer(local(2026, 12, 27, 21, 0));
+			const submittedDay = getDailyGoalSnapshot({ date: day, now: local(2026, 12, 28, 9, 0) });
+			assert.equal(submittedDay.basis.estimatedMinutes, 60);
+			assert.equal(submittedDay.basis.timerMinutes, 30);
+			assert.equal(submittedDay.overlapMinutes, 30);
+			assert.equal(submittedDay.totalMinutes, 60);
+			assert.equal(getDailyGoalSnapshot({ date: "2026-12-28", now: local(2026, 12, 28, 9, 0) }).totalMinutes, 0);
+			for (const entry of submittedDay.entries) deleteDailyGoalEntry(entry.id, local(2026, 12, 28, 9, 1));
+		} finally {
+			stores.examSimStore.deleteSimulation(simId);
+		}
+	});
+
+	it("keeps entries editable and named when their goal is archived or deleted", () => {
+		const day = "2026-12-28";
+		const now = local(2026, 12, 28, 12, 0);
+		const archivedGoal = createGoal({ kind: "learning_goal", title: "D10 archived goal", subject: "History" });
+		const deletedGoal = createGoal({ kind: "learning_goal", title: "D10 deleted goal", subject: "History" });
+		addDailyGoalExternalEntry({ minutes: 20, date: day, startTime: "09:00", goalId: archivedGoal.id, note: "original note" }, local(2026, 12, 28, 9, 0));
+		addDailyGoalExternalEntry({ minutes: 15, date: day, startTime: "10:00", goalId: deletedGoal.id, note: "deleted goal note" }, local(2026, 12, 28, 9, 1));
+
+		updateGoal(archivedGoal.id, { status: "archived" });
+		let snapshot = getDailyGoalSnapshot({ date: day, now });
+		const archivedEntry = snapshot.entries.find((entry) => entry.goalId === archivedGoal.id)!;
+		assert.ok(archivedEntry);
+		assert.ok(snapshot.goals.some((option) => option.id === archivedGoal.id && option.title === "D10 archived goal" && option.archived === true));
+
+		updateDailyGoalEntry(archivedEntry.id, { note: "edited note", minutes: 25, goalId: archivedGoal.id }, local(2026, 12, 28, 9, 2));
+		snapshot = getDailyGoalSnapshot({ date: day, now });
+		const archivedEdited = snapshot.entries.find((entry) => entry.id === archivedEntry.id)!;
+		assert.equal(archivedEdited.goalId, archivedGoal.id);
+		assert.equal(archivedEdited.note, "edited note");
+		assert.equal(archivedEdited.minutes, 25);
+
+		updateDailyGoalEntry(archivedEntry.id, { goalId: null }, local(2026, 12, 28, 9, 3));
+		snapshot = getDailyGoalSnapshot({ date: day, now });
+		assert.equal(snapshot.entries.find((entry) => entry.id === archivedEntry.id)?.goalId, undefined);
+		assert.equal(snapshot.entries.find((entry) => entry.id === archivedEntry.id)?.note, "edited note");
+
+		assert.equal(deleteGoal(deletedGoal.id), true);
+		snapshot = getDailyGoalSnapshot({ date: day, now });
+		const deletedEntry = snapshot.entries.find((entry) => entry.note === "deleted goal note")!;
+		assert.equal(deletedEntry.goalId, undefined);
+		assert.ok(!snapshot.goals.some((option) => option.id === deletedGoal.id));
+		updateDailyGoalEntry(deletedEntry.id, { note: "after delete", minutes: 10, goalId: null }, local(2026, 12, 28, 9, 4));
+		snapshot = getDailyGoalSnapshot({ date: day, now });
+		const deletedEdited = snapshot.entries.find((entry) => entry.id === deletedEntry.id)!;
+		assert.equal(deletedEdited.note, "after delete");
+		assert.equal(deletedEdited.minutes, 10);
+		assert.equal(deletedEdited.goalId, undefined);
+
+		for (const entry of snapshot.entries) deleteDailyGoalEntry(entry.id, local(2026, 12, 28, 9, 5));
+		deleteGoal(archivedGoal.id);
+	});
+
+	it("does not mix the global target into goal-filtered snapshots or series", () => {
+		const goal = createGoal({ kind: "learning_goal", title: "D10 filtered target goal", subject: "Biology" });
+		const day = "2026-12-29";
+		const now = local(2026, 12, 29, 12, 0);
+		setDailyGoalMinutes(30, local(2026, 12, 29, 9, 0));
+		addDailyGoalExternalEntry({ minutes: 10, date: day, startTime: "09:00", goalId: goal.id }, local(2026, 12, 29, 9, 1));
+		addDailyGoalExternalEntry({ minutes: 25, date: day, startTime: "10:00" }, local(2026, 12, 29, 9, 2));
+
+		const global = getDailyGoalSnapshot({ date: day, now });
+		assert.equal(global.totalMinutes, 35);
+		assert.equal(global.dailyGoalMinutes, 30);
+		assert.equal(global.remainingMinutes, 0);
+		assert.equal(global.goalReached, true);
+
+		const filtered = getDailyGoalSnapshot({ date: day, goalId: goal.id, now });
+		assert.equal(filtered.totalMinutes, 10);
+		assert.equal(filtered.entries.length, 1);
+		assert.equal(filtered.dailyGoalMinutes, null);
+		assert.equal(filtered.remainingMinutes, null);
+		assert.equal(filtered.progress, null);
+		assert.equal(filtered.goalReached, false);
+		const filteredSeries = getDailyLearningTimeSeries({ from: day, to: day, goalId: goal.id, now });
+		assert.equal(filteredSeries[0]!.goalMinutes, null);
+		assert.equal(filteredSeries[0]!.remainingMinutes, null);
+		assert.equal(filteredSeries[0]!.progress, null);
+		assert.equal(filteredSeries[0]!.goalReached, false);
+
+		for (const entry of global.entries) deleteDailyGoalEntry(entry.id, local(2026, 12, 29, 9, 3));
+		setDailyGoalMinutes(null, local(2026, 12, 29, 9, 4));
+	});
+
+	it("accepts exactly 366 inclusive days and rejects the 367th", () => {
+		const allowed = getDailyLearningTimeSeries({
+			from: "2026-01-01",
+			to: "2027-01-01",
+			now: local(2027, 1, 2, 12, 0),
+		});
+		assert.equal(allowed.length, 366);
+		assert.throws(
+			() => getDailyLearningTimeSeries({ from: "2026-01-01", to: "2027-01-02", now: local(2027, 1, 2, 12, 0) }),
+			(error: unknown) => error instanceof DailyGoalError && /366 days/.test(error.message),
+		);
+	});
+
+	it("broadcasts targetChanged only for profile target changes and time updates separately", async () => {
+		const { subscribe } = await import("../src/core/events.ts");
+		const { clearPersonalProfile, savePersonalProfile } = await import("../src/server/personal-profile.ts");
+		const flags: Array<boolean | undefined> = [];
+		const unsubscribe = subscribe((event) => {
+			if (event.type === "daily-goal-changed") flags.push(event.targetChanged);
+		});
+		const day = "2026-12-30";
+		let entryId = "";
+		try {
+			setDailyGoalMinutes(40, local(2026, 12, 30, 9, 0));
+			setDailyGoalMinutes(40, local(2026, 12, 30, 9, 1));
+			setDailyGoalMinutes(41, local(2026, 12, 30, 9, 2));
+			const state = addDailyGoalExternalEntry({ minutes: 5, date: day }, local(2026, 12, 30, 9, 3));
+			entryId = state.entries.at(-1)!.id;
+			savePersonalProfile({ preferences: { dailyGoalMinutes: 50, freeformNotes: "Keep" } });
+			clearPersonalProfile();
+		} finally {
+			unsubscribe();
+		}
+		assert.deepEqual(flags, [true, true, undefined, true, true], "same-target saves emit nothing; time logs do not claim a target change");
+		deleteDailyGoalEntry(entryId, local(2026, 12, 30, 9, 4));
 	});
 
 	it("serves GET and POST /api/daily-goal with validated mutations and no-store snapshots", async () => {

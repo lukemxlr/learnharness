@@ -64,7 +64,12 @@ function button(label: string, scope: ParentNode = document): HTMLButtonElement 
 	return found;
 }
 
-async function mountWithMock(initial: DailyGoalSnapshot, update?: (snapshot: DailyGoalSnapshot, body: Record<string, unknown>) => DailyGoalSnapshot, goalId?: string) {
+async function mountWithMock(
+	initial: DailyGoalSnapshot,
+	update?: (snapshot: DailyGoalSnapshot, body: Record<string, unknown>) => DailyGoalSnapshot,
+	goalId?: string,
+	connect?: () => { close(): void; onOpen(cb: () => void): void; onEvent(name: string, cb: (data: string) => void): void },
+) {
 	const dom = parseHTML("<html><head></head><body><div id='root'></div></body></html>");
 	(dom.document as unknown as Record<string, unknown>).oninput = null;
 	const globals = {
@@ -112,7 +117,7 @@ async function mountWithMock(initial: DailyGoalSnapshot, update?: (snapshot: Dai
 	root = createRoot(dom.document.getElementById("root")!);
 	await act(async () => {
 		root!.render(
-			<ServerEventsProvider connect={() => ({ close() {}, onOpen() {}, onEvent() {} })}>
+			<ServerEventsProvider connect={connect ?? (() => ({ close() {}, onOpen() {}, onEvent() {} }))}>
 				<DailyGoal goalId={goalId} />
 			</ServerEventsProvider>,
 		);
@@ -167,6 +172,69 @@ describe("D10 DailyGoal dashboard component", () => {
 		assert.equal(new URL(gets[0]!, "http://localhost").searchParams.get("goalId"), "goal-1");
 		assert.match(document.body.textContent ?? "", /Paper exercises/);
 		assert.equal(document.querySelector('[data-testid="daily-goal-timer"]'), null);
+	});
+
+	it("refreshes the snapshot when a daily-goal-changed SSE event arrives", async () => {
+		const handlers = new Map<string, (data: string) => void>();
+		const source = {
+			close() {},
+			onOpen() {},
+			onEvent(name: string, cb: (data: string) => void) {
+				handlers.set(name, cb);
+			},
+		};
+		const mock = await mountWithMock(makeSnapshot(), undefined, undefined, () => source);
+		assert.equal(mock.gets.length, 1);
+		await act(async () => {
+			handlers.get("daily-goal-changed")?.("{}");
+			await new Promise((resolve) => setTimeout(resolve, 0));
+		});
+		assert.equal(mock.gets.length, 2);
+	});
+
+	it("keeps archived goal entries named and editable while archived choices stay disabled", async () => {
+		const mock = await mountWithMock(makeSnapshot({
+			goals: [
+				{ id: "goal-archived", title: "Old goal", subject: "Mathematics", kind: "learning_goal", archived: true },
+				{ id: "goal-1", title: "Fractions", subject: "Mathematics", kind: "learning_goal" },
+			],
+			entries: [{
+				id: "e-archived",
+				date: todayKey(),
+				kind: "external",
+				minutes: 20,
+				dayMinutes: 20,
+				goalId: "goal-archived",
+				activity: "Paper exercises",
+				note: "Old note",
+				createdAt: "2026-01-02",
+				updatedAt: "2026-01-02",
+			}],
+		}), (snapshot, body) => {
+			if (body.action === "updateEntry") {
+				return {
+					...snapshot,
+					entries: snapshot.entries.map((entry) => entry.id === body.id
+						? { ...entry, goalId: body.goalId ? String(body.goalId) : undefined }
+						: entry),
+				};
+			}
+			return snapshot;
+		});
+		assert.match(byTest("daily-goal-entries").textContent ?? "", /Old goal/);
+		const edit = document.querySelector<HTMLButtonElement>('[aria-label="Edit Paper exercises"]');
+		assert.ok(edit);
+		await click(edit);
+		const select = byTest("daily-goal-entry-goal") as HTMLSelectElement;
+		assert.equal(select.value, "goal-archived");
+		const archivedOption = [...select.options].find((option) => option.value === "goal-archived");
+		assert.notEqual(archivedOption?.getAttribute("disabled"), null);
+		assert.equal(archivedOption?.textContent, "Old goal (archived)");
+		await fillSelect("daily-goal-entry-goal", "");
+		await submitForm(byTest("daily-goal-entry-form"));
+		assert.equal(mock.posts[0]?.action, "updateEntry");
+		assert.equal(mock.posts[0]?.goalId, null);
+		assert.ok(!(byTest("daily-goal-entries").textContent ?? "").includes("Old goal"));
 	});
 
 	it("shows a subtle ratio and posts an external entry with duration, optional goal, and more details", async () => {
@@ -273,6 +341,73 @@ describe("D10 DailyGoal dashboard component", () => {
 		assert.equal(mock.posts[1]!.goalId, "goal-1");
 		assert.match(byTest("daily-goal-summary").textContent ?? "", /40 of 60 min/);
 		assert.match(byTest("daily-goal-entries").textContent ?? "", /Correction/);
+	});
+
+	it("shows a visible retryable error when the refresh after a successful save fails", async () => {
+		const mock = await mountWithMock(makeSnapshot(), (snapshot, body) => {
+			if (body.action === "addExternal") {
+				const minutes = Number(body.minutes);
+				return {
+					...snapshot,
+					totalMinutes: snapshot.totalMinutes + minutes,
+					remainingMinutes: Math.max(0, (snapshot.dailyGoalMinutes ?? 0) - snapshot.totalMinutes - minutes),
+				};
+			}
+			return snapshot;
+		});
+		const realFetch = globalThis.fetch;
+		let failNextGet = true;
+		globalThis.fetch = (async (input, init) => {
+			const url = String(input);
+			if (url.startsWith("/api/daily-goal") && (init?.method ?? "GET") === "GET" && failNextGet) {
+				failNextGet = false;
+				return new Response("unavailable", { status: 503 });
+			}
+			return realFetch(input, init);
+		}) as typeof fetch;
+
+		await click(button("Add learning time"));
+		const form = byTest("daily-goal-entry-form");
+		await click(button("15 min", form));
+		await click(button("More details", form));
+		await fillInput("daily-goal-entry-note", "Saved once");
+		await submitForm(form);
+
+		assert.equal(mock.posts.length, 1);
+		const error = byTest("daily-goal-error");
+		assert.equal(error.getAttribute("role"), "alert");
+		assert.match(error.textContent ?? "", /saved.*could not be loaded/i);
+		assert.match(byTest("daily-goal-summary").textContent ?? "", /30 of 60 min/, "stale data is not presented silently");
+
+		await click(button("Retry", error));
+		assert.equal(document.querySelector('[data-testid="daily-goal-error"]'), null);
+		assert.match(byTest("daily-goal-summary").textContent ?? "", /45 of 60 min/);
+	});
+
+	it("grows total minutes, progress and goal reached live while the timer runs", async (t) => {
+		t.mock.timers.enable({ apis: ["Date", "setInterval"], now: Date.now() });
+		await mountWithMock(makeSnapshot({
+			totalMinutes: 55,
+			remainingMinutes: 5,
+			progress: 55 / 60,
+			goalReached: false,
+			timer: { status: "running", elapsedMs: 0 },
+		}));
+		assert.match(byTest("daily-goal-summary").textContent ?? "", /55 of 60 min/);
+		assert.equal(byTest("daily-goal-progress").getAttribute("aria-valuenow"), "55");
+		assert.equal(byTest("daily-goal-remaining").textContent, "5 min to go");
+		assert.ok(!(document.body.textContent ?? "").includes("Daily goal reached"));
+
+		await act(async () => {
+			t.mock.timers.tick(5 * 60_000);
+			await Promise.resolve();
+		});
+
+		assert.equal(byTest("daily-goal-timer-elapsed").textContent, "05:00");
+		assert.match(byTest("daily-goal-summary").textContent ?? "", /60 of 60 min/);
+		assert.equal(byTest("daily-goal-progress").getAttribute("aria-valuenow"), "60");
+		assert.equal(byTest("daily-goal-remaining").textContent, "Daily goal reached");
+		assert.match(document.body.textContent ?? "", /Daily goal reached/);
 	});
 
 	it("sets and turns off a voluntary goal and drives start, pause, resume, and stop for the timer", async () => {

@@ -5181,7 +5181,7 @@ export async function restoreFromArchiveSourceV2Async(options: {
 			emit("sources-changed", {});
 			emit("learner-memory-changed", {});
 			emit("goals-changed", {});
-			emit("daily-goal-changed", {});
+			emit("daily-goal-changed", { targetChanged: true });
 			emit("exam-sim-changed", {});
 			emit("library-changed", {});
 		}

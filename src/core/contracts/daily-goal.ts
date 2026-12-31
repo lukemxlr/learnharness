@@ -141,6 +141,8 @@ export interface DailyGoalOption {
 	title: string;
 	subject: string;
 	kind: "exam" | "learning_goal";
+	/** Archived goals stay listed only while existing time entries still reference them. */
+	archived?: boolean;
 }
 
 export interface DailyGoalSnapshot {

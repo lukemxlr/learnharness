@@ -195,6 +195,76 @@ describe("D10 core daily learning time", () => {
 		assert.deepEqual(views.map((entry) => entry.id).sort(), ["goal-a", "goal-fix"]);
 	});
 
+	it("does not apply the global daily target to a goal-filtered projection", () => {
+		const nowMs = at(2026, 12, 30, 12, 0);
+		const state = stateWith({
+			dailyGoalMinutes: 30,
+			entries: [
+				external("goal-a", 10, "2026-12-30", "09:00", "goal-a"),
+				external("global", 25, "2026-12-30", "10:00"),
+			],
+		});
+		const global = projectDailyLearningTime({ date: "2026-12-30", state, nowMs, activity: noActivity() });
+		assert.equal(global.totalMinutes, 35);
+		assert.equal(global.goalMinutes, 30);
+		assert.equal(global.remainingMinutes, 0);
+		assert.equal(global.goalReached, true);
+
+		const filtered = projectDailyLearningTime({ date: "2026-12-30", state, nowMs, activity: noActivity(), goalId: "goal-a" });
+		assert.equal(filtered.totalMinutes, 10);
+		assert.equal(filtered.goalMinutes, null);
+		assert.equal(filtered.remainingMinutes, null);
+		assert.equal(filtered.progress, null);
+		assert.equal(filtered.goalReached, false);
+		const series = projectDailyLearningTimeSeries({
+			from: "2026-12-30",
+			to: "2026-12-30",
+			state,
+			nowMs,
+			activity: noActivity(),
+			goalId: "goal-a",
+		});
+		assert.equal(series[0]!.goalMinutes, null);
+		assert.equal(series[0]!.remainingMinutes, null);
+		assert.equal(series[0]!.progress, null);
+		assert.equal(series[0]!.goalReached, false);
+	});
+
+	it("excludes a running or paused timer from another goal's filtered time", () => {
+		const nowMs = at(2026, 12, 30, 10, 30);
+		for (const status of ["running", "paused"] as const) {
+			const segments = status === "running"
+				? [{ startAt: isoAt(2026, 12, 30, 10, 0) }]
+				: [{ startAt: isoAt(2026, 12, 30, 10, 0), endAt: isoAt(2026, 12, 30, 10, 30) }];
+			const state = stateWith({
+				timer: { status, goalId: "goal-a", segments },
+				entries: [external("goal-a-extra", 15, "2026-12-30", undefined, "goal-a")],
+			});
+			const goalA = projectDailyLearningTime({ date: "2026-12-30", state, nowMs, activity: noActivity(), goalId: "goal-a" });
+			const goalB = projectDailyLearningTime({ date: "2026-12-30", state, nowMs, activity: noActivity(), goalId: "goal-b" });
+			const all = projectDailyLearningTime({ date: "2026-12-30", state, nowMs, activity: noActivity() });
+			assert.equal(goalA.totalMinutes, 45, `${status} timer belongs to goal A`);
+			assert.equal(goalA.basis.timerMinutes, 30);
+			assert.equal(goalB.totalMinutes, 0, `${status} timer must not leak into goal B`);
+			assert.equal(goalB.basis.timerMinutes, 0);
+			assert.equal(all.totalMinutes, 45, "unfiltered day still includes the active timer");
+		}
+		const noGoal = stateWith({
+			timer: { status: "running", segments: [{ startAt: isoAt(2026, 12, 30, 10, 0) }] },
+			entries: [external("goal-a-extra", 15, "2026-12-30", undefined, "goal-a")],
+		});
+		assert.equal(
+			projectDailyLearningTime({ date: "2026-12-30", state: noGoal, nowMs, activity: noActivity(), goalId: "goal-b" }).totalMinutes,
+			0,
+			"a timer without a goal is not attributed to a filtered goal",
+		);
+		assert.equal(
+			projectDailyLearningTime({ date: "2026-12-30", state: noGoal, nowMs, activity: noActivity(), goalId: "goal-a" }).totalMinutes,
+			15,
+			"a timer without a goal is not attributed to goal A either",
+		);
+	});
+
 	it("counts a running timer up to now and reports paused active time independently of now", () => {
 		const running = stateWith({
 			timer: {

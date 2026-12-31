@@ -52,6 +52,7 @@ export function addDailyGoalDays(dateKey: string, deltaDays: number): string {
 	return toDateKey(new Date(year, month - 1, day + deltaDays, 12, 0, 0, 0));
 }
 
+// shortcut: date/HH:MM keys resolve in the process-local timezone, so a remote browser in another timezone can disagree on "today"; upgrade to an explicit learner timezone when clients are not co-located with the server.
 export function dailyGoalDayBoundsMs(dateKey: string): { startMs: number; endMs: number } {
 	if (!isValidDailyGoalDateKey(dateKey)) throw new RangeError(`Invalid date key: ${dateKey}`);
 	const [year, month, day] = dateKey.split("-").map(Number) as [number, number, number];
@@ -357,10 +358,12 @@ export function projectDailyLearningTime(input: {
 		if (entry.kind === "correction" && entry.date === date) correctionMinutes += entry.minutes;
 	}
 
-	state.timer.segments.forEach((segment, index) => {
-		const isLast = index === state.timer.segments.length - 1;
-		addTimerSegment(segment, state.timer.status === "running" && isLast);
-	});
+	if (matchesGoal(state.timer.goalId, filter)) {
+		state.timer.segments.forEach((segment, index) => {
+			const isLast = index === state.timer.segments.length - 1;
+			addTimerSegment(segment, state.timer.status === "running" && isLast);
+		});
+	}
 
 	const unionMs = unionLengthMs(timed);
 	const timedMinutes = Math.round(unionMs / MS_PER_MINUTE);
@@ -368,7 +371,7 @@ export function projectDailyLearningTime(input: {
 	const totalMinutes = Math.max(0, timedMinutes + untimedMinutes + correctionMinutes);
 	const rawTimedMs = rawActivityTimedMs + rawTimerMs + rawExternalTimedMs;
 	const overlapMinutes = Math.max(0, Math.round((rawTimedMs - unionMs) / MS_PER_MINUTE));
-	const goalMinutes = state.dailyGoalMinutes;
+	const goalMinutes = filter === null ? state.dailyGoalMinutes : null;
 	return {
 		date,
 		goalId: filter,

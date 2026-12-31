@@ -24,6 +24,7 @@ const {
 	getDailyGoalSnapshot,
 	setDailyGoalMinutes,
 } = await import("../src/server/daily-goal.ts");
+const { subscribe } = await import("../src/core/events.ts");
 
 after(() => {
 	closeAllAppDbs();
@@ -53,17 +54,26 @@ test("D10 daily goal, timer entries, external time and corrections survive repli
 	assert.equal(localBefore.entries.length, 1);
 	assert.equal(localBefore.dailyGoalMinutes, 75);
 
-	await restoreBackupSnapshotV2Async({ id: backup.id, dataDir, mode: "merge" });
-	const merged = getDailyGoalSnapshot({ date: day, now: local(29, 12, 0) });
-	assert.equal(merged.dailyGoalMinutes, 75, "newer local goal survives merge");
-	assert.equal(merged.entries.length, 2, "merge keeps backup-only and local-only time entries");
-	assert.deepEqual(merged.entries.map((entry) => entry.activity).sort(), ["After backup", "Backup original"]);
-	assert.equal(merged.totalMinutes, 40);
+	const restoreTargetFlags: Array<boolean | undefined> = [];
+	const unsubscribe = subscribe((event) => {
+		if (event.type === "daily-goal-changed") restoreTargetFlags.push(event.targetChanged);
+	});
+	try {
+		await restoreBackupSnapshotV2Async({ id: backup.id, dataDir, mode: "merge" });
+		const merged = getDailyGoalSnapshot({ date: day, now: local(29, 12, 0) });
+		assert.equal(merged.dailyGoalMinutes, 75, "newer local goal survives merge");
+		assert.equal(merged.entries.length, 2, "merge keeps backup-only and local-only time entries");
+		assert.deepEqual(merged.entries.map((entry) => entry.activity).sort(), ["After backup", "Backup original"]);
+		assert.equal(merged.totalMinutes, 40);
 
-	await restoreBackupSnapshotV2Async({ id: backup.id, dataDir, mode: "replace" });
-	const replaced = getDailyGoalSnapshot({ date: day, now: local(29, 12, 0) });
-	assert.equal(replaced.dailyGoalMinutes, 50);
-	assert.equal(replaced.entries.length, 1);
-	assert.equal(replaced.entries[0]!.activity, "Backup original");
-	assert.equal(replaced.totalMinutes, 20);
+		await restoreBackupSnapshotV2Async({ id: backup.id, dataDir, mode: "replace" });
+		const replaced = getDailyGoalSnapshot({ date: day, now: local(29, 12, 0) });
+		assert.equal(replaced.dailyGoalMinutes, 50);
+		assert.equal(replaced.entries.length, 1);
+		assert.equal(replaced.entries[0]!.activity, "Backup original");
+		assert.equal(replaced.totalMinutes, 20);
+	} finally {
+		unsubscribe();
+	}
+	assert.deepEqual(restoreTargetFlags, [true, true], "restores tell other clients that the profile target may have changed");
 });
