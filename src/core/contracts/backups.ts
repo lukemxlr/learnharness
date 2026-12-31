@@ -49,7 +49,7 @@ export interface BackupSnapshotMeta {
 export interface BackupFolderStatus {
 	name: string;
 	last?: string;
-	failedId?: string;
+	failedIds: string[];
 	invalid?: boolean;
 }
 

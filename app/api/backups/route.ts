@@ -11,7 +11,7 @@ import {
 	runBackupPlan,
 	folderStatus,
 	retryFolderCopy,
-	manualFolderCopy,
+	queueFolderCopy,
 } from "@/src/server";
 
 export const dynamic = "force-dynamic";
@@ -68,7 +68,7 @@ export async function POST(request: Request) {
 			/* optional JSON body */
 		}
 		const backup = await createBackupSnapshotV2Async({ reason: "manual", label, includeLibrary });
-		await manualFolderCopy(backup.id);
+		await queueFolderCopy(backup.id);
 		return NextResponse.json({ backup }, { status: 201 });
 	} catch (err) {
 		return NextResponse.json(

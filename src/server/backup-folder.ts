@@ -8,14 +8,15 @@ import { assertProfileWritable } from "../store/sqlite/profile-lock.ts";
 import { BACKUPS_SUBDIR } from "./backup-recovery-v2.ts";
 import { importBackupArchiveV2Async } from "./backups-v2.ts";
 
-type Destination = { folder: string; identity: string; last?: string; failedId?: string };
+type Destination = { folder: string; identity: string; last?: string; failedIds: string[] };
 const config = (dir: string) => path.join(/* turbopackIgnore: true */ dir, BACKUPS_SUBDIR, "folder.json");
 
 function read(dir: string): Destination | undefined {
 	try {
 		const value = JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ config(dir), "utf8"));
 		if (value === null) return;
-		if (!path.isAbsolute(value.folder) || typeof value.identity !== "string") throw new Error("Invalid folder");
+		if (!path.isAbsolute(value.folder) || typeof value.identity !== "string" ||
+			!Array.isArray(value.failedIds) || !value.failedIds.every(isValidBackupId)) throw new Error("Invalid folder");
 		return value;
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
@@ -44,15 +45,15 @@ export function configureFolder(folder: string | null, dir: string) {
 	const canonical = fs.realpathSync(/* turbopackIgnore: true */ folder);
 	const identity = identify(canonical, dir);
 	fs.accessSync(/* turbopackIgnore: true */ canonical, fs.constants.W_OK);
-	save(dir, { folder: canonical, identity, failedId: folderStatus(dir)?.failedId });
+	save(dir, { folder: canonical, identity, failedIds: folderStatus(dir)?.failedIds ?? [] });
 }
 
 export function folderStatus(dir = PATHS.data): BackupFolderStatus | undefined {
 	try {
 		const target = read(dir);
-		if (target) return { name: path.basename(target.folder) || target.folder, last: target.last, failedId: target.failedId };
+		if (target) return { name: path.basename(target.folder) || target.folder, last: target.last, failedIds: target.failedIds };
 	} catch {
-		return { name: "", invalid: true };
+		return { name: "", invalid: true, failedIds: [] };
 	}
 }
 
@@ -67,6 +68,10 @@ export async function copyToFolder(id: string, dir: string) {
 	if (!target) return;
 	if (!isValidBackupId(id) || !/^(manual|scheduled|pre-update)_/.test(id)) throw new Error("Invalid archive");
 	const { folder, identity } = target;
+	// Record outstanding copies before I/O, including shutdown during an update.
+	const failedIds = target.failedIds.filter(other => other !== id &&
+		fs.existsSync(/* turbopackIgnore: true */ path.join(/* turbopackIgnore: true */ dir, BACKUPS_SUBDIR, other + ".tar.gz")));
+	save(dir, { ...target, failedIds: [...failedIds, id] });
 	const check = () => {
 		if (identify(folder, dir) !== identity) throw new Error("Choose the folder again.");
 	};
@@ -86,10 +91,7 @@ export async function copyToFolder(id: string, dir: string) {
 		check();
 		fs.renameSync(/* turbopackIgnore: true */ partial, base + ".tar.gz");
 		staged = false;
-		save(dir, { folder, identity, last: new Date().toISOString() });
-	} catch (error) {
-		save(dir, { ...target, failedId: id });
-		throw error;
+		save(dir, { folder, identity, last: new Date().toISOString(), failedIds });
 	} finally {
 		if (staged) {
 			check();

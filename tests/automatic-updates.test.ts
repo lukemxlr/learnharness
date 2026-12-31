@@ -245,6 +245,14 @@ describe("status observation never controls the updater", () => {
 		assert.deepEqual(f.order, ["SIGTERM", "install"]);
 	});
 
+	it("C08: a stalled optional copy cannot veto a verified local update backup", async () => {
+		const f = fixture();
+		f.run("setTimeout = fn => { globalThis.expire = fn }; fixtureChild.connected = true; fixtureChild.send = msg => fixtureChild.emit('message', {type:'lh:backup-local-ready', id:msg.id})");
+		const ready = f.run("backupBeforeUpdate(fixtureChild)");
+		f.run("expire()");
+		assert.equal(await ready, true);
+	});
+
 	it("C07: a failed backup blocks restart and install on ordinary quit", async () => {
 		const f = fixture(); f.run("setupAutoUpdater()");
 		f.updater.emit("update-downloaded", { version: "0.3.8" });

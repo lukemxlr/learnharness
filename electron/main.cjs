@@ -1357,9 +1357,14 @@ function requestBackupOperation(child, message, responseType) {
 		};
 		const failed = () => finish(false);
 		const receive = msg => {
+			// Give the optional copy a short grace period. Only the local backup gates installation.
+			if (message.type === "lh:backup-before-update" && msg?.type === "lh:backup-local-ready" && msg.id === id) {
+				clearTimeout(timer);
+				timer = setTimeout(() => finish(true), 15000);
+			}
 			if (msg?.type === responseType && msg.id === id) finish(msg.ok === true);
 		};
-		const timer = setTimeout(failed, 10 * 60 * 1000);
+		let timer = setTimeout(failed, 10 * 60 * 1000);
 		child.on("message", receive);
 		child.once("exit", failed);
 		try { child.send({ ...message, id }, err => { if (err) failed(); }); }

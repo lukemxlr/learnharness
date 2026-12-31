@@ -39,7 +39,7 @@ test("C08: verified copies survive offline, replaced and full destinations, retr
 	fs.renameSync(folder, offline);
 	const update = await runBackupPlan("pre-update", dir);
 	assert.ok(update);
-	assert.equal(folderStatus(dir)?.failedId, update.id);
+	assert.deepEqual(folderStatus(dir)?.failedIds, [update.id]);
 	assert.equal(fs.existsSync(folder), false);
 	fs.mkdirSync(folder);
 	await assert.rejects(retryFolderCopy(update.id, dir));
@@ -55,19 +55,21 @@ test("C08: verified copies survive offline, replaced and full destinations, retr
 	});
 	try {
 		await assert.rejects(retryFolderCopy(update.id, dir), /Incomplete copy/);
-		assert.equal(folderStatus(dir)?.failedId, update.id);
+		assert.deepEqual(folderStatus(dir)?.failedIds, [update.id]);
 	} finally { corrupt.mock.restore(); }
 	assert.deepEqual(fs.readdirSync(folder), [name]);
+	await runBackupPlan("retry", dir);
+	assert.ok(folderStatus(dir)?.failedIds.includes(update.id));
 	await retryFolderCopy(update.id, dir);
-	assert.equal(folderStatus(dir)?.failedId, undefined);
-	assert.equal(fs.readdirSync(folder).length, 2);
+	assert.deepEqual(folderStatus(dir)?.failedIds, []);
+	assert.equal(fs.readdirSync(folder).length, 3);
 	assert.deepEqual(fs.readFileSync(join(folder, name)), bytes);
 	fs.unlinkSync(graph);
 	await importBackupArchiveV2Async({ source: join(folder, name), dataDir: dir, mode: "replace" });
 	assert.equal(fs.readFileSync(graph, "utf8"), content);
 	await setBackupFolder(null, dir);
 	await runBackupPlan("retry", dir);
-	assert.equal(fs.readdirSync(folder).length, 2);
+	assert.equal(fs.readdirSync(folder).length, 3);
 });
 
 test("C08: HTTP cannot configure a destination and manual backups copy only after opt-in", async () => {

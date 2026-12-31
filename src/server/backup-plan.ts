@@ -106,12 +106,12 @@ export function saveBackupPlan(raw: unknown, dir = PATHS.data, now = new Date())
 	});
 }
 export function setBackupFolder(folder: string | null, dir = PATHS.data) {
-	return serial(dir, async () => configureFolder(folder, dir));
+	return serial("folder:" + dir, async () => configureFolder(folder, dir));
 }
 
 export function retryFolderCopy(id: string, dir = PATHS.data) {
-	return serial(dir, async () => {
-		if (!id || folderStatus(dir)?.failedId !== id) throw new TypeError("No matching failed copy");
+	return serial("folder:" + dir, async () => {
+		if (!id || !folderStatus(dir)?.failedIds.includes(id)) throw new TypeError("No matching failed copy");
 		await copyToFolder(id, dir);
 	});
 }
@@ -121,12 +121,12 @@ async function optionalCopy(id: string, dir: string) {
 	await copyToFolder(id, dir).catch(() => console.warn("[backup] Folder copy failed."));
 }
 
-export function manualFolderCopy(id: string, dir = PATHS.data) {
-	return serial(dir, () => optionalCopy(id, dir));
+export function queueFolderCopy(id: string, dir = PATHS.data) {
+	return serial("folder:" + dir, () => optionalCopy(id, dir));
 }
 
-export function runBackupPlan(trigger: "timer" | "retry" | "pre-update", dir = PATHS.data, now = new Date()) {
-	return serial(dir, async () => {
+export async function runBackupPlan(trigger: "timer" | "retry" | "pre-update", dir = PATHS.data, now = new Date(), localReady?: () => void) {
+	const backup = await serial(dir, async () => {
 		let plan: BackupPlan | undefined;
 		const update = trigger === "pre-update";
 		try {
@@ -149,7 +149,6 @@ export function runBackupPlan(trigger: "timer" | "retry" | "pre-update", dir = P
 				delete plan.error;
 			}
 			store(dir, plan);
-			await optionalCopy(result.id, dir);
 			return result;
 		} catch (error) {
 			const message =
@@ -168,6 +167,11 @@ export function runBackupPlan(trigger: "timer" | "retry" | "pre-update", dir = P
 			throw error;
 		}
 	});
+	if (backup) {
+		localReady?.();
+		await queueFolderCopy(backup.id, dir);
+	}
+	return backup;
 }
 
 export function startBackupPlan() {
@@ -191,7 +195,9 @@ export function startBackupPlan() {
 		const reply = (ok: boolean) => {
 			if (process.connected) process.send?.({ type: "lh:backup-result", id: request.id, ok }, () => {});
 		};
-		void runBackupPlan("pre-update").then(
+		void runBackupPlan("pre-update", PATHS.data, new Date(), () => {
+			if (process.connected) process.send?.({ type: "lh:backup-local-ready", id: request.id }, () => {});
+		}).then(
 			() => reply(true),
 			() => reply(false),
 		);

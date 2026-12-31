@@ -441,8 +441,8 @@ export function BackupsAndMigrationSection() {
 						{data.folder.name} · {data.folder.last ? `Saved locally ${formatTimestamp(data.folder.last)}` : "No confirmed copy yet"}
 					</p>}
 					{data.folder?.invalid && <p role="alert">Folder settings unavailable. Choose the folder again on the desktop.</p>}
-					{data.folder?.failedId && <p role="alert" className="text-destructive">
-						{data.backups.some(b => b.id === data.folder?.failedId)
+					{!!data.folder?.failedIds.length && <p role="alert" className="text-destructive">
+						{data.backups.some(b => data.folder?.failedIds.includes(b.id))
 							? "Folder copy failed. The local backup is safe. Check the folder and free space, then retry."
 							: "Folder copy failed. The original archive is no longer available. Create a new backup."}
 					</p>}
@@ -453,8 +453,10 @@ export function BackupsAndMigrationSection() {
 							</Button>
 							{data.folder && <Button disabled={!!busy} className="min-h-11" variant="ghost" onClick={() => void configureFolder("disable")}>Stop copying</Button>}
 						</>}
-						{data.folder?.failedId && data.backups.some(b => b.id === data.folder?.failedId) &&
-							<Button disabled={!!busy} className="min-h-11" onClick={() => void updatePlan({ action: "retry-copy", id: data.folder?.failedId })}>Retry copy</Button>}
+						{data.backups.filter(b => data.folder?.failedIds.includes(b.id)).map(b =>
+							<Button key={b.id} disabled={!!busy} className="min-h-11 h-auto whitespace-normal" onClick={() => void updatePlan({ action: "retry-copy", id: b.id })}>
+								Retry copy · {formatReason(b.reason)} · {formatTimestamp(b.createdAt)}
+							</Button>)}
 					</div>
 				</section>
 			)}
