@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { isValidBackupId, type BackupRestoreMode } from "@/src/core";
+import { isValidBackupId, parseBackupSections, type BackupRestoreMode } from "@/src/core";
 import { assertProfileReady, getBackupHttpStatus, reloadPluginsAfterDataChange, restoreBackupSnapshotV2Async } from "@/src/server";
 
 export const dynamic = "force-dynamic";
@@ -12,15 +12,17 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
 	let mode: BackupRestoreMode = "replace";
 	let dryRun = false;
 	try {
-		const body = (await request.json()) as { mode?: unknown; dryRun?: unknown };
+		const raw = await request.text();
+		const body = (raw ? JSON.parse(raw) : {}) as { mode?: unknown; dryRun?: unknown; sections?: unknown };
+		const sections = parseBackupSections(body?.sections);
+		if (sections && (body.mode !== "merge" || typeof body.dryRun !== "boolean")) {
+			throw new TypeError("Selective restore requires merge mode and an explicit preview or apply choice.");
+		}
 		if (body?.mode === "merge" || body?.mode === "replace") mode = body.mode;
 		if (typeof body?.dryRun === "boolean") dryRun = body.dryRun;
-	} catch {
-		/* default replace, apply */
-	}
-	try {
 		assertProfileReady();
 		const result = await restoreBackupSnapshotV2Async({
+			sections,
 			id,
 			mode,
 			dryRun,

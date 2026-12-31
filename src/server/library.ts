@@ -50,6 +50,7 @@ import {
 } from "../store/sqlite/profile-lock.ts";
 import { enqueueNamedSerialWork } from "../store/sqlite/queues.ts";
 import { withAppReadTransaction } from "../store/sqlite/db.ts";
+import type { DatabaseSync } from "node:sqlite";
 import { CURRENT_CHAT_VERSION } from "../core/contracts/chat.ts";
 import { attachmentResponseHeaders, detectAttachmentMimeType, readAttachmentBytes } from "./attachments.ts";
 import { extractDocumentFromBytes, formatDocumentOutlineHeader, type ExtractedDocument } from "./document-extract.ts";
@@ -575,6 +576,10 @@ export function reconcileLibraryCatalog(
  * of silently reporting a false "unused".
  */
 export function computeLibraryUsageMap(dataDir: string = PATHS.data): Record<string, LibraryUsageSummary> {
+	return readLibraryUsage(dataDir);
+}
+
+export function readLibraryUsage(dataDir: string, stagedDb?: DatabaseSync): Record<string, LibraryUsageSummary> {
 	const map: Record<string, LibraryUsageSummary> = {};
 	type OwnerKind = "chat" | "goal" | "examSim" | "flashcard";
 	const addRef = (kind: OwnerKind, libraryId: string, ownerId: string, title: string | undefined) => {
@@ -627,7 +632,7 @@ export function computeLibraryUsageMap(dataDir: string = PATHS.data): Record<str
 		});
 	};
 
-	withAppReadTransaction((db) => {
+	const readLinks = (db: DatabaseSync) => {
 		const chatRows = db.prepare(
 			"SELECT id, title, settings_json FROM chats WHERE version <= ? ORDER BY id ASC",
 		).all(CURRENT_CHAT_VERSION) as unknown as Array<{ id: string; title: string; settings_json: string | null }>;
@@ -655,7 +660,9 @@ export function computeLibraryUsageMap(dataDir: string = PATHS.data): Record<str
 				addRef("examSim", libraryId, row.id, titleOf(sim.title));
 			}
 		}
-	}, dataDir);
+	};
+	if (stagedDb) readLinks(stagedDb);
+	else withAppReadTransaction(readLinks, dataDir);
 
 	const file = path.join(/* turbopackIgnore: true */ dataDir, "core-plugin-data", "flashcards", "flashcards.json");
 	if (fs.existsSync(file)) {
@@ -2300,9 +2307,37 @@ export function planLibraryRestore(
 	dataDir: string,
 	mode: "merge" | "replace",
 	recover = false,
-	options?: { skipExcludedEntries?: boolean },
+	options?: {
+		skipExcludedEntries?: boolean;
+		requiredIds?: Set<string>;
+		linkedOnly?: boolean;
+		onSelection?: (entries: LibraryEntry[]) => void;
+	},
 ): LibraryRestore | null {
 	const incoming = parseLibraryArchive(archive, options);
+	if (options?.requiredIds) {
+		const required = options.requiredIds;
+		const entries = incoming?.catalog.entries ?? [];
+		const byId = new Map(entries.map(e => [e.id, e]));
+		for (const id of required) {
+			if (!byId.has(id)) throw new Error("Missing required Study Library material. Use a backup that includes the Library.");
+		}
+		if (incoming && options.linkedOnly) {
+			// A referenced folder includes its subtree. Parents needed for paths do not grant sibling access.
+			const keep = new Set(required);
+			for (const entry of entries) {
+				let parent = entry.parentId;
+				while (parent) {
+					if (required.has(parent)) keep.add(entry.id);
+					if (required.has(entry.id)) keep.add(parent);
+					parent = byId.get(parent)?.parentId;
+				}
+			}
+			incoming.catalog.entries = entries.filter(e => keep.has(e.id));
+		}
+		options.onSelection?.(incoming?.catalog.entries ?? []);
+		if (options.linkedOnly && !incoming?.catalog.entries.length) return null;
+	}
 	if (!incoming) return null;
 	assertWithinRootNoSymlinks(dataDir, libraryRootDir(dataDir));
 	if (recover) {

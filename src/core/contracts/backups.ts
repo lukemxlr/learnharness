@@ -14,6 +14,16 @@ export interface BackupPlan {
 	updateError?: string;
 }
 export type BackupRestoreMode = "merge" | "replace";
+export type BackupSection = "learning" | "library" | "templates";
+
+export function parseBackupSections(value: unknown): BackupSection[] | undefined {
+	if (value === undefined) return;
+	if (!Array.isArray(value) || !value.length || value.length > 3 || new Set(value).size !== value.length ||
+		!value.every(item => item === "learning" || item === "library" || item === "templates")) {
+		throw new TypeError("Invalid backup selection.");
+	}
+	return value;
+}
 
 export interface BackupCounts {
 	chats: number;

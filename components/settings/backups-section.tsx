@@ -11,6 +11,7 @@ import {
 	type BackupImportPreview,
 	type BackupListResponse,
 	type BackupRestoreMode,
+	type BackupSection,
 	type BackupSnapshotMeta,
 	type LocalMigrationResult,
 	type LocalMigrationSummary,
@@ -27,6 +28,8 @@ function formatCounts(c?: BackupCounts | null): string {
 	const parts = [`${c.chats ?? 0} chats`, `${c.graphNodes ?? 0} graph nodes`];
 	if ((c.attachments ?? 0) > 0) parts.push(`${c.attachments} attachments`);
 	if ((c.flashcards ?? 0) > 0) parts.push(`${c.flashcards} flashcards`);
+	if (c.prompts) parts.push(`${c.prompts} prompts`);
+	if (c.themes) parts.push(`${c.themes} themes`);
 	if (c.libraryFiles !== undefined) parts.push(`Study Library: ${c.libraryFiles} files (${formatBytes(c.libraryBytes ?? 0)})`);
 	return parts.join(" · ");
 }
@@ -45,6 +48,40 @@ function formatTimestamp(iso: string): string {
 	return new Date(ms).toLocaleString();
 }
 
+type RestoreChoice = BackupRestoreMode | BackupSection;
+function restoreOptions(choice: RestoreChoice) {
+	return choice === "merge" || choice === "replace" ? { mode: choice } : { mode: "merge", sections: [choice] };
+}
+
+function RestorePicker({ choice, disabled, onChange, preview }: {
+	choice: RestoreChoice;
+	disabled: boolean;
+	onChange: (choice: RestoreChoice) => void;
+	preview: BackupImportPreview | null;
+}) {
+	return <div className="w-full space-y-2 py-2">
+		<label className="flex flex-wrap items-center gap-2">Restore scope
+			<select className="min-h-11 max-w-full rounded-lg border bg-background px-2" value={choice}
+				disabled={disabled} onChange={event => onChange(event.target.value as RestoreChoice)}>
+				<option value="merge">Merge entire backup</option>
+				<option value="learning">Learning data and linked materials</option>
+				<option value="library">Study Library only</option>
+				<option value="templates">Prompts and themes only</option>
+				<option value="replace">Full replace (exact restore)</option>
+			</select>
+		</label>
+		<p className="text-muted-foreground">{choice === "replace"
+			? "Replaces the current profile. A safety backup is saved first."
+			: "Merge keeps newer chats and existing prompts and themes. A safety backup is saved first."}</p>
+		{preview && <div role="status" className="space-y-1">
+			<p>Selected contents · {choice === "templates" ? `${preview.counts.prompts} prompts, ${preview.counts.themes} themes`
+				: choice === "library" ? `${preview.counts.libraryFolders ?? 0} folders, ${preview.counts.libraryFiles ?? 0} files (${formatBytes(preview.counts.libraryBytes ?? 0)})`
+				: formatCounts(preview.counts)}</p>
+			{preview.warnings.map(w => <p key={w}>{w}</p>)}
+		</div>}
+	</div>;
+}
+
 export function BackupsAndMigrationSection() {
 	const [data, setData] = useState<BackupListResponse | null>(null);
 	const [loading, setLoading] = useState(true);
@@ -57,7 +94,9 @@ export function BackupsAndMigrationSection() {
 	const fileInputRef = useRef<HTMLInputElement | null>(null);
 	const stagedArchive = useRef<{ file: File; id: string; partCount: number } | null>(null);
 	const [selectedFile, setSelectedFile] = useState<File | null>(null);
-	const [restoreMode, setRestoreMode] = useState<BackupRestoreMode>("merge");
+	const [restoreMode, setRestoreMode] = useState<RestoreChoice>("merge");
+	const [snapshotChoice, setSnapshotChoice] = useState<RestoreChoice>("replace");
+	const [snapshotPreview, setSnapshotPreview] = useState<BackupImportPreview | null>(null);
 	const [filePreview, setFilePreview] = useState<BackupImportPreview | null>(null);
 
 	// Snapshot restore & delete confirmation (mutually exclusive)
@@ -129,7 +168,12 @@ export function BackupsAndMigrationSection() {
 		}
 	};
 
-	const handleRestoreSnapshot = async (id: string) => {
+	const handleRestoreSnapshot = async (id: string, choice: RestoreChoice, dryRun: boolean) => {
+		if (dryRun) {
+			setSnapshotChoice(choice);
+			setSnapshotPreview(null);
+			setConfirmRestoreId(id);
+		}
 		setBusy(`restore:${id}`);
 		setError(null);
 		setNotice(null);
@@ -137,10 +181,11 @@ export function BackupsAndMigrationSection() {
 			const res = await fetch(`/api/backups/${encodeURIComponent(id)}/restore`, {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({ mode: "replace", dryRun: false }),
+				body: JSON.stringify({ ...restoreOptions(choice), dryRun }),
 			});
 			const body = (await res.json()) as BackupImportPreview & { error?: string };
 			if (!res.ok) throw new Error(body.error || "Restore failed.");
+			if (dryRun) return setSnapshotPreview(body);
 			setConfirmRestoreId(null);
 			await loadBackups();
 			setNotice(
@@ -234,7 +279,12 @@ export function BackupsAndMigrationSection() {
 		}
 	};
 
-	const runFileImport = async (file: File, mode: BackupRestoreMode, dryRun: boolean) => {
+	const runFileImport = async (file: File, choice: RestoreChoice, dryRun: boolean) => {
+		const { mode, sections } = restoreOptions(choice);
+		if (dryRun) {
+			setRestoreMode(choice);
+			setFilePreview(null);
+		}
 		setBusy(dryRun ? "preview-file" : "apply-file");
 		setError(null);
 		setNotice(null);
@@ -243,11 +293,12 @@ export function BackupsAndMigrationSection() {
 			if (file.size > 64 * 1024 * 1024) {
 				const { id, partCount } = await stageArchive(file);
 				request = { method: "POST", headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({ archiveTransferId: id, partCount, mode, dryRun }) };
+					body: JSON.stringify({ archiveTransferId: id, partCount, mode, dryRun, sections }) };
 			} else {
 				const form = new FormData();
 				form.append("file", file);
 				form.append("mode", mode);
+				for (const section of sections ?? []) form.append("sections", section);
 				form.append("dryRun", dryRun ? "true" : "false");
 				request = { method: "POST", body: form };
 			}
@@ -278,7 +329,7 @@ export function BackupsAndMigrationSection() {
 		setSelectedFile(file);
 		setFilePreview(null);
 		if (!file) return;
-		await runFileImport(file, restoreMode, true);
+		await runFileImport(file, "merge", true);
 	};
 
 	const runLocalMigration = async (dryRun: boolean) => {
@@ -526,44 +577,16 @@ export function BackupsAndMigrationSection() {
 				</div>
 			)}
 
-			{selectedFile && filePreview && (
+			{selectedFile && (
 				<div data-testid="backup-file-preview" className="my-2 rounded-md border border-border bg-muted/30 p-3 text-xs">
-					<div className="font-medium text-foreground">Ready to import: {selectedFile.name}</div>
-					<div className="mt-1 text-muted-foreground">
-						Archive contains: {formatCounts(filePreview.counts)}
-					</div>
-					{filePreview.warnings.length > 0 && <ul className="mt-1 list-inside list-disc text-muted-foreground">{filePreview.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul>}
-					<div className="mt-2 flex flex-wrap items-center gap-3">
-						<label className="flex cursor-pointer items-center gap-1.5">
-							<input
-								type="radio"
-								name="backup-restore-mode"
-								checked={restoreMode === "merge"}
-								onChange={() => {
-									setRestoreMode("merge");
-									void runFileImport(selectedFile, "merge", true);
-								}}
-							/>
-							<span>Merge safely (keep newer existing chats)</span>
-						</label>
-						<label className="flex cursor-pointer items-center gap-1.5">
-							<input
-								type="radio"
-								name="backup-restore-mode"
-								checked={restoreMode === "replace"}
-								onChange={() => {
-									setRestoreMode("replace");
-									void runFileImport(selectedFile, "replace", true);
-								}}
-							/>
-							<span>Full replace (exact restore)</span>
-						</label>
-					</div>
+					<div className="font-medium text-foreground">{selectedFile.name}</div>
+					<RestorePicker choice={restoreMode} disabled={!!busy} preview={filePreview}
+						onChange={choice => void runFileImport(selectedFile, choice, true)} />
 					<div className="mt-2.5 flex items-center gap-2">
 						<Button
 							type="button"
 							size="xs"
-							disabled={busy !== null}
+							disabled={busy !== null || !filePreview}
 							data-testid="backup-file-apply"
 							className="min-h-11 px-3"
 							onClick={() => void runFileImport(selectedFile, restoreMode, false)}
@@ -608,6 +631,8 @@ export function BackupsAndMigrationSection() {
 									{formatCounts(snap.counts)} · {formatBytes(snap.sizeBytes)}{snap.includesLibrary === false ? " · Library excluded" : ""}
 								</div>
 							</div>
+							{confirmRestoreId === snap.id && <RestorePicker choice={snapshotChoice} preview={snapshotPreview}
+								disabled={!!busy} onChange={choice => void handleRestoreSnapshot(snap.id, choice, true)} />}
 							<div className="flex flex-wrap items-center gap-1.5">
 								<a
 									href={`/api/backups/${encodeURIComponent(snap.id)}`}
@@ -622,12 +647,12 @@ export function BackupsAndMigrationSection() {
 										<Button
 											type="button"
 											size="xs"
-											disabled={busy !== null}
+											disabled={busy !== null || !snapshotPreview}
 											data-testid={`backup-confirm-restore-${snap.id}`}
 											className="min-h-9 px-2.5"
-											onClick={() => void handleRestoreSnapshot(snap.id)}
+											onClick={() => void handleRestoreSnapshot(snap.id, snapshotChoice, false)}
 										>
-											{busy === `restore:${snap.id}` ? "Restoring…" : "Confirm restore"}
+											{busy === `restore:${snap.id}` ? (snapshotPreview ? "Restoring…" : "Checking…") : snapshotChoice === "replace" ? "Confirm restore" : "Confirm merge"}
 										</Button>
 										<Button
 											type="button"
@@ -650,7 +675,7 @@ export function BackupsAndMigrationSection() {
 										className="min-h-9 px-2.5"
 										onClick={() => {
 											setDeleting(null);
-											setConfirmRestoreId(snap.id);
+											void handleRestoreSnapshot(snap.id, "replace", true);
 										}}
 									>
 										<RotateCcwIcon className="mr-1 size-3" aria-hidden />

@@ -23,6 +23,8 @@ import { collectAttachmentIdsFromValue, readAttachmentMeta, resolveAttachmentFil
 import { isAttachmentSha256, parseAttachmentMetaRecord } from "../core/contracts/attachments.ts";
 import {
 	isValidBackupId,
+	parseBackupSections,
+	type BackupSection,
 	type BackupCounts,
 	type BackupImportPreview,
 	type BackupReason,
@@ -137,6 +139,7 @@ import {
 	libraryRootDir,
 	LibraryValidationError,
 	planLibraryRestore,
+	readLibraryUsage,
 	readLibraryTransfer,
 	resolveLibraryQuotaBytes,
 	withPinnedLibraryTransfer,
@@ -2222,8 +2225,8 @@ function verifyDryRunMergedAttachmentsResolvable(
 	}
 }
 
-function computeRestoredCounts(stagedDbPath: string, dataEntries: readonly StagedTarEntryMeta[]): BackupCounts {
-	const dbCounts = readDbCountsReadOnly(stagedDbPath);
+function computeRestoredCounts(stagedDbPath: string, dataEntries: readonly StagedTarEntryMeta[], learning = true): BackupCounts {
+	const dbCounts = learning ? readDbCountsReadOnly(stagedDbPath) : emptyCounts();
 	const { counts, addEntry } = createV2FileCounter(dbCounts);
 	for (const entry of dataEntries) {
 		if (
@@ -2237,7 +2240,7 @@ function computeRestoredCounts(stagedDbPath: string, dataEntries: readonly Stage
 			addEntry(entry.path, entry.size);
 		}
 	}
-	counts.coreBytes = (counts.coreBytes ?? 0) + fs.statSync(/* turbopackIgnore: true */ stagedDbPath).size;
+	if (learning) counts.coreBytes = (counts.coreBytes ?? 0) + fs.statSync(/* turbopackIgnore: true */ stagedDbPath).size;
 	return counts;
 }
 
@@ -4444,6 +4447,7 @@ function assertDryRunProfileAccess(targetDir: string): void {
  *   `recoverInterruptedBackupRestoreV2()` (zero half-imported DB rows or files).
  */
 export async function restoreFromArchiveSourceV2Async(options: {
+	sections?: BackupSection[];
 	source: string | Buffer;
 	targetDir?: string;
 	mode: BackupRestoreMode;
@@ -4473,6 +4477,10 @@ export async function restoreFromArchiveSourceV2Async(options: {
 	/** Test-only fault-injection seam fired right after all files are swapped and BEFORE journal commit. */
 	onBeforeCommitForTest?: () => void;
 }): Promise<BackupImportPreview> {
+	const sections = parseBackupSections(options.sections);
+	if (sections && options.mode !== "merge") throw new TypeError("Selective restore requires merge mode.");
+	const learning = !sections || sections.includes("learning");
+	const wholeLibrary = !sections || sections.includes("library");
 	const targetDir = path.resolve(/* turbopackIgnore: true */ options.targetDir ?? PATHS.data);
 
 	if (!options.dryRun) {
@@ -4537,12 +4545,19 @@ export async function restoreFromArchiveSourceV2Async(options: {
 			}
 			if (!options.dryRun) assertNoActiveWorkForRestore(targetDir);
 
-			const { formatVersion, dataEntries, warnings } = validateStagedArchiveForV2Restore(staged);
+			const { formatVersion, dataEntries: allEntries, warnings } = validateStagedArchiveForV2Restore(staged);
+			// Validate the full archive first. Use the same selection for preview and the journaled merge.
+			const dataEntries = sections ? allEntries.filter(({ path }) => {
+				if (path.startsWith("library/")) return wholeLibrary || learning;
+				if (/^(prompts|themes)\//.test(path)) return sections.includes("templates");
+				return learning && (path === APP_DB_ARCHIVE_PATH || /^(attachments|graph|core-plugin-data)\//.test(path));
+			}) : allEntries;
 			const libraryEntries = new Map(
 				dataEntries.filter((e) => e.path.startsWith("library/")).map((e) => [e.path, e.diskPath]),
 			);
 			const hasLibrary = libraryEntries.has(LIBRARY_ARCHIVE_CATALOG);
-			if (!hasLibrary) {
+			if (sections?.includes("library") && !hasLibrary) throw new Error("This archive excludes Study Library.");
+			if (!hasLibrary && !sections) {
 				warnings.push("This backup excludes Study Library. The current Library will be kept.");
 			}
 
@@ -4567,7 +4582,19 @@ export async function restoreFromArchiveSourceV2Async(options: {
 				});
 			}
 
-			const counts = computeRestoredCounts(stagedDbPath, dataEntries);
+			const counts = computeRestoredCounts(stagedDbPath, dataEntries, learning);
+			let requiredIds: Set<string> | undefined;
+			if (sections && learning) {
+				const db = new DatabaseSync(stagedDbPath, { readOnly: true });
+				try {
+					requiredIds = new Set(Object.keys(readLibraryUsage(stageDir, db)));
+				} finally {
+					db.close();
+				}
+				warnings.push("Learning data includes chats, progress, graph, cards, attachments and linked Study Library materials.");
+			}
+			const mergeLearning = (dest: string) => learning ? mergeSqliteDatabasesInStaging(dest, stagedDbPath)
+				: { chatsCreated: 0, chatsUpdated: 0, chatsSkipped: 0 };
 			const nowIso = new Date().toISOString();
 
 			let dryRunPreReadFiles: Map<string, ManagedItemFingerprint> | null = null;
@@ -4587,6 +4614,13 @@ export async function restoreFromArchiveSourceV2Async(options: {
 
 			const library = planLibraryRestore(libraryEntries, targetDir, options.mode, !options.dryRun, {
 				skipExcludedEntries: formatVersion === BACKUP_ARCHIVE_FORMAT_VERSION_V1,
+				requiredIds,
+				linkedOnly: !wholeLibrary,
+				onSelection(entries) {
+					counts.libraryFiles = entries.filter(e => e.kind === "file").length;
+					counts.libraryFolders = entries.length - counts.libraryFiles;
+					counts.libraryBytes = entries.reduce((sum, e) => sum + (e.sizeBytes ?? 0), 0);
+				},
 			});
 
 			// ─── MERGE MODE (atomic transactional SQLite + staged file merge with crash-safe journaled swap) ───
@@ -4607,7 +4641,7 @@ export async function restoreFromArchiveSourceV2Async(options: {
 					// hidden by an incoming overwrite. The snapshot above is private and read-only.
 					normalizeStandaloneSqliteSidecars(mergedDbPath);
 					verifyStagedSqliteDb(mergedDbPath);
-					const dbStats = mergeSqliteDatabasesInStaging(mergedDbPath, stagedDbPath);
+					const dbStats = mergeLearning(mergedDbPath);
 					const fileStats = prepareMergedFilesInStaging({
 						targetDir,
 						mergedOutDir,
@@ -4615,10 +4649,11 @@ export async function restoreFromArchiveSourceV2Async(options: {
 						libraryPlan: library,
 						dryRun: true,
 					});
-					verifyReferencedAttachmentsResolvable(stagedDbPath, stageDir, {
+					if (learning) verifyReferencedAttachmentsResolvable(stagedDbPath, stageDir, {
 						knownSha256ByRelPath: stagedSha256ByRelPath,
 					});
-					verifyDryRunMergedAttachmentsResolvable(mergedDbPath, targetDir, stageDir, stagedSha256ByRelPath);
+					if (learning) verifyDryRunMergedAttachmentsResolvable(mergedDbPath, targetDir, stageDir, stagedSha256ByRelPath);
+					else verifyReferencedAttachmentsResolvable(mergedDbPath, targetDir);
 					enforceMergedCoreCap({
 						mergedDbPath,
 						targetDir,
@@ -4659,7 +4694,7 @@ export async function restoreFromArchiveSourceV2Async(options: {
 				}
 
 				// Fail fast on incomplete/unresolvable incoming DB attachment references BEFORE taking safety backup.
-				verifyReferencedAttachmentsResolvable(stagedDbPath, stageDir, {
+				if (learning) verifyReferencedAttachmentsResolvable(stagedDbPath, stageDir, {
 					knownSha256ByRelPath: stagedSha256ByRelPath,
 				});
 
@@ -4689,7 +4724,7 @@ export async function restoreFromArchiveSourceV2Async(options: {
 				} else {
 					createEmptyStandaloneDb(mergedDbPath);
 				}
-				const dbStats = mergeSqliteDatabasesInStaging(mergedDbPath, stagedDbPath);
+				const dbStats = mergeLearning(mergedDbPath);
 				// Incoming staged DB is no longer needed after merge; reclaim up to 256 MiB before file staging & swap.
 				removeFileQuietly(stagedDbPath);
 				const fileStats = prepareMergedFilesInStaging({
@@ -4783,7 +4818,9 @@ export async function restoreFromArchiveSourceV2Async(options: {
 					}
 
 					let bytesWritten = fs.statSync(/* turbopackIgnore: true */ resolveAppDbPath(targetDir)).size;
+					if (sections && !wholeLibrary) bytesWritten += counts.libraryBytes ?? 0;
 					for (const e of dataEntries) {
+						if (sections && !wholeLibrary && e.path.startsWith("library/")) continue;
 						if (e.path !== APP_DB_ARCHIVE_PATH) bytesWritten += e.size;
 					}
 
@@ -5142,6 +5179,7 @@ export async function verifyAndRotateAutomaticBackup(dataDir: string, id: string
 }
 
 interface SnapshotRestoreOptions {
+	sections?: BackupSection[];
 	id: string;
 	mode?: BackupRestoreMode;
 	dryRun?: boolean;
@@ -5229,6 +5267,7 @@ async function restoreSnapshot(options: SnapshotRestoreOptions, onVerified?: () 
 				};
 				const preview = await restoreFromArchiveSourceV2Async({
 					source: selected.archivePath,
+					sections: options.sections,
 					targetDir: dataDir,
 					mode: options.mode ?? "replace",
 					dryRun: true,
@@ -5264,6 +5303,7 @@ async function restoreSnapshot(options: SnapshotRestoreOptions, onVerified?: () 
 		source: "",
 		targetDir: dataDir,
 		mode: options.mode ?? "replace",
+		sections: options.sections,
 		dryRun: false,
 		safetyReason: "pre-restore",
 		safetyLabel: `Auto safety backup before restoring ${options.id}`,
@@ -5286,6 +5326,7 @@ async function restoreSnapshot(options: SnapshotRestoreOptions, onVerified?: () 
  * through `restoreFromArchiveSourceV2Async`.
  */
 export async function importBackupArchiveV2Async(options: {
+	sections?: BackupSection[];
 	source: string | Buffer;
 	mode?: BackupRestoreMode;
 	dryRun?: boolean;
@@ -5304,6 +5345,7 @@ export async function importBackupArchiveV2Async(options: {
 	}
 	return restoreFromArchiveSourceV2Async({
 		source: options.source,
+		sections: options.sections,
 		targetDir: options.dataDir ?? PATHS.data,
 		mode: options.mode ?? "merge",
 		dryRun: options.dryRun ?? false,
@@ -5327,6 +5369,7 @@ export async function importBackupArchiveV2Async(options: {
  * buffering, zero pre-uploaded target attachments) and activates strictly via `restoreFromArchiveSourceV2Async`.
  */
 export async function importArchiveTransferV2Async(options: {
+	sections?: BackupSection[];
 	archiveTransferId: string;
 	partCount: number;
 	expectedArchiveSha256?: string;
@@ -5348,6 +5391,7 @@ export async function importArchiveTransferV2Async(options: {
 		source: "",
 		targetDir: dataDir,
 		mode: options.mode ?? "merge",
+		sections: options.sections,
 		dryRun: isDryRun,
 		safetyReason: options.reason ?? "pre-migration",
 		safetyLabel: "Auto safety backup before local-to-server migration",
