@@ -272,6 +272,15 @@ it("switches between direct choices, More budgets, custom duration and unlimited
 		await act(async () => click(dom.win, doc.getElementById("today-Suggestions")));
 		assert.match(doc.getElementById("today-panel")?.textContent ?? "", /No other suggestions for 37 minutes\./);
 
+		// Returning to a cached duration must survive a late response for a different duration.
+		for (const minutes of ["38", "37"]) {
+			await act(async () => click(dom.win, doc.querySelector('[data-testid="budget-more"]')));
+			const input = doc.querySelector<HTMLInputElement>('[data-testid="budget-custom-input"]')!;
+			await act(async () => setInput(dom.win, input, minutes));
+			await act(async () => click(dom.win, doc.querySelector('[data-testid="budget-custom-apply"]')));
+		}
+		await settle(dom.win, pending);
+		assert.equal(heroTitle(doc), snapshotFor(37).recommendationsByBudget["37"]![0]?.title);
 		// Invalid custom durations are rejected without changing the current budget.
 		await act(async () => click(dom.win, doc.querySelector('[data-testid="budget-more"]')));
 		for (const invalid of ["0", "1441", "1.5", ""]) {

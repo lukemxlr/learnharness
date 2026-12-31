@@ -186,7 +186,8 @@ export function DashboardPage({
 		setBudget(next);
 		setMoreBudgetsOpen(false);
 		setCustomBudgetError(null);
-		if (!Object.prototype.hasOwnProperty.call(snapshot.recommendationsByBudget, timeBudgetKey(next))) {
+		// An in-flight snapshot may replace the cached custom budget with a different one.
+		if (refreshing || !Object.prototype.hasOwnProperty.call(snapshot.recommendationsByBudget, timeBudgetKey(next))) {
 			void refresh(undefined, next);
 		}
 	}
