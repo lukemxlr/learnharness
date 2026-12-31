@@ -53,6 +53,7 @@ const DAILY_KEYS = new Set([
 	"subscriptionProviders",
 	"cliProviders",
 	"evicted",
+	"evictedIds",
 ]);
 
 const BILLING_KINDS = new Set<ModelBillingKind>(["api", "subscription", "cli", "local_or_unpriced"]);
@@ -133,9 +134,11 @@ function isStrictDailyCounter(raw: unknown): raw is DailyBackgroundCounter {
 	) {
 		return false;
 	}
+	if (r.calls < r.unpricedCalls + r.subscriptionCalls + r.cliCalls) return false;
 	if (r.subscriptionProviders !== undefined && !isStringArray(r.subscriptionProviders)) return false;
 	if (r.cliProviders !== undefined && !isStringArray(r.cliProviders)) return false;
 	if (r.evicted !== undefined && !isStrictEvictedMap(r.evicted)) return false;
+	if (r.evictedIds !== undefined && !isStringArray(r.evictedIds)) return false;
 	return true;
 }
 
@@ -147,10 +150,16 @@ export function isValidBackgroundUsagePayload(raw: unknown): boolean {
 	}
 	if (r.version !== 1 || !Array.isArray(r.entries)) return false;
 	if (!r.entries.every((item) => isStrictBackgroundUsageEntry(item))) return false;
+	const retainedCountsByDay = new Map<string, number>();
+	for (const item of r.entries as BackgroundUsageLedgerEntry[]) {
+		retainedCountsByDay.set(item.day, (retainedCountsByDay.get(item.day) ?? 0) + 1);
+	}
 	if (r.daily !== undefined) {
 		if (!r.daily || typeof r.daily !== "object" || Array.isArray(r.daily)) return false;
 		for (const [day, counter] of Object.entries(r.daily as Record<string, unknown>)) {
 			if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !isStrictDailyCounter(counter)) return false;
+			const retainedCount = retainedCountsByDay.get(day) ?? 0;
+			if (counter.calls < retainedCount) return false;
 		}
 	}
 	return true;
@@ -187,13 +196,28 @@ function cloneEvictedMap(
 	return out;
 }
 
-function cloneDailyCounter(counter: DailyBackgroundCounter): DailyBackgroundCounter {
-	const evicted = cloneEvictedMap(counter.evicted);
+function cloneDailyCounter(
+	counter: DailyBackgroundCounter & { evictedIds?: readonly string[] },
+): DailyBackgroundCounter {
+	const evicted = cloneEvictedMap(counter.evicted) ?? {};
+	// Backward-compatible migration for v1 payloads written with legacy `evictedIds: string[]`.
+	if (Array.isArray(counter.evictedIds)) {
+		for (const id of counter.evictedIds) {
+			if (typeof id === "string" && id.trim() && !Object.prototype.hasOwnProperty.call(evicted, id)) {
+				evicted[id] = { billing: "local_or_unpriced" };
+			}
+		}
+	}
+	const hasEvicted = Object.keys(evicted).length > 0;
 	return {
-		...counter,
+		calls: counter.calls,
+		knownApiUsd: counter.knownApiUsd,
+		unpricedCalls: counter.unpricedCalls,
+		subscriptionCalls: counter.subscriptionCalls,
+		cliCalls: counter.cliCalls,
 		...(counter.subscriptionProviders ? { subscriptionProviders: [...counter.subscriptionProviders] } : {}),
 		...(counter.cliProviders ? { cliProviders: [...counter.cliProviders] } : {}),
-		...(evicted ? { evicted } : {}),
+		...(hasEvicted ? { evicted } : {}),
 	};
 }
 
@@ -503,8 +527,16 @@ export function mergeBackgroundUsageStates(
 	for (const day of allDays) {
 		const localEntries = localByDay.get(day) ?? [];
 		const incomingEntries = incomingByDay.get(day) ?? [];
-		const a = local.daily[day] ?? (localEntries.length ? sumEntriesDelta(localEntries, summarizeEntry) : undefined);
-		const b = incoming.daily[day] ?? (incomingEntries.length ? sumEntriesDelta(incomingEntries, summarizeEntry) : undefined);
+		const a = local.daily[day]
+			? cloneDailyCounter(local.daily[day]!)
+			: localEntries.length
+				? sumEntriesDelta(localEntries, summarizeEntry)
+				: undefined;
+		const b = incoming.daily[day]
+			? cloneDailyCounter(incoming.daily[day]!)
+			: incomingEntries.length
+				? sumEntriesDelta(incomingEntries, summarizeEntry)
+				: undefined;
 
 		const mergedEvicted: Record<string, EvictedBackgroundEntrySummary> = {
 			...(cloneEvictedMap(a?.evicted) ?? {}),

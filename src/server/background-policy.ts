@@ -352,56 +352,55 @@ export function recordBackgroundUsage(
 }
 
 function foldTodayFromState(state: StoredBackgroundUsageState, day: string): TodayBackgroundUsage {
+	const entries = state.entries.filter((e) => e.day === day);
+	let entryCalls = 0;
+	let entryKnownApiUsd = 0;
+	let entryUnpricedCalls = 0;
+	let entrySubscriptionCalls = 0;
+	const entrySubProviders = new Set<string>();
+	let entryCliCalls = 0;
+	const entryCliProviders = new Set<string>();
+
+	for (const entry of entries) {
+		entryCalls += 1;
+		const price = entryPrice(entry);
+		const billing = classifyModelBilling(entry.model, price !== null);
+		if (billing === "api" && price !== null) {
+			entryKnownApiUsd = Math.round((entryKnownApiUsd + price) * 1e8) / 1e8;
+		} else if (billing === "subscription") {
+			entrySubscriptionCalls += 1;
+			for (const label of subscriptionLabels([entry.model])) entrySubProviders.add(label);
+		} else if (billing === "cli") {
+			entryCliCalls += 1;
+			entryCliProviders.add(cliLabelFor(entry.model));
+		} else {
+			entryUnpricedCalls += 1;
+		}
+	}
+
 	const durable = state.daily[day];
 	if (durable) {
 		return applyUnflushedDelta({
 			day,
-			calls: durable.calls,
-			knownApiUsd: durable.knownApiUsd,
-			unpricedCalls: durable.unpricedCalls,
-			subscriptionCalls: durable.subscriptionCalls,
-			subscriptionProviders: [...(durable.subscriptionProviders ?? [])],
-			cliCalls: durable.cliCalls,
-			cliProviders: [...(durable.cliProviders ?? [])],
+			calls: Math.max(durable.calls, entryCalls),
+			knownApiUsd: Math.max(durable.knownApiUsd, entryKnownApiUsd),
+			unpricedCalls: Math.max(durable.unpricedCalls, entryUnpricedCalls),
+			subscriptionCalls: Math.max(durable.subscriptionCalls, entrySubscriptionCalls),
+			subscriptionProviders: [...new Set([...(durable.subscriptionProviders ?? []), ...entrySubProviders])],
+			cliCalls: Math.max(durable.cliCalls, entryCliCalls),
+			cliProviders: [...new Set([...(durable.cliProviders ?? []), ...entryCliProviders])],
 		});
-	}
-
-	// Legacy fallback when daily counter map is absent (e.g. pre-daily backup entries).
-	const entries = state.entries.filter((e) => e.day === day);
-	let calls = 0;
-	let knownApiUsd = 0;
-	let unpricedCalls = 0;
-	let subscriptionCalls = 0;
-	const subscriptionProviders = new Set<string>();
-	let cliCalls = 0;
-	const cliProviders = new Set<string>();
-
-	for (const entry of entries) {
-		calls += 1;
-		const price = entryPrice(entry);
-		const billing = classifyModelBilling(entry.model, price !== null);
-		if (billing === "api" && price !== null) {
-			knownApiUsd += price;
-		} else if (billing === "subscription") {
-			subscriptionCalls += 1;
-			for (const label of subscriptionLabels([entry.model])) subscriptionProviders.add(label);
-		} else if (billing === "cli") {
-			cliCalls += 1;
-			cliProviders.add(cliLabelFor(entry.model));
-		} else {
-			unpricedCalls += 1;
-		}
 	}
 
 	return applyUnflushedDelta({
 		day,
-		calls,
-		knownApiUsd,
-		unpricedCalls,
-		subscriptionCalls,
-		subscriptionProviders: [...subscriptionProviders],
-		cliCalls,
-		cliProviders: [...cliProviders],
+		calls: entryCalls,
+		knownApiUsd: entryKnownApiUsd,
+		unpricedCalls: entryUnpricedCalls,
+		subscriptionCalls: entrySubscriptionCalls,
+		subscriptionProviders: [...entrySubProviders],
+		cliCalls: entryCliCalls,
+		cliProviders: [...entryCliProviders],
 	});
 }
 

@@ -1336,6 +1336,65 @@ describe("C05 · models, background tasks, fallbacks, limits & usage", () => {
 		const afterLegacyAppend = readTodayBackgroundUsage();
 		assert.equal(afterLegacyAppend.calls, 41, "first append to a 40-entry legacy ledger must produce 41, not 1");
 		assert.equal(afterLegacyAppend.knownApiUsd, Math.round(unitUsd * 41 * 1e8) / 1e8);
+
+		// Backward compatibility: v1 payload with legacy `evictedIds` string array stays valid, readable, and idempotent!
+		clearLedger();
+		const legacyEvictedIdsPayload = {
+			version: 1,
+			entries: newerEntries.map((e) => ({ ...e, day: todayDay, at: nowIso })),
+			daily: {
+				[todayDay]: {
+					calls: 540,
+					knownApiUsd: Math.round(unitUsd * 540 * 1e8) / 1e8,
+					unpricedCalls: 0,
+					subscriptionCalls: 0,
+					cliCalls: 0,
+					evictedIds: olderEntries.map((e) => e.id),
+				},
+			},
+		};
+		assert.equal(isValidBackgroundUsagePayload(legacyEvictedIdsPayload), true, "legacy evictedIds v1 payload must validate");
+		withAppTransaction((db) => {
+			db.prepare(
+				"INSERT INTO kv_state (key, updated_at, payload_json) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET payload_json = excluded.payload_json",
+			).run(BACKGROUND_USAGE_KV_KEY, nowIso, JSON.stringify(legacyEvictedIdsPayload));
+		});
+		assert.equal(readTodayBackgroundUsage().calls, 540);
+		recordBackgroundUsage({
+			role: "researcher",
+			category: "research",
+			model: "openai:gpt-4o-mini",
+			automatic: true,
+			inputTokens: 1000,
+			outputTokens: 500,
+		});
+		assert.equal(readTodayBackgroundUsage().calls, 541, "append onto legacy evictedIds ledger must preserve totals and increment to 541");
+
+		// Inconsistent daily counter (0 calls alongside 40 retained same-day entries) must fail validation and fail closed!
+		const inconsistentPayload = {
+			version: 1,
+			entries: legacyEntries,
+			daily: {
+				[todayDay]: { calls: 0, knownApiUsd: 0, unpricedCalls: 0, subscriptionCalls: 0, cliCalls: 0 },
+			},
+		};
+		assert.equal(isValidBackgroundUsagePayload(inconsistentPayload), false, "daily.calls < retained entry count must fail validation");
+		withAppTransaction((db) => {
+			db.prepare(
+				"INSERT INTO kv_state (key, updated_at, payload_json) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET payload_json = excluded.payload_json",
+			).run(BACKGROUND_USAGE_KV_KEY, nowIso, JSON.stringify(inconsistentPayload));
+		});
+		const curSettings = stores.settingsStore.readSettings()!;
+		stores.settingsStore.writeSettings({
+			...curSettings,
+			agent: { ...curSettings.agent, backgroundPolicy: { dailyCallLimit: 50 } },
+		});
+		assert.throws(
+			() => createGuardedBackgroundEngine("researcher", { automatic: true }),
+			(err: unknown) => err instanceof BackgroundPolicyBlockedError && err.code === "ledger_unavailable",
+			"inconsistent daily counter must fail closed during quota enforcement",
+		);
+		assert.equal(readTodayBackgroundUsage().calls, 40, "permissive read must reconcile daily counter against retained entries");
 	});
 
 	it("P2 re-review: usage overview counts individual conversation steps and discloses truncated background history", () => {
