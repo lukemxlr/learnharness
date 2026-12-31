@@ -82,7 +82,7 @@ describe("M0-01: SQLite connection manager, schema v1, transactions, and snapsho
 		assert.equal(synchronous, 2, "PRAGMA synchronous must be FULL (2)");
 		assert.equal(busyTimeout, 5000);
 		assert.equal(userVersion, CURRENT_DB_SCHEMA_VERSION);
-		assert.equal(CURRENT_DB_SCHEMA_VERSION, 1);
+		assert.equal(CURRENT_DB_SCHEMA_VERSION, 2);
 
 		const tables = (
 			db1.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all() as Array<{
@@ -93,6 +93,7 @@ describe("M0-01: SQLite connection manager, schema v1, transactions, and snapsho
 			.sort();
 
 		assert.deepEqual(tables, [
+			"background_usage_events",
 			"chat_image_snapshots",
 			"chat_messages",
 			"chats",
@@ -107,6 +108,39 @@ describe("M0-01: SQLite connection manager, schema v1, transactions, and snapsho
 			"schema_meta",
 			"watchpoints",
 		]);
+	});
+
+	it("migrates an existing schema v1 database cleanly to v2 while preserving existing rows", () => {
+		const dir = makeTempDataDir("lh-m0-01-v1-to-v2-");
+		withAppTransaction((db) => {
+			db.prepare("INSERT INTO kv_state (key, updated_at, payload_json) VALUES (?, ?, ?)").run(
+				"test_v1_marker",
+				"2026-12-30T10:00:00.000Z",
+				JSON.stringify({ preserved: true }),
+			);
+		}, dir);
+		closeAppDb(dir);
+
+		const raw = new DatabaseSync(path.join(dir, "learnharness.db"));
+		try {
+			raw.exec("DROP TABLE background_usage_events;");
+			raw.exec("PRAGMA user_version = 1;");
+		} finally {
+			raw.close();
+		}
+
+		// Re-open through normal singleton path: must migrate v1 -> v2 atomically and keep v1 data intact.
+		const migrated = getAppDb(dir);
+		const version = (migrated.prepare("PRAGMA user_version").get() as { user_version: number }).user_version;
+		assert.equal(version, CURRENT_DB_SCHEMA_VERSION);
+		const hasTable = migrated
+			.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'background_usage_events'")
+			.get() as { ok?: number } | undefined;
+		assert.equal(hasTable?.ok, 1);
+		const marker = migrated
+			.prepare("SELECT payload_json FROM kv_state WHERE key = 'test_v1_marker'")
+			.get() as { payload_json: string } | undefined;
+		assert.deepEqual(JSON.parse(marker!.payload_json), { preserved: true });
 	});
 
 	it("refuses to open a database stamped with a newer schema version without mutating it", () => {

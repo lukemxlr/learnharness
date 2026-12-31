@@ -363,9 +363,9 @@ export function BackgroundPolicyPanel({
 								</p>
 							)}
 
-							{usage.backgroundHistory.truncated && (
+							{usage.backgroundHistory.includedEvents > 0 && (
 								<p className="text-[11px] text-muted-foreground" data-testid="usage-history-window-note">
-									Task &amp; model breakdowns include all saved chats plus the most recent {usage.backgroundHistory.includedEntries} background calls (older background runs beyond the {usage.backgroundHistory.maxEntries}-entry window still count in Today&apos;s durable totals).
+									Includes all saved chats plus {usage.backgroundHistory.includedEvents} background call(s) recorded in the last {usage.backgroundHistory.retentionDays} days.
 								</p>
 							)}
 

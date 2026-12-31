@@ -2,12 +2,13 @@ import type { DatabaseSync } from "node:sqlite";
 
 /**
  * Schema version for `learnharness.db` (tracked via SQLite `PRAGMA user_version`).
- * Version 1 covers strictly the 6 M0 core domains with zero M1–M5 feature leakage.
+ * - Version 1: 13 M0 core tables.
+ * - Version 2: adds normalized `background_usage_events` table (C05).
  */
-export const CURRENT_DB_SCHEMA_VERSION = 1;
+export const CURRENT_DB_SCHEMA_VERSION = 2;
 
-/** All 13 mandatory M0 schema v1 tables that must exist in a valid `learnharness.db`. */
-export const REQUIRED_APP_DB_TABLES = [
+/** All 13 mandatory M0 schema v1 tables. */
+export const REQUIRED_APP_DB_TABLES_V1 = [
 	"schema_meta",
 	"chats",
 	"chat_messages",
@@ -21,6 +22,12 @@ export const REQUIRED_APP_DB_TABLES = [
 	"goals",
 	"exam_simulations",
 	"kv_state",
+] as const;
+
+/** All 14 mandatory schema v2 tables that must exist in a current `learnharness.db`. */
+export const REQUIRED_APP_DB_TABLES = [
+	...REQUIRED_APP_DB_TABLES_V1,
+	"background_usage_events",
 ] as const;
 
 const SCHEMA_V1_DDL = `
@@ -165,13 +172,39 @@ CREATE TABLE IF NOT EXISTS kv_state (
 );
 `;
 
+const SCHEMA_V2_DDL = `
+CREATE TABLE IF NOT EXISTS background_usage_events (
+	id TEXT PRIMARY KEY,
+	at TEXT NOT NULL,
+	day TEXT NOT NULL,
+	role TEXT NOT NULL,
+	category TEXT NOT NULL,
+	model TEXT NOT NULL,
+	automatic INTEGER NOT NULL CHECK (automatic IN (0, 1)),
+	fallback_from TEXT,
+	outcome TEXT CHECK (outcome IS NULL OR outcome IN ('ok', 'error', 'aborted')),
+	billing TEXT NOT NULL CHECK (billing IN ('api', 'subscription', 'cli', 'local_or_unpriced')),
+	known_api_usd REAL NOT NULL DEFAULT 0 CHECK (known_api_usd >= 0),
+	provider_label TEXT,
+	input_tokens INTEGER CHECK (input_tokens IS NULL OR input_tokens >= 0),
+	output_tokens INTEGER CHECK (output_tokens IS NULL OR output_tokens >= 0),
+	cache_read_tokens INTEGER CHECK (cache_read_tokens IS NULL OR cache_read_tokens >= 0),
+	cache_write_tokens INTEGER CHECK (cache_write_tokens IS NULL OR cache_write_tokens >= 0),
+	cache_write_1h_tokens INTEGER CHECK (cache_write_1h_tokens IS NULL OR cache_write_1h_tokens >= 0),
+	reasoning_tokens INTEGER CHECK (reasoning_tokens IS NULL OR reasoning_tokens >= 0)
+);
+CREATE INDEX IF NOT EXISTS idx_bg_usage_day ON background_usage_events(day);
+CREATE INDEX IF NOT EXISTS idx_bg_usage_at ON background_usage_events(at DESC, id DESC);
+`;
+
 export function readDbSchemaVersion(db: DatabaseSync): number {
 	const row = db.prepare("PRAGMA user_version").get() as { user_version?: unknown } | undefined;
 	return typeof row?.user_version === "number" ? row.user_version : 0;
 }
 
-/** Verify that all 13 mandatory M0 tables exist in `db`; throws deterministically if any are missing. */
-export function assertAppDbTablesExist(db: DatabaseSync): void {
+/** Verify that all mandatory tables for `version` (1 or 2) exist in `db`; throws deterministically if any are missing. */
+export function assertAppDbTablesExistForVersion(db: DatabaseSync, version: number): void {
+	const required = version <= 1 ? REQUIRED_APP_DB_TABLES_V1 : REQUIRED_APP_DB_TABLES;
 	const rows = db
 		.prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
 		.all() as Array<{ name?: unknown }>;
@@ -179,7 +212,7 @@ export function assertAppDbTablesExist(db: DatabaseSync): void {
 	for (const row of rows) {
 		if (typeof row.name === "string") existing.add(row.name);
 	}
-	const missing = REQUIRED_APP_DB_TABLES.filter((table) => !existing.has(table));
+	const missing = required.filter((table) => !existing.has(table));
 	if (missing.length > 0) {
 		throw new Error(
 			`learnharness.db is missing required table(s): ${missing.join(", ")}. Refusing to open incomplete or corrupted database.`,
@@ -187,10 +220,15 @@ export function assertAppDbTablesExist(db: DatabaseSync): void {
 	}
 }
 
+/** Verify that all mandatory tables for the current schema exist in `db`. */
+export function assertAppDbTablesExist(db: DatabaseSync): void {
+	assertAppDbTablesExistForVersion(db, CURRENT_DB_SCHEMA_VERSION);
+}
+
 /**
  * Initialize or migrate `learnharness.db` to `CURRENT_DB_SCHEMA_VERSION`.
  * Refuses to open databases stamped with a newer schema version (downgrade protection)
- * and verifies that all 13 mandatory tables exist for existing databases.
+ * and verifies that all mandatory tables exist before and after migration.
  */
 export function ensureAppDbSchema(db: DatabaseSync): void {
 	const current = readDbSchemaVersion(db);
@@ -203,13 +241,20 @@ export function ensureAppDbSchema(db: DatabaseSync): void {
 		assertAppDbTablesExist(db);
 		return;
 	}
+	if (current === 1) {
+		// Fail closed if an existing v1 database is missing mandatory M0 tables before migrating.
+		assertAppDbTablesExistForVersion(db, 1);
+	}
 
 	db.exec("BEGIN IMMEDIATE;");
 	try {
 		if (current < 1) {
 			db.exec(SCHEMA_V1_DDL);
-			db.exec(`PRAGMA user_version = ${CURRENT_DB_SCHEMA_VERSION};`);
 		}
+		if (current < 2) {
+			db.exec(SCHEMA_V2_DDL);
+		}
+		db.exec(`PRAGMA user_version = ${CURRENT_DB_SCHEMA_VERSION};`);
 		db.exec("COMMIT;");
 	} catch (err) {
 		try {

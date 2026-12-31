@@ -177,7 +177,7 @@ for (const asset of [
 const bundleMetaPath = path.join(STANDALONE, "lh-bundle-meta.json");
 fs.writeFileSync(
 	bundleMetaPath,
-	`${JSON.stringify({ storageEngine: "sqlite", dbSchemaVersion: 1 }, null, "\t")}\n`,
+	`${JSON.stringify({ storageEngine: "sqlite", dbSchemaVersion: 2 }, null, "\t")}\n`,
 	"utf8",
 );
 

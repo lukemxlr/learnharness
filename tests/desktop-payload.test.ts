@@ -238,7 +238,7 @@ describe("desktop standalone payload", () => {
 			const metaPath = path.join(root, STANDALONE, "lh-bundle-meta.json");
 			assert.ok(fs.existsSync(metaPath), "expected lh-bundle-meta.json in standalone root");
 			const meta = JSON.parse(fs.readFileSync(metaPath, "utf8")) as Record<string, unknown>;
-			assert.deepEqual(meta, { storageEngine: "sqlite", dbSchemaVersion: 1 });
+			assert.deepEqual(meta, { storageEngine: "sqlite", dbSchemaVersion: 2 });
 		});
 	});
 

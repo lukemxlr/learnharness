@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { after, beforeEach, describe, it } from "node:test";
 import { normalizeContext, type Api, type AssistantMessage, type Model, type StreamFunction } from "@earendil-works/pi-ai";
 import { AssistantMessageEventStream } from "@earendil-works/pi-ai/utils/event-stream";
@@ -23,14 +24,19 @@ const { syncCustomProvider } = await import("../src/server/custom-provider.ts");
 const { closeAppDb, withAppTransaction } = await import("../src/store/sqlite/db.ts");
 const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
 const {
-	BACKGROUND_USAGE_KV_KEY,
-	isValidBackgroundUsagePayload,
-	mergeBackgroundUsageLedgers,
-	mergeBackgroundUsageStates,
-	readBackgroundUsageLedger,
+	BACKGROUND_USAGE_RETENTION_DAYS,
+	BACKGROUND_USAGE_TABLE,
+	insertBackgroundUsageEvent,
+	isValidBackgroundUsageEventRow,
+	mergeBackgroundUsageEvents,
+	readBackgroundUsageDaySummaryStrict,
+	readBackgroundUsageEvents,
+	validateBackgroundUsageEventsTable,
 } = await import("../src/store/sqlite/background-usage.ts");
+const { ensureAppDbSchema } = await import("../src/store/sqlite/schema.ts");
 const {
 	BackgroundPolicyBlockedError,
+	buildBackgroundUsageEvent,
 	buildModelUsageOverview,
 	createGuardedBackgroundEngine,
 	createGuardedSessionMaintenanceEngine,
@@ -38,7 +44,6 @@ const {
 	readTodayBackgroundUsage,
 	recordBackgroundUsage,
 	specSupportsVision,
-	summarizeBackgroundUsageEntry,
 } = await import("../src/server/background-policy.ts");
 const { VisionCapabilityRequiredError } = await import("../src/server/role-engine.ts");
 const {
@@ -91,7 +96,7 @@ function setupProviders(customImage = false) {
 
 function clearLedger() {
 	withAppTransaction((db) => {
-		db.prepare("DELETE FROM kv_state WHERE key = ?").run(BACKGROUND_USAGE_KV_KEY);
+		db.prepare(`DELETE FROM ${BACKGROUND_USAGE_TABLE}`).run();
 	});
 	const unflushed = (globalThis as Record<symbol, Map<string, unknown> | undefined>)[
 		Symbol.for("lh.background-policy.unflushedDeltas.v1")
@@ -335,7 +340,7 @@ describe("C05 · models, background tasks, fallbacks, limits & usage", () => {
 		assert.deepEqual(attempted, ["openai:gpt-4o-mini", "custom:local-text"]);
 		assert.equal(attempted.some((id) => id.startsWith("anthropic:")), false, "blocked provider must NEVER run");
 
-		const ledger = withAppTransaction((db) => readBackgroundUsageLedger(db));
+		const ledger = withAppTransaction((db) => readBackgroundUsageEvents(db));
 		assert.equal(ledger.length, 2, "admitted primary failure + successful fallback both count");
 		assert.equal(ledger[0]?.model, "openai:gpt-4o-mini");
 		assert.equal(ledger[0]?.outcome, "error");
@@ -456,46 +461,72 @@ describe("C05 · models, background tasks, fallbacks, limits & usage", () => {
 		assert.equal(localModel?.knownApiUsd, null);
 	});
 
-	it("validates and merges background usage ledgers cleanly for V2 backups", () => {
-		const a = {
+	it("validates background_usage_events rows strictly and merges via PRIMARY KEY id for V2 backups", () => {
+		const validRow = {
 			id: "e1",
 			at: "2026-12-30T10:00:00.000Z",
 			day: "2026-12-30",
 			role: "researcher",
-			category: "research" as const,
+			category: "research",
 			model: "openai:gpt-4o-mini",
-			automatic: true,
+			automatic: 1,
+			fallback_from: null,
+			outcome: "ok",
+			billing: "api",
+			known_api_usd: 0.00045,
+			provider_label: null,
+			input_tokens: 1000,
+			output_tokens: 500,
+			cache_read_tokens: null,
+			cache_write_tokens: null,
+			cache_write_1h_tokens: null,
+			reasoning_tokens: null,
 		};
-		const b = {
-			id: "e2",
-			at: "2026-12-30T11:00:00.000Z",
-			day: "2026-12-30",
-			role: "memoryCurator",
-			category: "memoryCurator" as const,
-			model: "custom:local-text",
-			fallbackFrom: "openai:gpt-4o-mini",
-			automatic: true,
-		};
-		assert.equal(isValidBackgroundUsagePayload({ version: 1, entries: [a, b] }), true);
-		assert.equal(isValidBackgroundUsagePayload({ version: 2, entries: [a] }), false);
-		assert.equal(isValidBackgroundUsagePayload({ version: 1, entries: [{ id: "" }] }), false);
-		// P3-11: malformed optional usage fields & invalid daily counters must fail validation
-		assert.equal(isValidBackgroundUsagePayload({ version: 1, entries: [{ ...a, inputTokens: -5 }] }), false);
-		assert.equal(isValidBackgroundUsagePayload({ version: 1, entries: [{ ...a, outputTokens: "100" }] }), false);
-		assert.equal(isValidBackgroundUsagePayload({ version: 1, entries: [{ ...a, extraKey: 1 }] }), false);
-		assert.equal(
-			isValidBackgroundUsagePayload({
-				version: 1,
-				entries: [a],
-				daily: { "2026-12-30": { calls: -1, knownApiUsd: 0, unpricedCalls: 0, subscriptionCalls: 0, cliCalls: 0 } },
-			}),
-			false,
-		);
-		const merged = mergeBackgroundUsageLedgers([a], [a, b]);
-		assert.deepEqual(
-			merged.map((e) => e.id),
-			["e1", "e2"],
-		);
+		assert.equal(isValidBackgroundUsageEventRow(validRow), true);
+		assert.equal(isValidBackgroundUsageEventRow({ ...validRow, id: "" }), false);
+		assert.equal(isValidBackgroundUsageEventRow({ ...validRow, input_tokens: -5 }), false);
+		assert.equal(isValidBackgroundUsageEventRow({ ...validRow, output_tokens: "100" }), false);
+		assert.equal(isValidBackgroundUsageEventRow({ ...validRow, billing: "subscription", known_api_usd: 0.01 }), false);
+		assert.equal(isValidBackgroundUsageEventRow({ ...validRow, outcome: "unknown" }), false);
+
+		const dbA = new DatabaseSync(":memory:");
+		const dbB = new DatabaseSync(":memory:");
+		try {
+			ensureAppDbSchema(dbA);
+			ensureAppDbSchema(dbB);
+			const e1 = buildBackgroundUsageEvent({
+				id: "e1",
+				at: "2026-12-30T10:00:00.000Z",
+				role: "researcher",
+				category: "research",
+				model: "openai:gpt-4o-mini",
+				automatic: true,
+				inputTokens: 1000,
+				outputTokens: 500,
+			});
+			const e2 = buildBackgroundUsageEvent({
+				id: "e2",
+				at: "2026-12-30T11:00:00.000Z",
+				role: "memoryCurator",
+				category: "memoryCurator",
+				model: "custom:local-text",
+				fallbackFrom: "openai:gpt-4o-mini",
+				automatic: true,
+			});
+			insertBackgroundUsageEvent(dbA, e1);
+			insertBackgroundUsageEvent(dbB, e1);
+			insertBackgroundUsageEvent(dbB, e2);
+			validateBackgroundUsageEventsTable(dbA);
+			validateBackgroundUsageEventsTable(dbB);
+			mergeBackgroundUsageEvents(dbA, dbB);
+			assert.deepEqual(
+				readBackgroundUsageEvents(dbA).map((e) => e.id),
+				["e1", "e2"],
+			);
+		} finally {
+			dbA.close();
+			dbB.close();
+		}
 	});
 
 	it("P1-1: revokes queued automatic extraction and records automatic=true in the ledger", async () => {
@@ -687,7 +718,7 @@ describe("C05 · models, background tasks, fallbacks, limits & usage", () => {
 		assert.equal(r2.stopReason, "error");
 		assert.match(r2.errorMessage ?? "", /limit/i);
 
-		// Durable daily counter exceeds 500-entry ring buffer cleanly
+		// All 505 background events are retained & counted directly in SQLite (no 500-entry truncation!)
 		clearLedger();
 		for (let i = 0; i < 505; i += 1) {
 			recordBackgroundUsage({
@@ -697,8 +728,8 @@ describe("C05 · models, background tasks, fallbacks, limits & usage", () => {
 				automatic: true,
 			});
 		}
-		const ledger = withAppTransaction((db) => readBackgroundUsageLedger(db));
-		assert.equal(ledger.length, 500);
+		const ledger = withAppTransaction((db) => readBackgroundUsageEvents(db));
+		assert.equal(ledger.length, 505);
 		assert.equal(readTodayBackgroundUsage().calls, 505);
 		stores.settingsStore.writeSettings({
 			...current,
@@ -1014,7 +1045,7 @@ describe("C05 · models, background tasks, fallbacks, limits & usage", () => {
 			hooks.onAssistantMessageEnd({ ...okMessage(agModel, "", 120, 40), stopReason: "error", errorMessage: "unsynchronized" });
 			assert.equal(readTodayBackgroundUsage().calls, 3);
 
-			const ledger = withAppTransaction((db) => readBackgroundUsageLedger(db));
+			const ledger = withAppTransaction((db) => readBackgroundUsageEvents(db));
 			assert.deepEqual(
 				ledger.map((e) => e.outcome),
 				["ok", "aborted", "error"],
@@ -1030,7 +1061,7 @@ describe("C05 · models, background tasks, fallbacks, limits & usage", () => {
 			// Subsequent abort during local tool execution emits assistant termination without a second dispatch
 			hooks.onAssistantMessageEnd({ ...okMessage(agModel, "", 0, 0), stopReason: "aborted" });
 			assert.equal(readTodayBackgroundUsage().calls, 4, "abort during tool execution must not double-count");
-			const ledgerAfterToolAbort = withAppTransaction((db) => readBackgroundUsageLedger(db));
+			const ledgerAfterToolAbort = withAppTransaction((db) => readBackgroundUsageEvents(db));
 			assert.deepEqual(
 				ledgerAfterToolAbort.map((e) => e.outcome),
 				["ok", "aborted", "error", "ok"],
@@ -1097,22 +1128,22 @@ describe("C05 · models, background tasks, fallbacks, limits & usage", () => {
 		assert.match(r2.errorMessage ?? "", /budget/i);
 	});
 
-	it("P1 re-review: fails closed on SQLite ledger read errors and retains admitted calls across transient write errors", () => {
+	it("P1 re-review: fails closed on SQLite ledger read/corrupt-row errors and retains admitted calls across transient write errors", () => {
 		const current = stores.settingsStore.readSettings()!;
 		stores.settingsStore.writeSettings({
 			...current,
 			agent: { ...current.agent, backgroundPolicy: { dailyCallLimit: 5 } },
 		});
 
-		// Temporarily hide kv_state so both read and write hit real SQLite failures
+		// Temporarily hide background_usage_events so both read and write hit real SQLite failures
 		withAppTransaction((db) => {
-			db.exec("ALTER TABLE kv_state RENAME TO kv_state_hidden_c05");
+			db.exec(`ALTER TABLE ${BACKGROUND_USAGE_TABLE} RENAME TO background_usage_events_hidden_c05`);
 		});
 		try {
 			assert.throws(
 				() => createGuardedBackgroundEngine("researcher", { automatic: true }),
 				(err: unknown) => err instanceof BackgroundPolicyBlockedError && err.code === "ledger_unavailable",
-				"quota enforcement must fail closed when usage ledger cannot be read",
+				"quota enforcement must fail closed when usage table cannot be read",
 			);
 
 			// Admitted write during transient SQLite outage must NOT vanish from daily limits
@@ -1126,7 +1157,7 @@ describe("C05 · models, background tasks, fallbacks, limits & usage", () => {
 			});
 		} finally {
 			withAppTransaction((db) => {
-				db.exec("ALTER TABLE kv_state_hidden_c05 RENAME TO kv_state");
+				db.exec(`ALTER TABLE background_usage_events_hidden_c05 RENAME TO ${BACKGROUND_USAGE_TABLE}`);
 			});
 		}
 
@@ -1134,198 +1165,32 @@ describe("C05 · models, background tasks, fallbacks, limits & usage", () => {
 		assert.equal(today.calls, 1, "admitted call during transient SQLite write error must stay counted");
 		assert.ok(today.knownApiUsd > 0, "admitted API spend during transient write error must stay counted");
 
-		// Malformed JSON stored in kv_state['background_usage_ledger'] must also fail closed under active limits!
-		withAppTransaction((db) => {
-			db.prepare(
-				"INSERT INTO kv_state (key, updated_at, payload_json) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET payload_json = excluded.payload_json",
-			).run(BACKGROUND_USAGE_KV_KEY, new Date().toISOString(), "{not valid json!!!");
-		});
-		assert.throws(
-			() => createGuardedBackgroundEngine("researcher", { automatic: true }),
-			(err: unknown) => err instanceof BackgroundPolicyBlockedError && err.code === "ledger_unavailable",
-			"corrupt persisted usage JSON must fail closed instead of returning empty usage",
-		);
-		withAppTransaction((db) => {
-			db.prepare(
-				"INSERT INTO kv_state (key, updated_at, payload_json) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET payload_json = excluded.payload_json",
-			).run(BACKGROUND_USAGE_KV_KEY, new Date().toISOString(), JSON.stringify({ version: 1, entries: [{ bad: true }] }));
-		});
-		assert.throws(
-			() => createGuardedBackgroundEngine("researcher", { automatic: true }),
-			(err: unknown) => err instanceof BackgroundPolicyBlockedError && err.code === "ledger_unavailable",
-			"schema-invalid persisted usage payload must fail closed",
-		);
+		// A tampered/corrupt row in background_usage_events (e.g. non-zero USD on subscription) must fail closed!
+		const tamperDb = new DatabaseSync(":memory:");
+		try {
+			tamperDb.exec(`
+				CREATE TABLE ${BACKGROUND_USAGE_TABLE} (
+					id TEXT PRIMARY KEY, at TEXT, day TEXT, role TEXT, category TEXT, model TEXT,
+					automatic INTEGER, fallback_from TEXT, outcome TEXT, billing TEXT,
+					known_api_usd REAL, provider_label TEXT,
+					input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER,
+					cache_write_tokens INTEGER, cache_write_1h_tokens INTEGER, reasoning_tokens INTEGER
+				);
+				INSERT INTO ${BACKGROUND_USAGE_TABLE} (id, at, day, role, category, model, automatic, billing, known_api_usd)
+				VALUES ('bad-1', '2026-12-30T10:00:00.000Z', '2026-12-30', 'researcher', 'research', 'chatgpt:gpt-5', 1, 'subscription', 9.99);
+			`);
+			assert.throws(() => readBackgroundUsageDaySummaryStrict(tamperDb, "2026-12-30"), /Corrupt row/i);
+			assert.throws(() => validateBackgroundUsageEventsTable(tamperDb), /Invalid row/i);
+		} finally {
+			tamperDb.close();
+		}
 	});
 
-	it("P2 re-review: merges disjoint same-day backup ledgers without undercounting and remains idempotent", () => {
+	it("P2 re-review: SQLite table merges disjoint, large (>500), partial-overlap, and v1 backups exactly and idempotently", () => {
 		const day = "2026-12-30";
-		const mkEntry = (id: string) => ({
-			id,
+		const sampleApi = buildBackgroundUsageEvent({
+			id: "sample",
 			at: `${day}T10:00:00.000Z`,
-			day,
-			role: "researcher",
-			category: "research" as const,
-			model: "openai:gpt-4o-mini",
-			automatic: true,
-			inputTokens: 1000,
-			outputTokens: 500,
-		});
-		const localEntries = Array.from({ length: 60 }, (_, i) => mkEntry(`local-${i}`));
-		const incomingEntries = Array.from({ length: 40 }, (_, i) => mkEntry(`inc-${i}`));
-		const unitUsd = summarizeBackgroundUsageEntry(localEntries[0]!).knownApiUsd;
-
-		const localState = {
-			entries: localEntries,
-			daily: {
-				[day]: {
-					calls: 60,
-					knownApiUsd: Math.round(unitUsd * 60 * 1e8) / 1e8,
-					unpricedCalls: 0,
-					subscriptionCalls: 0,
-					cliCalls: 0,
-				},
-			},
-		};
-		const incomingState = {
-			entries: incomingEntries,
-			daily: {
-				[day]: {
-					calls: 40,
-					knownApiUsd: Math.round(unitUsd * 40 * 1e8) / 1e8,
-					unpricedCalls: 0,
-					subscriptionCalls: 0,
-					cliCalls: 0,
-				},
-			},
-		};
-
-		const merged = mergeBackgroundUsageStates(localState, incomingState, summarizeBackgroundUsageEntry);
-		assert.equal(merged.entries.length, 100);
-		assert.equal(merged.daily[day]?.calls, 100, "disjoint 60 + 40 same-day calls must merge to 100");
-		assert.equal(merged.daily[day]?.knownApiUsd, Math.round(unitUsd * 100 * 1e8) / 1e8);
-
-		// Re-merging identical incoming state must remain idempotent (still 100, never 140)
-		const mergedAgain = mergeBackgroundUsageStates(merged, incomingState, summarizeBackgroundUsageEntry);
-		assert.equal(mergedAgain.daily[day]?.calls, 100);
-
-		// Post-truncation idempotency: importing 40 older same-day entries into 500 newer entries repeatedly
-		// must stay 540 -> 540 -> 540 (never 540 -> 580 -> 620)
-		const olderEntries = Array.from({ length: 40 }, (_, i) => ({
-			...mkEntry(`old-${i}`),
-			at: `${day}T08:${String(i).padStart(2, "0")}:00.000Z`,
-		}));
-		const newerEntries = Array.from({ length: 500 }, (_, i) => ({
-			...mkEntry(`new-${i}`),
-			at: `${day}T12:${String(Math.floor(i / 60)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}.000Z`,
-		}));
-		const base500 = {
-			entries: newerEntries,
-			daily: {
-				[day]: {
-					calls: 500,
-					knownApiUsd: Math.round(unitUsd * 500 * 1e8) / 1e8,
-					unpricedCalls: 0,
-					subscriptionCalls: 0,
-					cliCalls: 0,
-				},
-			},
-		};
-		const oldBackup40 = {
-			entries: olderEntries,
-			daily: {
-				[day]: {
-					calls: 40,
-					knownApiUsd: Math.round(unitUsd * 40 * 1e8) / 1e8,
-					unpricedCalls: 0,
-					subscriptionCalls: 0,
-					cliCalls: 0,
-				},
-			},
-		};
-		const import1 = mergeBackgroundUsageStates(base500, oldBackup40, summarizeBackgroundUsageEntry);
-		assert.equal(import1.entries.length, 500);
-		assert.equal(import1.daily[day]?.calls, 540);
-		assert.equal(isValidBackgroundUsagePayload(import1), true, "evictedIds must pass strict V2 backup validation");
-
-		const import2 = mergeBackgroundUsageStates(import1, oldBackup40, summarizeBackgroundUsageEntry);
-		assert.equal(import2.daily[day]?.calls, 540, "second import of truncated older backup must remain 540");
-		assert.equal(import2.daily[day]?.knownApiUsd, import1.daily[day]?.knownApiUsd);
-
-		const import3 = mergeBackgroundUsageStates(import2, oldBackup40, summarizeBackgroundUsageEntry);
-		assert.equal(import3.daily[day]?.calls, 540, "third import of truncated older backup must remain 540");
-
-		// Two disjoint truncated ledgers (540 calls each = 500 retained + 40 evicted each) must merge to 1,080 calls + full USD!
-		const sideA = mergeBackgroundUsageStates(
-			{
-				entries: Array.from({ length: 500 }, (_, i) => ({
-					...mkEntry(`a-ret-${i}`),
-					at: `${day}T13:${String(Math.floor(i / 60)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}.000Z`,
-				})),
-				daily: {
-					[day]: { calls: 500, knownApiUsd: Math.round(unitUsd * 500 * 1e8) / 1e8, unpricedCalls: 0, subscriptionCalls: 0, cliCalls: 0 },
-				},
-			},
-			{
-				entries: Array.from({ length: 40 }, (_, i) => ({
-					...mkEntry(`a-ev-${i}`),
-					at: `${day}T07:${String(i).padStart(2, "0")}:00.000Z`,
-				})),
-				daily: {
-					[day]: { calls: 40, knownApiUsd: Math.round(unitUsd * 40 * 1e8) / 1e8, unpricedCalls: 0, subscriptionCalls: 0, cliCalls: 0 },
-				},
-			},
-			summarizeBackgroundUsageEntry,
-		);
-		const sideB = mergeBackgroundUsageStates(
-			{
-				entries: Array.from({ length: 500 }, (_, i) => ({
-					...mkEntry(`b-ret-${i}`),
-					at: `${day}T14:${String(Math.floor(i / 60)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}.000Z`,
-				})),
-				daily: {
-					[day]: { calls: 500, knownApiUsd: Math.round(unitUsd * 500 * 1e8) / 1e8, unpricedCalls: 0, subscriptionCalls: 0, cliCalls: 0 },
-				},
-			},
-			{
-				entries: Array.from({ length: 40 }, (_, i) => ({
-					...mkEntry(`b-ev-${i}`),
-					at: `${day}T06:${String(i).padStart(2, "0")}:00.000Z`,
-				})),
-				daily: {
-					[day]: { calls: 40, knownApiUsd: Math.round(unitUsd * 40 * 1e8) / 1e8, unpricedCalls: 0, subscriptionCalls: 0, cliCalls: 0 },
-				},
-			},
-			summarizeBackgroundUsageEntry,
-		);
-		const merged1080 = mergeBackgroundUsageStates(sideA, sideB, summarizeBackgroundUsageEntry);
-		assert.equal(merged1080.daily[day]?.calls, 1080, "merging two disjoint 540-call truncated ledgers must yield 1080");
-		assert.equal(merged1080.daily[day]?.knownApiUsd, Math.round(unitUsd * 1080 * 1e8) / 1e8);
-		assert.equal(isValidBackgroundUsagePayload(merged1080), true);
-		// Re-merging sideB again must remain idempotent at 1,080
-		const merged1080Again = mergeBackgroundUsageStates(merged1080, sideB, summarizeBackgroundUsageEntry);
-		assert.equal(merged1080Again.daily[day]?.calls, 1080);
-
-		// First append to a valid legacy ledger (40 same-day entries without daily map) must preserve 40 + 1 = 41!
-		clearLedger();
-		const nowIso = new Date().toISOString();
-		const todayDay = readTodayBackgroundUsage().day;
-		const legacyEntries = Array.from({ length: 40 }, (_, i) => ({
-			id: `legacy-${i}`,
-			at: nowIso,
-			day: todayDay,
-			role: "researcher",
-			category: "research" as const,
-			model: "openai:gpt-4o-mini",
-			automatic: true,
-			inputTokens: 1000,
-			outputTokens: 500,
-		}));
-		withAppTransaction((db) => {
-			db.prepare(
-				"INSERT INTO kv_state (key, updated_at, payload_json) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET payload_json = excluded.payload_json",
-			).run(BACKGROUND_USAGE_KV_KEY, nowIso, JSON.stringify({ version: 1, entries: legacyEntries }));
-		});
-		recordBackgroundUsage({
 			role: "researcher",
 			category: "research",
 			model: "openai:gpt-4o-mini",
@@ -1333,228 +1198,117 @@ describe("C05 · models, background tasks, fallbacks, limits & usage", () => {
 			inputTokens: 1000,
 			outputTokens: 500,
 		});
-		const afterLegacyAppend = readTodayBackgroundUsage();
-		assert.equal(afterLegacyAppend.calls, 41, "first append to a 40-entry legacy ledger must produce 41, not 1");
-		assert.equal(afterLegacyAppend.knownApiUsd, Math.round(unitUsd * 41 * 1e8) / 1e8);
+		const unitUsd = sampleApi.knownApiUsd;
+		assert.ok(unitUsd > 0);
 
-		// Backward compatibility: v1 payload with legacy `evictedIds` string array stays valid, readable, and idempotent!
-		clearLedger();
-		const legacyEvictedIdsPayload = {
-			version: 1,
-			entries: newerEntries.map((e) => ({ ...e, day: todayDay, at: nowIso })),
-			daily: {
-				[todayDay]: {
-					calls: 540,
-					knownApiUsd: Math.round(unitUsd * 540 * 1e8) / 1e8,
-					unpricedCalls: 0,
-					subscriptionCalls: 0,
-					cliCalls: 0,
-					evictedIds: olderEntries.map((e) => e.id),
-				},
-			},
+		const makeDb = () => {
+			const db = new DatabaseSync(":memory:");
+			ensureAppDbSchema(db);
+			return db;
 		};
-		assert.equal(isValidBackgroundUsagePayload(legacyEvictedIdsPayload), true, "legacy evictedIds v1 payload must validate");
-		withAppTransaction((db) => {
-			db.prepare(
-				"INSERT INTO kv_state (key, updated_at, payload_json) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET payload_json = excluded.payload_json",
-			).run(BACKGROUND_USAGE_KV_KEY, nowIso, JSON.stringify(legacyEvictedIdsPayload));
-		});
-		assert.equal(readTodayBackgroundUsage().calls, 540);
-		recordBackgroundUsage({
-			role: "researcher",
-			category: "research",
-			model: "openai:gpt-4o-mini",
-			automatic: true,
-			inputTokens: 1000,
-			outputTokens: 500,
-		});
-		assert.equal(readTodayBackgroundUsage().calls, 541, "append onto legacy evictedIds ledger must preserve totals and increment to 541");
 
-		// Inconsistent daily counter (0 calls alongside 40 retained same-day entries) must fail validation and fail closed!
-		const inconsistentPayload = {
-			version: 1,
-			entries: legacyEntries,
-			daily: {
-				[todayDay]: { calls: 0, knownApiUsd: 0, unpricedCalls: 0, subscriptionCalls: 0, cliCalls: 0 },
-			},
-		};
-		assert.equal(isValidBackgroundUsagePayload(inconsistentPayload), false, "daily.calls < retained entry count must fail validation");
-		withAppTransaction((db) => {
-			db.prepare(
-				"INSERT INTO kv_state (key, updated_at, payload_json) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET payload_json = excluded.payload_json",
-			).run(BACKGROUND_USAGE_KV_KEY, nowIso, JSON.stringify(inconsistentPayload));
-		});
-		const curSettings = stores.settingsStore.readSettings()!;
-		stores.settingsStore.writeSettings({
-			...curSettings,
-			agent: { ...curSettings.agent, backgroundPolicy: { dailyCallLimit: 50 } },
-		});
-		assert.throws(
-			() => createGuardedBackgroundEngine("researcher", { automatic: true }),
-			(err: unknown) => err instanceof BackgroundPolicyBlockedError && err.code === "ledger_unavailable",
-			"inconsistent daily counter must fail closed during quota enforcement",
-		);
-		assert.equal(readTodayBackgroundUsage().calls, 40, "permissive read must reconcile daily counter against retained entries");
+		// 1. Disjoint 60 + 40 = 100 calls + exact USD, idempotent on re-import
+		const db60 = makeDb();
+		const db40 = makeDb();
+		try {
+			for (let i = 0; i < 60; i++) {
+				insertBackgroundUsageEvent(db60, { ...sampleApi, id: `local-${i}` });
+			}
+			for (let i = 0; i < 40; i++) {
+				insertBackgroundUsageEvent(db40, { ...sampleApi, id: `inc-${i}` });
+			}
+			mergeBackgroundUsageEvents(db60, db40);
+			const s1 = readBackgroundUsageDaySummaryStrict(db60, day);
+			assert.equal(s1.calls, 100);
+			assert.equal(s1.knownApiUsd, Math.round(unitUsd * 100 * 1e8) / 1e8);
+			// Re-merge idempotency
+			mergeBackgroundUsageEvents(db60, db40);
+			const s2 = readBackgroundUsageDaySummaryStrict(db60, day);
+			assert.equal(s2.calls, 100);
+			assert.equal(s2.knownApiUsd, Math.round(unitUsd * 100 * 1e8) / 1e8);
+		} finally {
+			db60.close();
+			db40.close();
+		}
 
-		// P1 regression: merging 540 legacy-evictedIds subscription calls with 1 independent subscription call
-		// must produce a strictly valid 541-call / 541-sub / 0-unpriced ledger, AND merging two disjoint
-		// 540-call legacy-evictedIds API ledgers must produce 1,080 calls and full 1,080-call USD!
-		const legacySubEntries = Array.from({ length: 500 }, (_, i) => ({
-			id: `lsub-${i}`,
-			at: `${day}T12:${String(Math.floor(i / 60)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}.000Z`,
-			day,
-			role: "memoryCurator",
-			category: "memoryCurator" as const,
-			model: "chatgpt:gpt-5",
-			automatic: true,
-		}));
-		const legacySub540 = {
-			entries: legacySubEntries,
-			daily: {
-				[day]: {
-					calls: 540,
-					knownApiUsd: 0,
-					unpricedCalls: 0,
-					subscriptionCalls: 540,
-					cliCalls: 0,
-					subscriptionProviders: ["ChatGPT"],
-					evictedIds: Array.from({ length: 40 }, (_, i) => `lsub-ev-${i}`),
-				},
-			},
-		};
-		const extraSub1 = {
-			entries: [{ ...legacySubEntries[0]!, id: "lsub-extra-1", at: `${day}T15:00:00.000Z` }],
-			daily: {
-				[day]: {
-					calls: 1,
-					knownApiUsd: 0,
-					unpricedCalls: 0,
-					subscriptionCalls: 1,
-					cliCalls: 0,
-					subscriptionProviders: ["ChatGPT"],
-				},
-			},
-		};
-		const mergedLegacySub = mergeBackgroundUsageStates(legacySub540, extraSub1, summarizeBackgroundUsageEntry);
-		assert.equal(isValidBackgroundUsagePayload(mergedLegacySub), true, "merged legacy subscription ledger must pass strict validation");
-		assert.equal(mergedLegacySub.daily[day]?.calls, 541);
-		assert.equal(mergedLegacySub.daily[day]?.subscriptionCalls, 541);
-		assert.equal(mergedLegacySub.daily[day]?.unpricedCalls, 0);
+		// 2. Two disjoint 540-call same-day DBs merge cleanly to 1,080 calls + full USD (no truncation!)
+		const db540A = makeDb();
+		const db540B = makeDb();
+		try {
+			for (let i = 0; i < 540; i++) {
+				insertBackgroundUsageEvent(db540A, { ...sampleApi, id: `a-${i}` });
+				insertBackgroundUsageEvent(db540B, { ...sampleApi, id: `b-${i}` });
+			}
+			mergeBackgroundUsageEvents(db540A, db540B);
+			const m1 = readBackgroundUsageDaySummaryStrict(db540A, day);
+			assert.equal(m1.calls, 1080);
+			assert.equal(m1.knownApiUsd, Math.round(unitUsd * 1080 * 1e8) / 1e8);
+			// Repeated re-imports remain 1,080 -> 1,080
+			mergeBackgroundUsageEvents(db540A, db540B);
+			mergeBackgroundUsageEvents(db540A, db540B);
+			const m2 = readBackgroundUsageDaySummaryStrict(db540A, day);
+			assert.equal(m2.calls, 1080);
+			assert.equal(m2.knownApiUsd, Math.round(unitUsd * 1080 * 1e8) / 1e8);
+		} finally {
+			db540A.close();
+			db540B.close();
+		}
 
-		const legacyApiA = {
-			entries: Array.from({ length: 500 }, (_, i) => ({
-				...mkEntry(`lapi-a-${i}`),
-				at: `${day}T12:${String(Math.floor(i / 60)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}.000Z`,
-			})),
-			daily: {
-				[day]: {
-					calls: 540,
-					knownApiUsd: Math.round(unitUsd * 540 * 1e8) / 1e8,
-					unpricedCalls: 0,
-					subscriptionCalls: 0,
-					cliCalls: 0,
-					evictedIds: Array.from({ length: 40 }, (_, i) => `lapi-a-ev-${i}`),
-				},
-			},
-		};
-		const legacyApiB = {
-			entries: Array.from({ length: 500 }, (_, i) => ({
-				...mkEntry(`lapi-b-${i}`),
-				at: `${day}T13:${String(Math.floor(i / 60)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}.000Z`,
-			})),
-			daily: {
-				[day]: {
-					calls: 540,
-					knownApiUsd: Math.round(unitUsd * 540 * 1e8) / 1e8,
-					unpricedCalls: 0,
-					subscriptionCalls: 0,
-					cliCalls: 0,
-					evictedIds: Array.from({ length: 40 }, (_, i) => `lapi-b-ev-${i}`),
-				},
-			},
-		};
-		const mergedLegacyApi = mergeBackgroundUsageStates(legacyApiA, legacyApiB, summarizeBackgroundUsageEntry);
-		assert.equal(isValidBackgroundUsagePayload(mergedLegacyApi), true);
-		assert.equal(mergedLegacyApi.daily[day]?.calls, 1080);
-		assert.equal(mergedLegacyApi.daily[day]?.knownApiUsd, Math.round(unitUsd * 1080 * 1e8) / 1e8);
+		// 3. Partial overlap: 2 shared subscriptions + 2 distinct $10 API calls -> exact 4 calls, 2 sub, $20 USD!
+		const dbOverlapA = makeDb();
+		const dbOverlapB = makeDb();
+		try {
+			const sub1 = buildBackgroundUsageEvent({
+				id: "shared-sub-1",
+				at: `${day}T09:00:00.000Z`,
+				role: "memoryCurator",
+				category: "memoryCurator",
+				model: "chatgpt:gpt-5",
+				automatic: true,
+			});
+			const sub2 = { ...sub1, id: "shared-sub-2", at: `${day}T09:05:00.000Z` };
+			const apiA = { ...sampleApi, id: "distinct-api-a", knownApiUsd: 10 };
+			const apiB = { ...sampleApi, id: "distinct-api-b", knownApiUsd: 10 };
+			for (const ev of [sub1, sub2, apiA]) insertBackgroundUsageEvent(dbOverlapA, ev);
+			for (const ev of [sub1, sub2, apiB]) insertBackgroundUsageEvent(dbOverlapB, ev);
+			mergeBackgroundUsageEvents(dbOverlapA, dbOverlapB);
+			const sum = readBackgroundUsageDaySummaryStrict(dbOverlapA, day);
+			assert.equal(sum.calls, 4);
+			assert.equal(sum.subscriptionCalls, 2);
+			assert.equal(sum.knownApiUsd, 20);
+			mergeBackgroundUsageEvents(dbOverlapA, dbOverlapB);
+			const sumAgain = readBackgroundUsageDaySummaryStrict(dbOverlapA, day);
+			assert.equal(sumAgain.calls, 4);
+			assert.equal(sumAgain.subscriptionCalls, 2);
+			assert.equal(sumAgain.knownApiUsd, 20);
+		} finally {
+			dbOverlapA.close();
+			dbOverlapB.close();
+		}
 
-		// P2 regression: 500 retained entries + 40 distinct evicted IDs with calls=500 must fail validation & reconcile to 540!
-		const undercountedEvictedPayload = {
-			version: 1,
-			entries: newerEntries.map((e) => ({ ...e, day: todayDay, at: nowIso })),
-			daily: {
-				[todayDay]: {
-					calls: 500,
-					knownApiUsd: Math.round(unitUsd * 500 * 1e8) / 1e8,
-					unpricedCalls: 0,
-					subscriptionCalls: 0,
-					cliCalls: 0,
-					evictedIds: olderEntries.map((e) => e.id),
-				},
-			},
-		};
-		assert.equal(
-			isValidBackgroundUsagePayload(undercountedEvictedPayload),
-			false,
-			"daily.calls < distinct(retained U evicted) must fail strict validation",
-		);
-		withAppTransaction((db) => {
-			db.prepare(
-				"INSERT INTO kv_state (key, updated_at, payload_json) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET payload_json = excluded.payload_json",
-			).run(BACKGROUND_USAGE_KV_KEY, nowIso, JSON.stringify(undercountedEvictedPayload));
-		});
-		assert.throws(
-			() => createGuardedBackgroundEngine("researcher", { automatic: true }),
-			(err: unknown) => err instanceof BackgroundPolicyBlockedError && err.code === "ledger_unavailable",
-		);
-		assert.equal(readTodayBackgroundUsage().calls, 540, "permissive read must reconcile against union of retained and evicted IDs");
-
-		// P1 partial-overlap regression: two valid ledgers sharing 2 subscription calls (each side holds
-		// a rich summary for a DIFFERENT shared subscription) plus 1 distinct $10 API call in legacy evictedIds
-		// must reconcile overlapping legacy IDs against peer rich summaries -> exact 4 calls, 2 sub, $20 API!
-		const overlapA = {
-			entries: [],
-			daily: {
-				[day]: {
-					calls: 3,
-					knownApiUsd: 10,
-					unpricedCalls: 0,
-					subscriptionCalls: 2,
-					cliCalls: 0,
-					evicted: { "shared-sub-1": { billing: "subscription" as const } },
-					evictedIds: ["shared-sub-2", "distinct-api-a"],
-				},
-			},
-		};
-		const overlapB = {
-			entries: [],
-			daily: {
-				[day]: {
-					calls: 3,
-					knownApiUsd: 10,
-					unpricedCalls: 0,
-					subscriptionCalls: 2,
-					cliCalls: 0,
-					evicted: { "shared-sub-2": { billing: "subscription" as const } },
-					evictedIds: ["shared-sub-1", "distinct-api-b"],
-				},
-			},
-		};
-		assert.equal(isValidBackgroundUsagePayload({ version: 1, ...overlapA }), true);
-		assert.equal(isValidBackgroundUsagePayload({ version: 1, ...overlapB }), true);
-		const mergedOverlap = mergeBackgroundUsageStates(overlapA, overlapB, summarizeBackgroundUsageEntry);
-		assert.equal(isValidBackgroundUsagePayload(mergedOverlap), true);
-		assert.equal(mergedOverlap.daily[day]?.calls, 4);
-		assert.equal(mergedOverlap.daily[day]?.subscriptionCalls, 2);
-		assert.equal(mergedOverlap.daily[day]?.knownApiUsd, 20);
-		// Re-merging either side remains idempotent at 4 calls, 2 sub, $20
-		const mergedOverlapAgain = mergeBackgroundUsageStates(mergedOverlap, overlapB, summarizeBackgroundUsageEntry);
-		assert.equal(mergedOverlapAgain.daily[day]?.calls, 4);
-		assert.equal(mergedOverlapAgain.daily[day]?.subscriptionCalls, 2);
-		assert.equal(mergedOverlapAgain.daily[day]?.knownApiUsd, 20);
+		// 4. Merging a schema-v1 backup (no background_usage_events table) succeeds cleanly, and 35-day pruning works!
+		const dbTarget = makeDb();
+		const dbLegacyV1 = new DatabaseSync(":memory:");
+		try {
+			insertBackgroundUsageEvent(dbTarget, { ...sampleApi, id: "old-40d", at: "2026-11-10T10:00:00.000Z", day: "2026-11-10" });
+			insertBackgroundUsageEvent(dbTarget, { ...sampleApi, id: "recent-1", at: `${day}T10:00:00.000Z`, day });
+			// 2026-11-10 is > 35 days before 2026-12-30 and must have been pruned automatically
+			assert.deepEqual(
+				readBackgroundUsageEvents(dbTarget).map((e) => e.id),
+				["recent-1"],
+			);
+			mergeBackgroundUsageEvents(dbTarget, dbLegacyV1);
+			assert.deepEqual(
+				readBackgroundUsageEvents(dbTarget).map((e) => e.id),
+				["recent-1"],
+			);
+		} finally {
+			dbTarget.close();
+			dbLegacyV1.close();
+		}
 	});
 
-	it("P2 re-review: usage overview counts individual conversation steps and discloses truncated background history", () => {
+	it("P2 re-review: usage overview counts individual conversation steps and reports retention window honestly", () => {
 		const created = stores.chatStore.createChat("Multi-step turn");
 		stores.chatStore.appendTurnUsage(created.id, {
 			id: "turn-1",
@@ -1571,7 +1325,8 @@ describe("C05 · models, background tasks, fallbacks, limits & usage", () => {
 			const overview = buildModelUsageOverview();
 			const conv = overview.byTask.find((t) => t.category === "conversation");
 			assert.equal(conv?.calls, 3, "a 3-step conversation turn must count as 3 model calls");
-			assert.equal(overview.backgroundHistory.truncated, false);
+			assert.equal(overview.backgroundHistory.retentionDays, BACKGROUND_USAGE_RETENTION_DAYS);
+			assert.equal(overview.backgroundHistory.includedEvents, 0);
 		} finally {
 			stores.chatStore.deleteChat(created.id);
 		}

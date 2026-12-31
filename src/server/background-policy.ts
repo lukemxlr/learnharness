@@ -48,12 +48,10 @@ import {
 import { resolveRoleSpec } from "../core/settings-resolution.ts";
 import { withAppReadTransaction, withAppTransaction } from "../store/sqlite/db.ts";
 import {
-	appendBackgroundUsageEntry,
-	MAX_BACKGROUND_USAGE_LEDGER_ENTRIES,
-	readBackgroundUsageState,
-	readBackgroundUsageStateStrict,
-	type BackgroundEntryBillingDelta,
-	type StoredBackgroundUsageState,
+	BACKGROUND_USAGE_RETENTION_DAYS,
+	insertBackgroundUsageEvent,
+	readBackgroundUsageDaySummaryStrict,
+	readBackgroundUsageOverviewAggregates,
 } from "../store/sqlite/background-usage.ts";
 import { providerKeyPresent } from "./keys.ts";
 import { callCost } from "./pricing.ts";
@@ -225,7 +223,14 @@ function unflushedDeltas(): Map<string, UnflushedDayDelta> {
 	const g = globalThis as typeof globalThis & { [UNFLUSHED_KEY]?: Map<string, UnflushedDayDelta> };
 	return (g[UNFLUSHED_KEY] ??= new Map());
 }
-function recordUnflushedDelta(day: string, delta: BackgroundEntryBillingDelta): void {
+function recordUnflushedDelta(
+	day: string,
+	delta: {
+		knownApiUsd: number;
+		billing: ModelBillingKind;
+		providerLabel?: string;
+	},
+): void {
 	const map = unflushedDeltas();
 	let cur = map.get(day);
 	if (!cur) {
@@ -245,10 +250,10 @@ function recordUnflushedDelta(day: string, delta: BackgroundEntryBillingDelta): 
 		cur.knownApiUsd = Math.round((cur.knownApiUsd + delta.knownApiUsd) * 1e8) / 1e8;
 	} else if (delta.billing === "subscription") {
 		cur.subscriptionCalls += 1;
-		for (const label of delta.providerLabels ?? []) cur.subscriptionProviders.add(label);
+		if (delta.providerLabel) cur.subscriptionProviders.add(delta.providerLabel);
 	} else if (delta.billing === "cli") {
 		cur.cliCalls += 1;
-		for (const label of delta.providerLabels ?? []) cur.cliProviders.add(label);
+		if (delta.providerLabel) cur.cliProviders.add(delta.providerLabel);
 	} else {
 		cur.unpricedCalls += 1;
 	}
@@ -268,46 +273,10 @@ function applyUnflushedDelta(usage: TodayBackgroundUsage): TodayBackgroundUsage 
 	};
 }
 
-function readUsageStateSafe(): StoredBackgroundUsageState {
-	try {
-		return withAppReadTransaction((db) => readBackgroundUsageState(db));
-	} catch {
-		return { version: 1, entries: [], daily: {} };
-	}
-}
-
-function readUsageStateStrict(role: string): StoredBackgroundUsageState {
-	try {
-		return withAppReadTransaction((db) => readBackgroundUsageStateStrict(db));
-	} catch {
-		throw new BackgroundPolicyBlockedError(
-			"ledger_unavailable",
-			role,
-			"Could not read the background usage ledger to verify daily limits; blocking background dispatch.",
-		);
-	}
-}
-
-export function summarizeBackgroundUsageEntry(
-	entry: Pick<
-		BackgroundUsageLedgerEntry,
-		"model" | "inputTokens" | "outputTokens" | "cacheReadTokens" | "cacheWriteTokens" | "cacheWrite1hTokens"
-	>,
-): BackgroundEntryBillingDelta {
-	const price = entryPrice(entry);
-	const billing = classifyModelBilling(entry.model, price !== null);
-	const providerLabels =
-		billing === "subscription"
-			? subscriptionLabels([entry.model])
-			: billing === "cli"
-				? [cliLabelFor(entry.model)]
-				: undefined;
-	return {
-		knownApiUsd: billing === "api" && price !== null ? price : 0,
-		billing,
-		providerLabels,
-	};
-}
+export type RecordBackgroundUsageInput = Omit<
+	BackgroundUsageLedgerEntry,
+	"id" | "at" | "day" | "billing" | "knownApiUsd" | "providerLabel"
+> & { id?: string; at?: string };
 
 function entryPrice(
 	entry: Pick<
@@ -332,112 +301,71 @@ function cliLabelFor(modelId: string): string {
 	return provider === CLAUDE_CODE_PROVIDER ? "Claude Code" : "Antigravity";
 }
 
-export function recordBackgroundUsage(
-	entry: Omit<BackgroundUsageLedgerEntry, "id" | "at" | "day"> & { at?: string },
-): void {
+export function buildBackgroundUsageEvent(entry: RecordBackgroundUsageInput): BackgroundUsageLedgerEntry {
 	const at = entry.at ?? new Date().toISOString();
-	const full: BackgroundUsageLedgerEntry = {
+	const price = entryPrice(entry);
+	const billing = classifyModelBilling(entry.model, price !== null);
+	const knownApiUsd = billing === "api" && price !== null ? Math.round(price * 1e8) / 1e8 : 0;
+	const providerLabel =
+		billing === "subscription"
+			? subscriptionLabels([entry.model])[0]
+			: billing === "cli"
+				? cliLabelFor(entry.model)
+				: undefined;
+	return {
 		...entry,
-		id: randomUUID(),
+		id: entry.id ?? randomUUID(),
 		at,
 		day: localCalendarDay(new Date(at)),
+		billing,
+		knownApiUsd,
+		...(providerLabel ? { providerLabel } : {}),
 	};
-	const delta = summarizeBackgroundUsageEntry(full);
-	try {
-		withAppTransaction((db) => appendBackgroundUsageEntry(db, full, delta, summarizeBackgroundUsageEntry));
-	} catch {
-		// Retain admitted call & USD spend in-memory so transient SQLite write errors never open a quota hole.
-		recordUnflushedDelta(full.day, delta);
-	}
 }
 
-function foldTodayFromState(state: StoredBackgroundUsageState, day: string): TodayBackgroundUsage {
-	const entries = state.entries.filter((e) => e.day === day);
-	let entryCalls = 0;
-	let entryKnownApiUsd = 0;
-	let entryUnpricedCalls = 0;
-	let entrySubscriptionCalls = 0;
-	const entrySubProviders = new Set<string>();
-	let entryCliCalls = 0;
-	const entryCliProviders = new Set<string>();
-
-	for (const entry of entries) {
-		entryCalls += 1;
-		const price = entryPrice(entry);
-		const billing = classifyModelBilling(entry.model, price !== null);
-		if (billing === "api" && price !== null) {
-			entryKnownApiUsd = Math.round((entryKnownApiUsd + price) * 1e8) / 1e8;
-		} else if (billing === "subscription") {
-			entrySubscriptionCalls += 1;
-			for (const label of subscriptionLabels([entry.model])) entrySubProviders.add(label);
-		} else if (billing === "cli") {
-			entryCliCalls += 1;
-			entryCliProviders.add(cliLabelFor(entry.model));
-		} else {
-			entryUnpricedCalls += 1;
-		}
-	}
-
-	const durable = state.daily[day];
-	if (durable) {
-		const retainedIdSet = new Set(entries.map((e) => e.id));
-		const distinctIds = new Set(retainedIdSet);
-		let evictedOnlyUsd = 0;
-		let evictedOnlySub = 0;
-		let evictedOnlyCli = 0;
-		let evictedOnlyUnpriced = 0;
-		if (durable.evicted) {
-			for (const [id, summary] of Object.entries(durable.evicted)) {
-				distinctIds.add(id);
-				if (retainedIdSet.has(id)) continue;
-				if (summary.billing === "api" && summary.knownApiUsd && summary.knownApiUsd > 0) {
-					evictedOnlyUsd = Math.round((evictedOnlyUsd + summary.knownApiUsd) * 1e8) / 1e8;
-				} else if (summary.billing === "subscription") {
-					evictedOnlySub += 1;
-				} else if (summary.billing === "cli") {
-					evictedOnlyCli += 1;
-				} else {
-					evictedOnlyUnpriced += 1;
-				}
-			}
-		}
-		if (durable.evictedIds) {
-			for (const id of durable.evictedIds) distinctIds.add(id);
-		}
-		const minCalls = Math.max(entryCalls, distinctIds.size);
-		const minUsd = Math.round((entryKnownApiUsd + evictedOnlyUsd) * 1e8) / 1e8;
-		return applyUnflushedDelta({
-			day,
-			calls: Math.max(durable.calls, minCalls),
-			knownApiUsd: Math.max(durable.knownApiUsd, minUsd),
-			unpricedCalls: Math.max(durable.unpricedCalls, entryUnpricedCalls + evictedOnlyUnpriced),
-			subscriptionCalls: Math.max(durable.subscriptionCalls, entrySubscriptionCalls + evictedOnlySub),
-			subscriptionProviders: [...new Set([...(durable.subscriptionProviders ?? []), ...entrySubProviders])],
-			cliCalls: Math.max(durable.cliCalls, entryCliCalls + evictedOnlyCli),
-			cliProviders: [...new Set([...(durable.cliProviders ?? []), ...entryCliProviders])],
+export function recordBackgroundUsage(entry: RecordBackgroundUsageInput): void {
+	const full = buildBackgroundUsageEvent(entry);
+	try {
+		withAppTransaction((db) => insertBackgroundUsageEvent(db, full));
+	} catch {
+		// Retain admitted call & USD spend in-memory so transient SQLite write errors never open a quota hole.
+		recordUnflushedDelta(full.day, {
+			knownApiUsd: full.knownApiUsd,
+			billing: full.billing,
+			providerLabel: full.providerLabel,
 		});
 	}
-
-	return applyUnflushedDelta({
-		day,
-		calls: entryCalls,
-		knownApiUsd: entryKnownApiUsd,
-		unpricedCalls: entryUnpricedCalls,
-		subscriptionCalls: entrySubscriptionCalls,
-		subscriptionProviders: [...entrySubProviders],
-		cliCalls: entryCliCalls,
-		cliProviders: [...entryCliProviders],
-	});
 }
 
 export function readTodayBackgroundUsage(now: Date = new Date()): TodayBackgroundUsage {
 	const day = localCalendarDay(now);
-	return foldTodayFromState(readUsageStateSafe(), day);
+	try {
+		return applyUnflushedDelta(withAppReadTransaction((db) => readBackgroundUsageDaySummaryStrict(db, day)));
+	} catch {
+		return applyUnflushedDelta({
+			day,
+			calls: 0,
+			knownApiUsd: 0,
+			unpricedCalls: 0,
+			subscriptionCalls: 0,
+			subscriptionProviders: [],
+			cliCalls: 0,
+			cliProviders: [],
+		});
+	}
 }
 
 function readTodayBackgroundUsageStrict(role: string, now: Date = new Date()): TodayBackgroundUsage {
 	const day = localCalendarDay(now);
-	return foldTodayFromState(readUsageStateStrict(role), day);
+	try {
+		return applyUnflushedDelta(withAppReadTransaction((db) => readBackgroundUsageDaySummaryStrict(db, day)));
+	} catch {
+		throw new BackgroundPolicyBlockedError(
+			"ledger_unavailable",
+			role,
+			"Could not read the background usage ledger to verify daily limits; blocking background dispatch.",
+		);
+	}
 }
 
 function legacyFlagsFromSettings(record: UserSettings | null) {
@@ -561,7 +489,7 @@ function reserveBackgroundDispatch(
 	spec: ResolvedModelSpec,
 	options: { automatic?: boolean; background?: boolean; requireVision?: boolean },
 ): {
-	commit: (entry: Omit<BackgroundUsageLedgerEntry, "id" | "at" | "day">) => void;
+	commit: (entry: RecordBackgroundUsageInput) => void;
 	release: () => void;
 } {
 	assertBackgroundDispatchAllowed(role, spec, options);
@@ -587,7 +515,7 @@ function reserveBackgroundDispatch(
 		adjustPendingForDay(day, -1);
 		if (isPriced) adjustPendingPricedForDay(day, -1);
 	};
-	const commit = (entry: Omit<BackgroundUsageLedgerEntry, "id" | "at" | "day">) => {
+	const commit = (entry: RecordBackgroundUsageInput) => {
 		if (settled) return;
 		settled = true;
 		// Record durably (or into unflushed fallback) BEFORE releasing in-flight reservations
@@ -1318,15 +1246,78 @@ export function buildModelUsageOverview(now: Date = new Date()): ModelUsageOverv
 		// Ignore store read error on unbootstrapped profiles.
 	}
 
-	// 2. Background usage ledger (C05 recent-entry window; durable daily counts live in state.daily)
-	const usageState = readUsageStateSafe();
-	const ledger = usageState.entries;
-	for (const entry of ledger) {
-		foldCall(entry.category, entry.model, entry);
+	// 2. Background usage events (SQL aggregation over all retained events in background_usage_events)
+	let includedEvents = 0;
+	let recentRunEntries: BackgroundUsageLedgerEntry[] = [];
+	try {
+		const bgAgg = withAppReadTransaction((db) => readBackgroundUsageOverviewAggregates(db, 20));
+		includedEvents = bgAgg.includedEvents;
+		recentRunEntries = bgAgg.recentRuns;
+		totalCalls += bgAgg.totals.calls;
+		totalKnownApiUsd = Math.round((totalKnownApiUsd + bgAgg.totals.knownApiUsd) * 1e8) / 1e8;
+		totalUnpricedCalls += bgAgg.totals.unpricedCalls;
+		totalSubscriptionCalls += bgAgg.totals.subscriptionCalls;
+		totalCliCalls += bgAgg.totals.cliCalls;
+		totalInputTokens += bgAgg.totals.inputTokens;
+		totalOutputTokens += bgAgg.totals.outputTokens;
+		for (const label of bgAgg.totals.subscriptionProviders) totalSubProviders.add(label);
+		for (const label of bgAgg.totals.cliProviders) totalCliProviders.add(label);
+
+		for (const row of bgAgg.byTask) {
+			const existing = taskMap.get(row.category);
+			if (existing) {
+				existing.calls += row.calls;
+				existing.knownApiUsd = Math.round((existing.knownApiUsd + row.knownApiUsd) * 1e8) / 1e8;
+				existing.pricedCalls += row.pricedCalls;
+				existing.unpricedCalls += row.unpricedCalls;
+				existing.subscriptionCalls += row.subscriptionCalls;
+				existing.cliCalls += row.cliCalls;
+				existing.inputTokens += row.inputTokens;
+				existing.outputTokens += row.outputTokens;
+			} else {
+				taskMap.set(row.category, {
+					category: row.category,
+					label: BACKGROUND_TASK_META[row.category].label,
+					calls: row.calls,
+					knownApiUsd: row.knownApiUsd,
+					pricedCalls: row.pricedCalls,
+					unpricedCalls: row.unpricedCalls,
+					subscriptionCalls: row.subscriptionCalls,
+					cliCalls: row.cliCalls,
+					inputTokens: row.inputTokens,
+					outputTokens: row.outputTokens,
+				});
+			}
+		}
+
+		for (const row of bgAgg.byModel) {
+			const colon = row.model.indexOf(":");
+			const provider = colon >= 0 ? row.model.slice(0, colon) : "unknown";
+			const id = colon >= 0 ? row.model.slice(colon + 1) : row.model;
+			const existing = modelMap.get(row.model);
+			if (existing) {
+				existing.calls += row.calls;
+				existing.knownApiUsd = Math.round((existing.knownApiUsd + row.knownApiUsd) * 1e8) / 1e8;
+				existing.pricedCalls += row.pricedCalls;
+				existing.inputTokens += row.inputTokens;
+				existing.outputTokens += row.outputTokens;
+			} else {
+				modelMap.set(row.model, {
+					model: row.model,
+					provider,
+					id,
+					billing: row.billing,
+					calls: row.calls,
+					knownApiUsd: row.knownApiUsd,
+					pricedCalls: row.pricedCalls,
+					inputTokens: row.inputTokens,
+					outputTokens: row.outputTokens,
+				});
+			}
+		}
+	} catch {
+		// Ignore store read error on unbootstrapped profiles.
 	}
-	const durableRecordedCalls = Object.values(usageState.daily).reduce((sum, d) => sum + d.calls, 0);
-	const backgroundHistoryTruncated =
-		ledger.length >= MAX_BACKGROUND_USAGE_LEDGER_ENTRIES || durableRecordedCalls > ledger.length;
 
 	const byTask: TaskUsageRow[] = [...taskMap.values()]
 		.sort((a, b) => b.calls - a.calls)
@@ -1355,27 +1346,20 @@ export function buildModelUsageOverview(now: Date = new Date()): ModelUsageOverv
 			outputTokens: r.outputTokens,
 		}));
 
-	const recentRuns: RecentBackgroundRunRow[] = [...ledger]
-		.reverse()
-		.slice(0, 20)
-		.map((entry) => {
-			const price = entryPrice(entry);
-			const billing = classifyModelBilling(entry.model, price !== null);
-			return {
-				id: entry.id,
-				at: entry.at,
-				role: entry.role,
-				category: entry.category,
-				model: entry.model,
-				...(entry.fallbackFrom ? { fallbackFrom: entry.fallbackFrom } : {}),
-				...(entry.outcome ? { outcome: entry.outcome } : {}),
-				automatic: entry.automatic,
-				billing,
-				knownApiUsd: billing === "api" && price !== null ? price : null,
-				inputTokens: entry.inputTokens ?? 0,
-				outputTokens: entry.outputTokens ?? 0,
-			};
-		});
+	const recentRuns: RecentBackgroundRunRow[] = recentRunEntries.map((entry) => ({
+		id: entry.id,
+		at: entry.at,
+		role: entry.role,
+		category: entry.category,
+		model: entry.model,
+		...(entry.fallbackFrom ? { fallbackFrom: entry.fallbackFrom } : {}),
+		...(entry.outcome ? { outcome: entry.outcome } : {}),
+		automatic: entry.automatic,
+		billing: entry.billing,
+		knownApiUsd: entry.billing === "api" ? entry.knownApiUsd : null,
+		inputTokens: entry.inputTokens ?? 0,
+		outputTokens: entry.outputTokens ?? 0,
+	}));
 
 	return {
 		today: {
@@ -1402,9 +1386,8 @@ export function buildModelUsageOverview(now: Date = new Date()): ModelUsageOverv
 		byModel,
 		recentRuns,
 		backgroundHistory: {
-			includedEntries: ledger.length,
-			maxEntries: MAX_BACKGROUND_USAGE_LEDGER_ENTRIES,
-			truncated: backgroundHistoryTruncated,
+			retentionDays: BACKGROUND_USAGE_RETENTION_DAYS,
+			includedEvents,
 		},
 	};
 }

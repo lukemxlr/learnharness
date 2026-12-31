@@ -96,32 +96,15 @@ export interface BackgroundUsageLedgerEntry {
 	automatic: boolean;
 	fallbackFrom?: string;
 	outcome?: "ok" | "error" | "aborted";
+	billing: ModelBillingKind;
+	knownApiUsd: number;
+	providerLabel?: string;
 	inputTokens?: number;
 	outputTokens?: number;
 	cacheReadTokens?: number;
 	cacheWriteTokens?: number;
 	cacheWrite1hTokens?: number;
 	reasoningTokens?: number;
-}
-
-export interface EvictedBackgroundEntrySummary {
-	billing: ModelBillingKind;
-	knownApiUsd?: number;
-}
-
-export interface DailyBackgroundCounter {
-	calls: number;
-	knownApiUsd: number;
-	unpricedCalls: number;
-	subscriptionCalls: number;
-	cliCalls: number;
-	subscriptionProviders?: string[];
-	cliProviders?: string[];
-	/** Per-ID billing summaries for entries evicted past the 500-entry display window,
-	 *  enabling exact & idempotent backup merges even across two truncated ledgers. */
-	evicted?: Record<string, EvictedBackgroundEntrySummary>;
-	/** Legacy v1 evicted entry IDs preserved for backward-compatible dedup & residual billing. */
-	evictedIds?: string[];
 }
 
 export type ModelBillingKind = "api" | "subscription" | "cli" | "local_or_unpriced";
@@ -198,9 +181,8 @@ export interface ModelUsageOverviewResponse {
 	byModel: ModelUsageRow[];
 	recentRuns: RecentBackgroundRunRow[];
 	backgroundHistory: {
-		includedEntries: number;
-		maxEntries: number;
-		truncated: boolean;
+		retentionDays: number;
+		includedEvents: number;
 	};
 }
 

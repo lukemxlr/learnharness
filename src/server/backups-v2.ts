@@ -44,13 +44,10 @@ import type { LibraryCatalog } from "../core/contracts/library.ts";
 import { parsePersonalProfileBody, PERSONAL_PROFILE_VERSION } from "../core/learner/personal-profile.ts";
 import { PERSONAL_PROFILE_KV_KEY } from "../store/sqlite/personal-profile.ts";
 import {
-	BACKGROUND_USAGE_KV_KEY,
-	isValidBackgroundUsagePayload,
-	mergeBackgroundUsageStates,
-	readBackgroundUsageState,
-	writeBackgroundUsageState,
+	hasBackgroundUsageTable,
+	mergeBackgroundUsageEvents,
+	validateBackgroundUsageEventsTable,
 } from "../store/sqlite/background-usage.ts";
-import { summarizeBackgroundUsageEntry } from "./background-policy.ts";
 import { isContextKey, validContextData, readRules, writeContext, RECEIPTS, RULES } from "../store/sqlite/tutor-context.ts";
 import {
 	canonicalBundlePathKey,
@@ -109,7 +106,7 @@ import {
 	withProfileReloadScope,
 } from "../store/sqlite/profile-lock.ts";
 import { enqueueNamedSerialWork, withRestoreBackupQueueLifecycle } from "../store/sqlite/queues.ts";
-import { ensureAppDbSchema, readDbSchemaVersion } from "../store/sqlite/schema.ts";
+import { assertAppDbTablesExistForVersion, ensureAppDbSchema, readDbSchemaVersion } from "../store/sqlite/schema.ts";
 import { extractTarGzToDir, writeTarGzFile, type StagedTarEntryMeta, type TarWriteEntry } from "./backup-archive.ts";
 import { assertNoActiveWorkForRestore, BackupConflictError } from "./backup-guards.ts";
 import {
@@ -1093,10 +1090,6 @@ function validateKvStateJsonColumns(db: DatabaseSync, dbPath: string): void {
 			if (payload.updatedAt !== row.updated_at) {
 				stagedSemanticFailure(dbPath, location, "personal_profile.updatedAt disagrees with kv_state.updated_at");
 			}
-		} else if (key === BACKGROUND_USAGE_KV_KEY) {
-			if (!isStrictIsoUtcTimestamp(row.updated_at) || !isValidBackgroundUsagePayload(payload)) {
-				stagedSemanticFailure(dbPath, location, "background_usage_ledger payload or timestamp is invalid");
-			}
 		}
 	}
 }
@@ -1112,6 +1105,17 @@ function validateStoredJsonPayloads(db: DatabaseSync, dbPath: string): void {
 	validateGoalJsonColumns(db, dbPath);
 	validateExamSimulationJsonColumns(db, dbPath, examSummaryProjectionIsCurrent(db));
 	validateKvStateJsonColumns(db, dbPath);
+	if (hasBackgroundUsageTable(db)) {
+		try {
+			validateBackgroundUsageEventsTable(db);
+		} catch (err) {
+			stagedSemanticFailure(
+				dbPath,
+				"background_usage_events",
+				err instanceof Error ? err.message : String(err),
+			);
+		}
+	}
 }
 
 function verifyStagedSqliteDb(dbPath: string): void {
@@ -1136,6 +1140,7 @@ function verifyStagedSqliteDb(dbPath: string): void {
 				`Unsupported learnharness.db schema version ${version} in backup (supported: 1..${CURRENT_DB_SCHEMA_VERSION}).`,
 			);
 		}
+		assertAppDbTablesExistForVersion(db, version);
 		let fkViolationCount = 0;
 		for (const _violation of db.prepare("PRAGMA foreign_key_check").iterate()) {
 			void _violation;
@@ -2963,15 +2968,7 @@ function mergeSqliteDatabasesInStaging(mergedDbPath: string, incomingDbPath: str
 					excluded: [...new Set([...local.excluded, ...incoming.excluded])],
 				});
 			}
-			const incBgState = readBackgroundUsageState(incomingDb);
-			if (incBgState.entries.length > 0 || Object.keys(incBgState.daily).length > 0) {
-				const mergedState = mergeBackgroundUsageStates(
-					readBackgroundUsageState(targetDb),
-					incBgState,
-					summarizeBackgroundUsageEntry,
-				);
-				writeBackgroundUsageState(targetDb, mergedState);
-			}
+			mergeBackgroundUsageEvents(targetDb, incomingDb);
 			// Always invalidate rebuildable activity_index after merge so /activity reflects merged data cleanly.
 			targetDb.prepare("DELETE FROM kv_state WHERE key = 'activity_index'").run();
 
