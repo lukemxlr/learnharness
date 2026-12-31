@@ -1253,6 +1253,89 @@ describe("C05 · models, background tasks, fallbacks, limits & usage", () => {
 
 		const import3 = mergeBackgroundUsageStates(import2, oldBackup40, summarizeBackgroundUsageEntry);
 		assert.equal(import3.daily[day]?.calls, 540, "third import of truncated older backup must remain 540");
+
+		// Two disjoint truncated ledgers (540 calls each = 500 retained + 40 evicted each) must merge to 1,080 calls + full USD!
+		const sideA = mergeBackgroundUsageStates(
+			{
+				entries: Array.from({ length: 500 }, (_, i) => ({
+					...mkEntry(`a-ret-${i}`),
+					at: `${day}T13:${String(Math.floor(i / 60)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}.000Z`,
+				})),
+				daily: {
+					[day]: { calls: 500, knownApiUsd: Math.round(unitUsd * 500 * 1e8) / 1e8, unpricedCalls: 0, subscriptionCalls: 0, cliCalls: 0 },
+				},
+			},
+			{
+				entries: Array.from({ length: 40 }, (_, i) => ({
+					...mkEntry(`a-ev-${i}`),
+					at: `${day}T07:${String(i).padStart(2, "0")}:00.000Z`,
+				})),
+				daily: {
+					[day]: { calls: 40, knownApiUsd: Math.round(unitUsd * 40 * 1e8) / 1e8, unpricedCalls: 0, subscriptionCalls: 0, cliCalls: 0 },
+				},
+			},
+			summarizeBackgroundUsageEntry,
+		);
+		const sideB = mergeBackgroundUsageStates(
+			{
+				entries: Array.from({ length: 500 }, (_, i) => ({
+					...mkEntry(`b-ret-${i}`),
+					at: `${day}T14:${String(Math.floor(i / 60)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}.000Z`,
+				})),
+				daily: {
+					[day]: { calls: 500, knownApiUsd: Math.round(unitUsd * 500 * 1e8) / 1e8, unpricedCalls: 0, subscriptionCalls: 0, cliCalls: 0 },
+				},
+			},
+			{
+				entries: Array.from({ length: 40 }, (_, i) => ({
+					...mkEntry(`b-ev-${i}`),
+					at: `${day}T06:${String(i).padStart(2, "0")}:00.000Z`,
+				})),
+				daily: {
+					[day]: { calls: 40, knownApiUsd: Math.round(unitUsd * 40 * 1e8) / 1e8, unpricedCalls: 0, subscriptionCalls: 0, cliCalls: 0 },
+				},
+			},
+			summarizeBackgroundUsageEntry,
+		);
+		const merged1080 = mergeBackgroundUsageStates(sideA, sideB, summarizeBackgroundUsageEntry);
+		assert.equal(merged1080.daily[day]?.calls, 1080, "merging two disjoint 540-call truncated ledgers must yield 1080");
+		assert.equal(merged1080.daily[day]?.knownApiUsd, Math.round(unitUsd * 1080 * 1e8) / 1e8);
+		assert.equal(isValidBackgroundUsagePayload(merged1080), true);
+		// Re-merging sideB again must remain idempotent at 1,080
+		const merged1080Again = mergeBackgroundUsageStates(merged1080, sideB, summarizeBackgroundUsageEntry);
+		assert.equal(merged1080Again.daily[day]?.calls, 1080);
+
+		// First append to a valid legacy ledger (40 same-day entries without daily map) must preserve 40 + 1 = 41!
+		clearLedger();
+		const nowIso = new Date().toISOString();
+		const todayDay = readTodayBackgroundUsage().day;
+		const legacyEntries = Array.from({ length: 40 }, (_, i) => ({
+			id: `legacy-${i}`,
+			at: nowIso,
+			day: todayDay,
+			role: "researcher",
+			category: "research" as const,
+			model: "openai:gpt-4o-mini",
+			automatic: true,
+			inputTokens: 1000,
+			outputTokens: 500,
+		}));
+		withAppTransaction((db) => {
+			db.prepare(
+				"INSERT INTO kv_state (key, updated_at, payload_json) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET payload_json = excluded.payload_json",
+			).run(BACKGROUND_USAGE_KV_KEY, nowIso, JSON.stringify({ version: 1, entries: legacyEntries }));
+		});
+		recordBackgroundUsage({
+			role: "researcher",
+			category: "research",
+			model: "openai:gpt-4o-mini",
+			automatic: true,
+			inputTokens: 1000,
+			outputTokens: 500,
+		});
+		const afterLegacyAppend = readTodayBackgroundUsage();
+		assert.equal(afterLegacyAppend.calls, 41, "first append to a 40-entry legacy ledger must produce 41, not 1");
+		assert.equal(afterLegacyAppend.knownApiUsd, Math.round(unitUsd * 41 * 1e8) / 1e8);
 	});
 
 	it("P2 re-review: usage overview counts individual conversation steps and discloses truncated background history", () => {

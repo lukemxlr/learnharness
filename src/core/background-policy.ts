@@ -104,6 +104,11 @@ export interface BackgroundUsageLedgerEntry {
 	reasoningTokens?: number;
 }
 
+export interface EvictedBackgroundEntrySummary {
+	billing: ModelBillingKind;
+	knownApiUsd?: number;
+}
+
 export interface DailyBackgroundCounter {
 	calls: number;
 	knownApiUsd: number;
@@ -112,8 +117,9 @@ export interface DailyBackgroundCounter {
 	cliCalls: number;
 	subscriptionProviders?: string[];
 	cliProviders?: string[];
-	/** Entry IDs evicted past the 500-entry display window for idempotent backup merges. */
-	evictedIds?: string[];
+	/** Per-ID billing summaries for entries evicted past the 500-entry display window,
+	 *  enabling exact & idempotent backup merges even across two truncated ledgers. */
+	evicted?: Record<string, EvictedBackgroundEntrySummary>;
 }
 
 export type ModelBillingKind = "api" | "subscription" | "cli" | "local_or_unpriced";

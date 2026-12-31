@@ -344,7 +344,7 @@ export function recordBackgroundUsage(
 	};
 	const delta = summarizeBackgroundUsageEntry(full);
 	try {
-		withAppTransaction((db) => appendBackgroundUsageEntry(db, full, delta));
+		withAppTransaction((db) => appendBackgroundUsageEntry(db, full, delta, summarizeBackgroundUsageEntry));
 	} catch {
 		// Retain admitted call & USD spend in-memory so transient SQLite write errors never open a quota hole.
 		recordUnflushedDelta(full.day, delta);
