@@ -107,3 +107,17 @@ it("catalog actions require host opt-in and explicit source, version and digest"
 	assert.equal((await allowed.refresh(request(selection))).status, 200);
 	assert.deepEqual(calls, [selection]);
 });
+
+it("C11 rollback requires local management eligibility but no catalog connection", async () => {
+	const { host, calls, transport } = fixture();
+	const selection = { action: "rollback", id: "angles", version: "1.0.0", repository: "owner/angles", revision: "a".repeat(64) };
+	host.changeCatalog = async body => { calls.push(body); };
+	assert.equal((await transport.refresh(request(selection))).status, 400);
+	const local = createPluginTransport({ getHost: async () => host, directory: "/temporary/plugins", allowRollback: true });
+	for (const bad of [{ id: "../bad" }, { repository: "invalid" }, { revision: "" }, { version: "latest" }]) {
+		assert.equal((await local.refresh(request({ ...selection, ...bad }))).status, 400);
+	}
+	assert.deepEqual(calls, []);
+	assert.equal((await local.refresh(request(selection))).status, 200);
+	assert.deepEqual(calls, [selection]);
+});

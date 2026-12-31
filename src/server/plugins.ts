@@ -63,6 +63,7 @@ function createRuntime(waitForBeforeInit?: Promise<void>): Runtime {
 	const installationErrors: Record<string, string> = Object.create(null);
 	const host = createPluginHost({
 		directory: pluginDirectory, core, appVersion: packageJson.version, installationErrors,
+		safeMode: process.env.LH_PLUGIN_SAFE_MODE === "1",
 		// The process-global runtime owns one admission slot across all plugins
 		// and every separately compiled Next route module.
 		convertDocument: createPluginDocumentConverter().convert,
@@ -243,6 +244,7 @@ export function isCommunityCatalogEnabled(
 // expose catalog writes to clients of an unauthenticated network server.
 export const pluginTransport = createPluginTransport({
 	getHost: getPluginHost, directory: pluginDirectory,
+	get allowRollback() { return !browserOnlyMode() || isAuthRequired(); },
 	get catalogFetch() {
 		return isCommunityCatalogEnabled() ? fetch : undefined;
 	},

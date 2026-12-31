@@ -47,6 +47,12 @@ export interface PluginInfo {
 	id: string;
 	/** Host-owned package provenance; never read from a plugin manifest. */
 	origin: "core" | "community";
+	/** Host diagnostics. Declarations are informational, not access controls. */
+	pluginDependencies?: string[];
+	declaredAccess?: string[];
+	observedCalls?: string[];
+	pausedBySafeMode?: boolean;
+	previousVersion?: string;
 	/** Verified catalog origin of the installed build. */
 	repository?: string;
 	manifest?: PluginManifest;

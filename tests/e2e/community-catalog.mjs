@@ -42,8 +42,9 @@ const bundle = await build({
 		builder.onResolve({ filter: /^@\/components\/plugins$/ }, args => ({ path: args.path, namespace: "fixture" }));
 		builder.onLoad({ filter: /.*/, namespace: "fixture" }, () => ({ contents: `
 			export const usePlugins = () => ({
-				snapshot: { catalogAvailable: true, directory: "local", conflicts: [], plugins: [
+				snapshot: { allowRollback: true, catalogAvailable: true, directory: "local", conflicts: [], plugins: [
 					{ info: { origin: "community", id: "geometry", repository: "owner/geometry", revision: "b".repeat(64),
+						previousVersion: "0.9.0", pluginDependencies: ["missing"], declaredAccess: ["Network"], observedCalls: ["events.on"],
 						manifest: { name: "Geometry", version: "1.0.0" }, enabled: false, error: window.geometryError } },
 					{ info: { origin: "community", id: "local", manifest: { name: "Local" }, enabled: false } }
 				] },
@@ -150,6 +151,19 @@ for (const [engine, options] of [[chromium, { viewport: { width: 1366, height: 9
 			{ action: "update", id: "geometry", repository: "owner/geometry", version: release.version, sha256: release.sha256, revision: "b".repeat(64) },
 			{ action: "remove", id: "geometry", repository: "owner/geometry", version: "1.0.0", revision: "b".repeat(64) },
 		]);
+		const diagnostics = page.getByTestId("diagnostics-geometry");
+		await press(diagnostics.locator("summary"));
+		for (const text of ["missing (missing)", "Network", "events.on", "Direct file and network access is not tracked"]) {
+			await expect(diagnostics).toContainText(text);
+		}
+		await press(button("Restore version 0.9.0"));
+		await press(button("Cancel"));
+		assert.equal(await page.evaluate(() => window.operations.length), 3);
+		await press(button("Restore version 0.9.0"));
+		await press(button("Confirm rollback"));
+		assert.deepEqual(await page.evaluate(() => window.operations.at(-1)), {
+			action: "rollback", id: "geometry", repository: "owner/geometry", version: "0.9.0", revision: "b".repeat(64),
+		});
 		await press(tab("Community"));
 		await press(button("Try again"));
 		await expect(search).toHaveValue("");

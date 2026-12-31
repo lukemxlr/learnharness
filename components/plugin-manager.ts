@@ -79,6 +79,8 @@ export interface PluginSnapshot {
 	readonly questionRenderers?: readonly QuestionRendererRegistration[];
 	readonly problemRenderers?: readonly ProblemRendererRegistration[];
 	catalogAvailable?: boolean;
+	allowRollback?: boolean;
+	safeMode?: boolean;
 	directory: string;
 	conflicts: readonly { id: string; error: string }[];
 	loading: boolean;
@@ -326,7 +328,7 @@ export class PluginFrontendManager {
 		if (this.disposed || this.mutations) return;
 		const generation = ++this.requestGeneration;
 		try {
-			const body = await this.json("/api/plugins") as { catalogAvailable?: boolean; hostId?: string; plugins: PluginInfo[]; directory: string; conflicts?: { id: string; error: string }[] };
+			const body = await this.json("/api/plugins") as { safeMode?: boolean; allowRollback?: boolean; catalogAvailable?: boolean; hostId?: string; plugins: PluginInfo[]; directory: string; conflicts?: { id: string; error: string }[] };
 			if (this.disposed || generation !== this.requestGeneration) return;
 			// A profile restore replaces the host even when plugin assets are unchanged.
 			if (this.hostId && this.hostId !== body.hostId) {
@@ -334,7 +336,7 @@ export class PluginFrontendManager {
 			}
 			this.hostId = body.hostId;
 			this.reconcile(body.plugins);
-			this.publish({ catalogAvailable: body.catalogAvailable, directory: body.directory, conflicts: body.conflicts ?? [], loading: false, ...(clearError ? { error: undefined } : {}) });
+			this.publish({ safeMode: body.safeMode, allowRollback: body.allowRollback, catalogAvailable: body.catalogAvailable, directory: body.directory, conflicts: body.conflicts ?? [], loading: false, ...(clearError ? { error: undefined } : {}) });
 		} catch (error) {
 			if (generation === this.requestGeneration) this.publish({ loading: false, error: message(error) });
 		}

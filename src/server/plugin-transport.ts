@@ -20,6 +20,7 @@ import type { PluginFrontendContext, PluginInfo } from "../core/plugins.ts";
 /** Thin HTTP adapter, separately injectable so its tests never boot plugins. */
 export interface PluginTransportHost {
 	hostId?: string;
+	safeMode?: boolean;
 	changeCatalog?: ReturnType<typeof createPluginHost>["changeCatalog"];
 	list(): PluginInfo[];
 	conflicts(): { id: string; error: string }[];
@@ -37,7 +38,7 @@ async function objectBody(request: Request): Promise<Record<string, unknown>> {
 	if (!body || typeof body !== "object" || Array.isArray(body)) throw new InputError("Expected a JSON object");
 	return body as Record<string, unknown>;
 }
-export function createPluginTransport(deps: { getHost(): Promise<PluginTransportHost>; directory: string; catalogFetch?: typeof fetch }) {
+export function createPluginTransport(deps: { getHost(): Promise<PluginTransportHost>; directory: string; catalogFetch?: typeof fetch; allowRollback?: boolean }) {
 	const profileDir = path.resolve(/* turbopackIgnore: true */ deps.directory, "..");
 	const statusOf = (error: unknown): number => {
 		if (error instanceof InputError) return 400;
@@ -74,11 +75,29 @@ export function createPluginTransport(deps: { getHost(): Promise<PluginTransport
 			);
 		}
 	};
-	const catalog = (host: PluginTransportHost) => ({ ...(deps.catalogFetch ? { catalogAvailable: true } : {}), hostId: host.hostId, plugins: host.list(), directory: deps.directory, conflicts: host.conflicts() });
+	const catalog = (host: PluginTransportHost) => ({
+		...(deps.catalogFetch ? { catalogAvailable: true } : {}),
+		...(deps.allowRollback ? { allowRollback: true } : {}),
+		...(host.safeMode ? { safeMode: true } : {}),
+		hostId: host.hostId, plugins: host.list(), directory: deps.directory, conflicts: host.conflicts(),
+	});
 	return {
 		list: () => guarded(async () => json(catalog(await deps.getHost()))),
 		refresh: (request: Request) => guarded(async () => {
 			const body = await objectBody(request);
+			if (body.action === "rollback" && deps.allowRollback) {
+				const { id, repository, version, revision } = body;
+				if (typeof id !== "string" || id.length > 80 || !PLUGIN_ID_PATTERN.test(id) ||
+					typeof repository !== "string" || !repositoryPattern.test(repository) ||
+					typeof version !== "string" || !/^\d{1,8}\.\d{1,8}\.\d{1,8}$/.test(version) ||
+					typeof revision !== "string" || !checksumPattern.test(revision)) throw new InputError("Invalid rollback selection");
+				assertProfileMutationAdmitted();
+				const host = await deps.getHost();
+				if (!host.changeCatalog) throw new InputError("Rollback is unavailable");
+				await host.changeCatalog({ action: "rollback", id, repository, version, revision }, request.signal,
+					async () => { throw new Error("Rollback is offline only"); });
+				return json({ ok: true });
+			}
 			if (deps.catalogFetch && body.action === "browse") {
 				return json(await readCommunityCatalog(true, request.signal, deps.catalogFetch));
 			}

@@ -26,6 +26,36 @@ function fixture(t: TestContext) {
 	return { root, directory, core, deps, pkg, host };
 }
 
+test("C11 safe startup keeps core active, community code dormant, and saved choices intact", async t => {
+	const f = fixture(t);
+	f.pkg("official", "core");
+	const dist = f.pkg("community", "community", "throw Error('must not execute');");
+	const manifest = path.join(dist, "manifest.json");
+	fs.writeFileSync(manifest, JSON.stringify({ ...JSON.parse(fs.readFileSync(manifest, "utf8")),
+		pluginDependencies: ["official", "absent"], declaredAccess: ["Network"] }));
+	const state = path.join(f.root, "data", "plugins-state.json");
+	const saved = JSON.stringify({ version: 1, enabled: { official: true, community: true } });
+	fs.writeFileSync(state, saved);
+	const host = createPluginHost({ ...f.deps, safeMode: true });
+	t.after(() => host.dispose());
+	await host.initialize();
+	await host.refresh();
+	const plugin = host.list().find(p => p.id === "community")!;
+	assert.equal(plugin.enabled, false);
+	assert.equal(plugin.pausedBySafeMode, true);
+	assert.equal(plugin.error, undefined);
+	assert.deepEqual(plugin.declaredAccess, ["Network"]);
+	assert.deepEqual(plugin.pluginDependencies, ["official", "absent"]);
+	assert.throws(() => host.asset("community", ["main.js"]), /disabled/);
+	await assert.rejects(host.setEnabled("community", true), /safe mode/i);
+	assert.equal(fs.readFileSync(state, "utf8"), saved);
+	await host.call("official", "context");
+	assert.ok(host.list().find(p => p.id === "official")?.observedCalls?.includes("handle"));
+	assert.equal(plugin.observedCalls?.length ?? 0, 0);
+	await host.setEnabled("community", false);
+	assert.equal(JSON.parse(fs.readFileSync(state, "utf8")).enabled.community, false);
+});
+
 test("core packages load directly, default disabled, and never create data or evaluate disabled code", async t => {
 	const f = fixture(t); const code = f.pkg("official", "core", "throw Error('disabled code evaluated')");
 	f.pkg("community", "community");

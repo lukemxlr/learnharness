@@ -505,6 +505,53 @@ function exampleRelease(version: string, id = "u62-example") {
 	return { selection, fetcher };
 }
 
+test("C11 rollback is offline, version-bound, disabled and preserves plugin data", async t => {
+	const f = fixture(t);
+	const first = exampleRelease("1.0.0"), second = exampleRelease("1.1.0");
+	const { id, repository } = first.selection;
+	const signal = new AbortController().signal;
+	await f.host.changeCatalog({ action: "install", ...first.selection }, signal, first.fetcher);
+	const initial = f.host.list()[0]!;
+	const data = path.join(f.directory, id, "data");
+	fs.mkdirSync(data, { recursive: true });
+	fs.writeFileSync(path.join(data, "notes.txt"), "keep");
+	await f.host.changeCatalog({ action: "update", ...second.selection, revision: initial.revision }, signal, second.fetcher);
+	await f.host.dispose();
+	const stateFile = path.resolve(f.directory, "..", "plugins-state.json");
+	const state = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+	state.enabled[id] = true;
+	fs.writeFileSync(stateFile, JSON.stringify(state));
+	const host = createPluginHost({ ...f.deps, safeMode: true });
+	t.after(() => host.dispose());
+	await host.initialize();
+	const current = host.list()[0]!;
+	assert.equal(current.pausedBySafeMode, true);
+	assert.equal(current.previousVersion, "1.0.0");
+	const offline = async () => { throw new Error("unexpected network"); };
+	const restore = { action: "rollback" as const, id, repository, version: "1.0.0", revision: current.revision };
+	await assert.rejects(host.changeCatalog({ ...restore, revision: initial.revision }, signal, offline));
+	await assert.rejects(host.changeCatalog({ ...restore, version: "0.9.0" }, signal, offline));
+	const root = path.join(f.directory, id);
+	const slot = fs.readdirSync(root).find(name => name.startsWith(".lh-previous-"))!;
+	const file = path.join(root, slot, "dist", "manifest.json");
+	const original = fs.readFileSync(file);
+	fs.appendFileSync(file, " ");
+	await assert.rejects(host.changeCatalog(restore, signal, offline));
+	assert.equal(host.list()[0]?.revision, current.revision);
+	fs.writeFileSync(file, original);
+	await host.changeCatalog(restore, signal, offline);
+	await host.dispose();
+	const next = createPluginHost(f.deps);
+	t.after(() => next.dispose());
+	await next.initialize();
+	assert.equal(next.list()[0]?.revision, initial.revision);
+	assert.equal(next.list()[0]?.enabled, false);
+	assert.equal(next.list()[0]?.previousVersion, undefined);
+	assert.equal(fs.readFileSync(path.join(data, "notes.txt"), "utf8"), "keep");
+	await next.setEnabled(id, true);
+	assert.equal(await next.call(id, "version"), "1.0.0");
+});
+
 test("catalog keeps installs off, preserves the running build on cancellation and retains data after removal", async t => {
 	const f = fixture(t);
 	const first = exampleRelease("1.0.0"), second = exampleRelease("1.1.0");

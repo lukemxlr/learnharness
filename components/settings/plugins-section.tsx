@@ -64,6 +64,12 @@ export function PluginsSection({ onOpenSettings, origin = "installed" }: {
 				}}>{tabs[key]}</button>)}
 		</div>
 		<div id="plugins-panel" role="tabpanel" aria-labelledby={"plugins-tab-" + tab} className="min-w-0 space-y-3">
+		{snapshot.safeMode && <p role="status" className="rounded-lg border p-3 text-sm">Safe mode · Community plugins are paused. Restart normally to resume saved choices.</p>}
+		{tab === "installed" && <details className="text-sm">
+			<summary className="min-h-11 cursor-pointer py-3 font-medium">Troubleshoot plugins</summary>
+			<p>In the local desktop app, choose “Restart without Community plugins” from the app menu. If startup fails, launch with <code>--plugin-safe-mode</code>. For a server, set <code>LH_PLUGIN_SAFE_MODE=1</code> before starting it.</p>
+			<p>Open a plugin’s diagnostics below. Disable the affected plugin before restarting normally. Catalog updates can keep one local version for recovery.</p>
+		</details>}
 		{!core && <p className="font-prose text-sm text-muted-foreground">{PLUGIN_TRUST_WARNING}</p>}
 		{(core || tab === "updates") && <p className="text-sm text-muted-foreground">Core plugins update with LearnHarness.</p>}
 		{favorites.temporary && <p role="status">Favorites are available only until this panel closes.</p>}
@@ -134,9 +140,27 @@ function PluginRow({ plugin, onSettings, favorites }: { favorites: Favorites; pl
 				{info.enabled && <button type="button" aria-label={`Settings for ${name}`} title={`Settings for ${name}`}
 					className="flex size-7 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
 					onClick={onSettings}><Settings className="size-3.5" aria-hidden="true" /></button>}
-				<Toggle label={`Enable ${name}`} checked={info.enabled} disabled={!manager || plugin.busy || snapshot.refreshing || (!info.enabled && (!info.manifest || !!(info.repository && info.error)))} onChange={enabled => void manager?.setEnabled(info.id, enabled)} />
+				<Toggle label={`Enable ${name}`} checked={info.enabled} disabled={!manager || plugin.busy || snapshot.refreshing || (snapshot.safeMode && info.origin === "community") || (!info.enabled && (!info.manifest || !!(info.repository && info.error)))} onChange={enabled => void manager?.setEnabled(info.id, enabled)} />
 			</div>
 		</SettingsRow>
+		{info.pausedBySafeMode && <Button variant="outline" disabled={!manager || plugin.busy || snapshot.refreshing}
+			onClick={() => void manager?.setEnabled(info.id, false)}>Keep disabled after restart</Button>}
+		<details className="text-sm [overflow-wrap:anywhere]" data-testid={`diagnostics-${info.id}`}>
+			<summary className="min-h-11 cursor-pointer py-3">Diagnostics</summary>
+			<p>{info.id} · {info.pausedBySafeMode ? "Paused by safe mode" : info.status}</p>
+			{info.manifest && <p>Plugin API {info.manifest.apiVersion} · Minimum LearnHarness {info.manifest.minAppVersion}</p>}
+			<p>Declared dependencies · {info.pluginDependencies?.map(id => {
+				const dependency = snapshot.plugins.find(item => item.info.id === id);
+				return `${id} (${dependency ? dependency.error ? "error" : dependency.info.status : "missing"})`;
+			}).join(", ") || "None declared"}</p>
+			<p>Declared access · {info.declaredAccess?.join(", ") || "Not declared"}</p>
+			<p>Observed host calls this session · {info.observedCalls?.join(", ") || "None recorded"}</p>
+			<p className="text-muted-foreground">Only selected host calls are recorded. Direct file and network access is not tracked. Declarations do not restrict access.</p>
+			{info.origin === "community" && info.repository && snapshot.allowRollback && manager && info.previousVersion &&
+				(info.enabled ? <p>Disable the plugin before restoring version {info.previousVersion}.</p> :
+					<CatalogAction key={info.revision} action="rollback" refresh={() => manager.reload()}
+						selection={{ id: info.id, repository: info.repository, revision: info.revision, version: info.previousVersion }} />)}
+		</details>
 		{info.origin === "community" && snapshot.catalogAvailable && manager && info.repository && info.manifest && !info.enabled && !info.error &&
 			<CatalogAction key={info.revision} action="remove" refresh={() => manager.reload()}
 				selection={{ id: info.id, repository: info.repository, revision: info.revision, version: info.manifest.version }} />}

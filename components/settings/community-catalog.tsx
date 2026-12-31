@@ -16,7 +16,7 @@ export async function catalogRequest(body: object, signal: AbortSignal) {
 }
 
 export function CatalogAction({ action, selection, refresh }: {
-	action: "install" | "update" | "remove";
+	action: "install" | "update" | "remove" | "rollback";
 	selection: { id: string; repository: string; version: string; sha256?: string; revision?: string };
 	refresh: () => Promise<void>;
 }) {
@@ -25,7 +25,7 @@ export function CatalogAction({ action, selection, refresh }: {
 	const [message, setMessage] = useState("");
 	const pending = useRef<AbortController | null>(null);
 	useEffect(() => () => pending.current?.abort(), []);
-	const title = action === "install" ? "Install" : action === "update" ? "Update" : "Remove";
+	const title = action === "rollback" ? `Restore version ${selection.version}` : action === "install" ? "Install" : action === "update" ? "Update" : "Remove";
 	async function run() {
 		const controller = new AbortController();
 		pending.current = controller;
@@ -33,7 +33,7 @@ export function CatalogAction({ action, selection, refresh }: {
 		setMessage("");
 		try {
 			await catalogRequest({ action, ...selection }, controller.signal);
-			setMessage(action === "update" ? "Restart LearnHarness before enabling this version." : action === "install" ? "Installed and disabled." : "Removed. Data kept.");
+			setMessage(action === "update" || action === "rollback" ? "Restart LearnHarness before enabling this version." : action === "install" ? "Installed and disabled." : "Removed. Data kept.");
 		} catch (error) {
 			setMessage(controller.signal.aborted ? "Request cancelled. Check the installed version." : error instanceof Error ? error.message : "Request failed");
 		} finally {
@@ -43,7 +43,9 @@ export function CatalogAction({ action, selection, refresh }: {
 		}
 	}
 	return <div className="space-y-2 text-sm">
-		{confirm && <p>{selection.id} · {selection.version} · github.com/{selection.repository}. {action === "remove"
+		{confirm && <p>{selection.id} · {selection.version} · github.com/{selection.repository}. {action === "rollback"
+			? "Replace the installed code with this local copy and leave it disabled. Saved data stays unchanged. Older code may not understand newer data. Restart LearnHarness before enabling."
+			: action === "remove"
 			? "Only the installed build will be removed. Your data stays on this computer."
 			: "Enabling this plugin runs code on the host computer with file and network access. A matching checksum does not establish trust."}</p>}
 		<div className="flex flex-wrap gap-2">

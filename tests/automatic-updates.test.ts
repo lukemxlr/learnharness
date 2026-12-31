@@ -129,8 +129,24 @@ function fixture({ packaged = true, updaterMissing = false } = {}) {
 		state: () => JSON.parse(JSON.stringify(run("updateState"))),
 		check: async (manual = false) => { run(`checkForUpdates({ manual: ${manual} })`); await Promise.resolve(); await Promise.resolve(); },
 		menuCheck: () => menu[0]!.submenu!.find(item => item.label === "Check for Updates…")!.click!(),
+		safeRestart: () => menu[0]!.submenu!.find(item => item.label === "Restart without Community plugins")?.click,
 	};
 }
+
+it("C11 offers a single safe relaunch only for a local managed server", () => {
+	const f = fixture();
+	const calls: string[][] = [];
+	Object.assign(f.app, { relaunch: ({ args }: { args: string[] }) => calls.push([...args]) });
+	f.run("installMenu({ remoteMode: true })");
+	assert.equal(f.safeRestart(), undefined);
+	f.run("installMenu()");
+	assert.equal(f.safeRestart(), undefined, "external dev server is not controlled by the app");
+	f.run("delete process.env.LH_DEV_URL; process.argv = ['app', '--local']; installMenu()");
+	assert.ok(f.safeRestart());
+	f.safeRestart()!();
+	f.safeRestart()!();
+	assert.deepEqual(calls, [["--local", "--plugin-safe-mode"]]);
+});
 
 describe("automatic-update preference gate", () => {
 	it("explicit OFF skips automatic checks, but manual checks still run without reading the preference", async () => {

@@ -67,6 +67,7 @@ export function hasActivePluginCalls(): boolean {
 
 export interface PluginHostDependencies {
 	directory: string;
+	safeMode?: boolean;
 	/** App-owned flat built packages and a separate writable data root. */
 	core?: { directory: string; dataDirectory: string; ids: readonly string[] };
 	appVersion: string;
@@ -115,6 +116,7 @@ interface Activation {
 }
 interface Package {
 	info: PluginInfo;
+	observed?: Set<string>;
 	rootDirectory: string;
 	directory: string;
 	files: Map<string, Buffer>;
@@ -124,9 +126,11 @@ interface Package {
 	blocked?: boolean;
 	contributionWarning?: string;
 }
-interface Install { repository: string; tree: string; revision: string; removed?: boolean }
+interface PreviousBuild { slot: string; tree: string; revision: string; version: string }
+interface Install { repository: string; tree: string; revision: string; removed?: boolean; previous?: PreviousBuild }
 interface State { version: 1; enabled: Record<string, boolean>; catalog?: Record<string, Install> }
 type CatalogChange = (CatalogSelection & { action: "install" }) | (CatalogSelection & { action: "update"; revision: string })
+	| { action: "rollback"; id: string; repository: string; revision: string; version: string }
 	| { action: "remove"; id: string; repository: string; revision: string };
 const errorText = (e: unknown) => e instanceof Error ? e.message : String(e);
 const exists = (p: string) => { try { fs.lstatSync(p); return true; } catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") return false; throw e; } };
@@ -159,7 +163,17 @@ export function readPluginState(filename: string): State {
 			|| typeof item.tree !== "string" || !checksumPattern.test(item.tree) || typeof item.revision !== "string" || !checksumPattern.test(item.revision)) {
 			throw new Error("Invalid plugin catalog record");
 		}
-		catalog[id] = { repository: item.repository, tree: item.tree, revision: item.revision, ...(item.removed === true ? { removed: true } : {}) };
+		const previous = item.previous;
+		const install: Install = { repository: item.repository, tree: item.tree, revision: item.revision, ...(item.removed === true ? { removed: true } : {}) };
+		if (previous !== undefined) {
+			if (!object(previous) || typeof previous.slot !== "string" ||
+				!/^\.lh-previous-[a-zA-Z0-9]{6}$/.test(previous.slot) ||
+				typeof previous.tree !== "string" || !checksumPattern.test(previous.tree) ||
+				typeof previous.revision !== "string" || !checksumPattern.test(previous.revision) ||
+				typeof previous.version !== "string" || !/^\d+\.\d+\.\d+$/.test(previous.version)) throw new Error("Invalid previous plugin build");
+			install.previous = { slot: previous.slot, tree: previous.tree, revision: previous.revision, version: previous.version };
+		}
+		catalog[id] = install;
 	}
 	return { version: 1, enabled, catalog };
 }
@@ -193,7 +207,12 @@ function snapshot(rootDirectory: string, id: string, appVersion: string, origin:
 	pluginRoot(directory);
 	const files = new Map<string, Buffer>();
 	const manifestBytes = fs.readFileSync(/* turbopackIgnore: true */ regularFile(directory, "manifest.json"));
-	const manifest = Object.freeze(parsePluginManifest(JSON.parse(manifestBytes.toString("utf8")), id, appVersion));
+	const raw = JSON.parse(manifestBytes.toString("utf8"));
+	const manifest = Object.freeze(parsePluginManifest(raw, id, appVersion));
+	const labels = (value: unknown): string[] => Array.isArray(value) ? [...new Set(value.slice(0, 32)
+		.filter((v): v is string => typeof v === "string" && v.length <= 160 && !!v.trim()))] : [];
+	const pluginDependencies = labels(raw.pluginDependencies).filter(name => PLUGIN_ID_PATTERN.test(name));
+	const declaredAccess = labels(raw.declaredAccess);
 	function collect(relative: string): void {
 		for (const name of fs.readdirSync(/* turbopackIgnore: true */ path.join(/* turbopackIgnore: true */ directory, relative)).sort()) {
 			if (!safeSegment(name) || (!relative && name === "data")) continue;
@@ -210,8 +229,47 @@ function snapshot(rootDirectory: string, id: string, appVersion: string, origin:
 	for (const entry of [manifest.main, manifest.backend, manifest.styles]) if (entry && !files.has(entry)) throw new Error(`Missing plugin entry: ${entry}`);
 	const hash = createHash("sha256");
 	for (const [file, bytes] of files) { hash.update(`${file.length}:${file}:${bytes.length}:`); hash.update(bytes); }
-	return { rootDirectory, directory, files, info: { id, origin, manifest, enabled: false, status: "disabled", revision: hash.digest("hex") } };
+	return { rootDirectory, directory, files, info: { id, origin, manifest, enabled: false, status: "disabled", revision: hash.digest("hex"),
+		...(pluginDependencies.length ? { pluginDependencies } : {}), ...(declaredAccess.length ? { declaredAccess } : {}) } };
 }
+/** Only verified distribution bytes enter a rollback slot. Never copy the plugin's data directory. */
+function retainBuild(root: string, install: Install, version: string): PreviousBuild {
+	const slot = fs.mkdtempSync(path.join(/* turbopackIgnore: true */ root, ".lh-previous-"));
+	const copy = path.join(/* turbopackIgnore: true */ slot, "dist");
+	try {
+		fs.cpSync(path.join(/* turbopackIgnore: true */ root, "dist"), copy, { recursive: true, verbatimSymlinks: true, force: false, errorOnExist: true });
+		if (catalogTreeDigest(copy) !== install.tree) throw new Error("Previous plugin build changed during copying");
+		return { slot: path.basename(slot), version, tree: install.tree, revision: install.revision };
+	} catch (error) {
+		fs.rmSync(/* turbopackIgnore: true */ slot, { recursive: true, force: true });
+		throw error;
+	}
+}
+
+function previousPackage(root: string, id: string, appVersion: string, prior: PreviousBuild) {
+	const slot = path.join(/* turbopackIgnore: true */ root, prior.slot);
+	pluginRoot(slot);
+	const dist = path.join(/* turbopackIgnore: true */ slot, "dist");
+	if (catalogTreeDigest(dist) !== prior.tree) throw new PluginHostError(409, "Previous build unavailable or modified");
+	const pkg = snapshot(slot, id, appVersion, "community");
+	if (pkg.info.revision !== prior.revision || pkg.info.manifest?.version !== prior.version ||
+		catalogTreeDigest(dist, pkg.files) !== prior.tree) throw new PluginHostError(409, "Previous plugin build does not match");
+	return pkg;
+}
+
+function retirePrevious(root: string, prior?: PreviousBuild) {
+	if (!prior) return;
+	try {
+		pluginRoot(root);
+		const slot = path.join(/* turbopackIgnore: true */ root, prior.slot);
+		pluginRoot(slot);
+		const dist = path.join(/* turbopackIgnore: true */ slot, "dist");
+		if (catalogTreeDigest(dist) !== prior.tree) return;
+		fs.rmSync(/* turbopackIgnore: true */ dist, { recursive: true });
+		fs.rmdirSync(/* turbopackIgnore: true */ slot);
+	} catch { /* Leave unexpected files untouched. A committed change must not roll back. */ }
+}
+
 const mimeTypes: Record<string, string> = {
 	".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".json": "application/json; charset=utf-8",
 	".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp",
@@ -225,6 +283,7 @@ const loadedCatalogBuilds = new Map<string, string>();
 export function createPluginHost(deps: PluginHostDependencies) {
 	// Installed packages/state are runtime inputs, not build-time dependencies.
 	const directory = path.resolve(/* turbopackIgnore: true */ deps.directory);
+	const safeMode = deps.safeMode === true;
 	const profileDir = path.resolve(/* turbopackIgnore: true */ directory, "..");
 	const stateFile = path.resolve(/* turbopackIgnore: true */ directory, "..", "plugins-state.json");
 	const core = deps.core ? { ...deps.core, ids: Object.freeze([...deps.core.ids]) } : undefined;
@@ -279,6 +338,7 @@ export function createPluginHost(deps: PluginHostDependencies) {
 	}
 	async function activate(pkg: Package): Promise<void> {
 		assertOpen();
+		if (safeMode && pkg.info.origin === "community") throw new PluginHostError(409, "Community plugins are paused in safe mode");
 		if (!pkg.info.manifest || pkg.blocked || pkg.restart) {
 			pkg.info.status = "error";
 			return;
@@ -299,11 +359,13 @@ export function createPluginHost(deps: PluginHostDependencies) {
 				const services = deps.createServices({ manifest, directory: pkg.directory, dataDirectory, signal: activation.controller.signal, cleanup });
 				cleanup(() => services.agents.dispose());
 				cleanup(() => services.workers.dispose());
+				const observed = pkg.observed ??= new Set<string>();
 				const ctx: PluginBackendContext = {
 					manifest, directory: pkg.directory, dataDirectory, signal: activation.controller.signal, cleanup, ...services,
-					createBackgroundTool(context, definition) { requireLive(); return services.createBackgroundTool(context, definition); },
+					createBackgroundTool(context, definition) { requireLive(); observed.add("createBackgroundTool"); return services.createBackgroundTool(context, definition); },
 					registerInstructions(contribution: PluginInstructions) {
 						requireLive();
+						observed.add("registerInstructions");
 						const agents = targets(contribution?.agents);
 						if (typeof contribution.text !== "string" || !contribution.text.trim()) throw new Error("Plugin instructions must contain nonempty text");
 						const registered = { agents, text: contribution.text };
@@ -312,6 +374,7 @@ export function createPluginHost(deps: PluginHostDependencies) {
 					},
 					registerTools(contribution: PluginTools) {
 						requireLive();
+						observed.add("registerTools");
 						const agents = targets(contribution?.agents);
 						if (typeof contribution.create !== "function") throw new Error("Plugin tools require a native tool factory");
 						const registered = { agents, create: contribution.create.bind(contribution) };
@@ -320,6 +383,7 @@ export function createPluginHost(deps: PluginHostDependencies) {
 					},
 					registerQuestionType(definition) {
 						requireLive();
+						observed.add("registerQuestionType");
 						const registered = preparePluginQuestionType(definition);
 						if (activation.questions.has(registered.id)) throw new Error(`Duplicate plugin question type: ${registered.id}`);
 						const controller = new AbortController();
@@ -335,6 +399,7 @@ export function createPluginHost(deps: PluginHostDependencies) {
 					},
 					registerProblemType(definition) {
 						requireLive();
+						observed.add("registerProblemType");
 						const registered = preparePluginProblemType(definition);
 						if (activation.problems.has(registered.id)) throw new Error(`Duplicate plugin problem type: ${registered.id}`);
 						const controller = new AbortController();
@@ -350,6 +415,7 @@ export function createPluginHost(deps: PluginHostDependencies) {
 					},
 					handle(name, handler) {
 						requireLive();
+						observed.add("handle");
 						if (!operationId.test(name) || typeof handler !== "function") throw new Error("Invalid plugin operation id or handler");
 						if (activation.handlers.has(name)) throw new Error(`Duplicate plugin operation: ${name}`);
 						// Unique token prevents a stale unregister from deleting a replacement.
@@ -360,6 +426,7 @@ export function createPluginHost(deps: PluginHostDependencies) {
 					events: {
 						on(listener) {
 							requireLive();
+							observed.add("events.on");
 							if (typeof listener !== "function") throw new Error("Invalid plugin event listener");
 							let subscribed = true;
 							const unsubscribe = deps.subscribeEvents?.(event => {
@@ -371,6 +438,7 @@ export function createPluginHost(deps: PluginHostDependencies) {
 						},
 						emit(topic, data) {
 							if (!live(pkg, activation)) return;
+							observed.add("events.emit");
 							if (!operationId.test(topic)) throw new Error("Invalid plugin notification topic");
 							try { deps.onNotification?.({ pluginId: manifest.id, topic, data }); } catch { /* Isolate observers. */ }
 						},
@@ -431,6 +499,12 @@ export function createPluginHost(deps: PluginHostDependencies) {
 				if (origin === "community" && installed && !installed.removed) {
 					if (candidate.info.revision !== installed.revision || catalogTreeDigest(candidate.directory) !== installed.tree) throw new Error("Catalog build changed locally");
 					candidate.info.repository = installed.repository;
+					if (installed.previous) {
+						try {
+							previousPackage(root, id, deps.appVersion, installed.previous);
+							candidate.info.previousVersion = installed.previous.version;
+						} catch { /* A missing or incompatible fallback never blocks the live build. */ }
+					}
 					const loaded = loadedCatalogBuilds.get(candidate.directory);
 					if (loaded && loaded !== installed.tree) {
 						needsRestart.add(id);
@@ -455,7 +529,8 @@ export function createPluginHost(deps: PluginHostDependencies) {
 				}
 				continue;
 			}
-			candidate.info.enabled = state.enabled[id] === true;
+			if (safeMode && origin === "community") candidate.info.pausedBySafeMode = state.enabled[id] === true;
+			else candidate.info.enabled = state.enabled[id] === true;
 			packages.set(id, candidate);
 			if (candidate.info.enabled && !candidate.blocked) await activate(candidate);
 		}
@@ -596,6 +671,7 @@ export function createPluginHost(deps: PluginHostDependencies) {
 
 	return {
 		hostId: randomUUID(),
+		safeMode,
 		initialize: async () => {
 			assertOpen();
 			const opToken = isInsideProfileReloadScope(profileDir)
@@ -642,7 +718,9 @@ export function createPluginHost(deps: PluginHostDependencies) {
 		conflicts(): { id: string; error: string }[] { assertOpen(); return conflicts.map(value => ({ ...value })); },
 		list(): PluginInfo[] {
 			assertOpen();
-			return [...packages.values()].map(({ info }) => ({ ...info, ...(info.manifest ? { manifest: { ...info.manifest } } : {}) })).sort((a, b) => a.id.localeCompare(b.id));
+			return [...packages.values()].map(({ info, observed }) => ({ ...info,
+				...(observed?.size ? { observedCalls: [...observed].sort() } : {}),
+				...(info.manifest ? { manifest: { ...info.manifest } } : {}) })).sort((a, b) => a.id.localeCompare(b.id));
 		},
 		async changeCatalog(request: CatalogChange, signal: AbortSignal, fetcher: typeof fetch) {
 			assertOpen();
@@ -653,7 +731,7 @@ export function createPluginHost(deps: PluginHostDependencies) {
 			try {
 				assertPluginProfileAdmitted(profileDir);
 				signal.throwIfAborted();
-				const download = request.action === "remove" ? null : await downloadSelectedRelease(request, signal, fetcher);
+				const download = request.action === "remove" || request.action === "rollback" ? null : await downloadSelectedRelease(request, signal, fetcher);
 				const files = download && verifyCommunityPluginPackage(download.zip, download.selected, deps.appVersion);
 				return await enqueue(async () => {
 					assertOpen();
@@ -691,15 +769,37 @@ export function createPluginHost(deps: PluginHostDependencies) {
 							throw new PluginHostError(409, "The selected catalog build is no longer installed");
 						}
 						if (request.action === "remove") {
-							removeCatalogFiles(directory, id, previous.tree, () => save({ ...previous, removed: true }));
+							removeCatalogFiles(directory, id, previous.tree, () => save({ repository, tree: previous.tree, revision: previous.revision, removed: true }));
+							retirePrevious(root, previous.previous);
 							packages.delete(id);
-						} else if (files) {
-							if (compareCommunityVersions(request.version, current.info.manifest!.version) <= 0) throw new PluginHostError(409, "Expected a newer release");
-							publishCatalogFiles(directory, id, files, tree => {
+						} else if (request.action === "rollback") {
+							const prior = previous.previous;
+							if (!prior || prior.version !== request.version) throw new PluginHostError(409, "Previous version unavailable");
+							const restored = previousPackage(root, id, deps.appVersion, prior);
+							publishCatalogFiles(directory, id, restored.files, tree => {
 								const revision = snapshot(root, id, deps.appVersion, "community").info.revision;
-								if (catalogTreeDigest(dist, files) !== tree) throw new Error("Published package changed");
+								if (tree !== prior.tree || revision !== prior.revision || catalogTreeDigest(dist) !== tree) throw new Error("Restored package changed");
 								save({ repository, tree, revision });
 							}, previous.tree);
+							retirePrevious(root, prior);
+							needsRestart.add(id);
+							delete current.info.previousVersion;
+							delete current.info.pausedBySafeMode;
+						} else if (files) {
+							if (compareCommunityVersions(request.version, current.info.manifest!.version) <= 0) throw new PluginHostError(409, "Expected a newer release");
+							const retained = retainBuild(root, previous, current.info.manifest!.version);
+							try {
+								publishCatalogFiles(directory, id, files, tree => {
+									const revision = snapshot(root, id, deps.appVersion, "community").info.revision;
+									if (catalogTreeDigest(dist, files) !== tree) throw new Error("Published package changed");
+									save({ repository, tree, revision, previous: retained });
+								}, previous.tree);
+							} catch (error) {
+								retirePrevious(root, retained);
+								throw error;
+							}
+							retirePrevious(root, previous.previous);
+							delete current.info.previousVersion;
 							needsRestart.add(id);
 						}
 					}
@@ -724,12 +824,14 @@ export function createPluginHost(deps: PluginHostDependencies) {
 					await initializeInternal();
 					if (!PLUGIN_ID_PATTERN.test(id) || typeof enabled !== "boolean") throw new PluginHostError(400, "Invalid plugin enable request");
 					const pkg = get(id);
+					if (enabled && safeMode && pkg.info.origin === "community") throw new PluginHostError(409, "Community plugins are paused in safe mode");
 					const state = readPluginState(stateFile); // Recheck before overwriting externally changed state.
 					if (enabled && needsRestart.has(id)) throw new PluginHostError(409, "Restart required before enabling the updated plugin");
 					if (enabled && pkg.info.repository && catalogTreeDigest(pkg.directory) !== state.catalog?.[id]?.tree) throw new PluginHostError(409, "Catalog build changed locally");
 					state.enabled[id] = enabled; writeState(stateFile, state);
 					if (enabled && pkg.activation?.ready) return;
 					pkg.info.enabled = enabled;
+					if (!enabled) delete pkg.info.pausedBySafeMode;
 					if (!enabled) {
 						delete pkg.contributionWarning;
 						const failures = await deactivate(pkg);
@@ -791,6 +893,7 @@ export function createPluginHost(deps: PluginHostDependencies) {
 			};
 			requireCurrent();
 			if (!deps.convertDocument) throw new PluginHostError(503, "Document conversion is unavailable");
+			(pkg.observed ??= new Set()).add("documents.toMarkdown");
 			const signal = AbortSignal.any([activation.controller.signal, request.signal]);
 			try {
 				const result = await deps.convertDocument(request, signal);

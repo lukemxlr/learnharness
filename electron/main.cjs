@@ -235,6 +235,7 @@ let lastRemoteError = null;
 let currentRemoteWindow = null;
 let currentSetupWindow = null;
 let swappingWindow = false;
+let restartingSafely = false;
 let staticAllowedUrl = null;
 
 const REMOTE_CSP = [
@@ -374,6 +375,7 @@ function startServer(port) {
 					// settings-page key change until restart; env wins over file).
 					LH_AUTH_FILE: AUTH_FILE(),
 					LH_DESKTOP_SERVER: "1",
+					...(process.argv.includes("--plugin-safe-mode") ? { LH_PLUGIN_SAFE_MODE: "1" } : {}),
 					LH_DESKTOP_API_SECRET: desktopAPISecret,
 				},
 				stdio: ["ignore", "pipe", "pipe", "ipc"],
@@ -1539,6 +1541,16 @@ function installMenu({ remoteMode = false, onChangeServerUrl } = {}) {
 			]
 			: [
 				...(onChangeServerUrl ? [{ label: "Connect to Server…", accelerator: "CommandOrControl+Alt+S", click: () => onChangeServerUrl() }] : []),
+				...(!process.env.LH_DEV_URL ? [{
+					label: "Restart without Community plugins",
+					click: () => {
+						if (restartingSafely) return;
+						const args = process.argv.slice(1).filter(arg => arg !== "--plugin-safe-mode");
+						app.relaunch({ args: [...args, "--plugin-safe-mode"] });
+						restartingSafely = true;
+						app.quit();
+					},
+				}] : []),
 				{ label: "Check for Updates…", click: () => checkForUpdatesFromMenu() },
 			]),
 		{ type: "separator" },
@@ -1607,7 +1619,7 @@ async function main() {
 		event.preventDefault();
 		if (quitPendingAfterShutdown) return;
 		quitPendingAfterShutdown = true;
-		if (downloadedUpdate && !remoteModeActive) {
+		if (downloadedUpdate && !remoteModeActive && !restartingSafely) {
 			void installUpdateNow(false).then(installed => {
 				if (!installed) {
 					quitAfterGracefulShutdown = true;
