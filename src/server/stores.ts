@@ -16,6 +16,7 @@ import { createSqliteJobStore } from "../store/sqlite/jobs.ts";
 import { createSqliteLearnerStore } from "../store/sqlite/learner.ts";
 import { createSqliteGoalsStore } from "../store/sqlite/goals.ts";
 import { createSqliteActivityIndexStore } from "../store/sqlite/activity-index.ts";
+import { createSqliteDailyGoalStore } from "../store/sqlite/daily-goal.ts";
 import { createSqliteExamSimStore } from "../store/sqlite/exam-sim.ts";
 import { graphStore } from "../store/graph.ts";
 import { sourceOrganizationStore } from "../store/source-organization.ts";
@@ -36,6 +37,7 @@ export const stores = {
 	learnerStore: createSqliteLearnerStore(),
 	goalsStore: createSqliteGoalsStore(),
 	activityIndexStore: createSqliteActivityIndexStore(),
+	dailyGoalStore: createSqliteDailyGoalStore(),
 	examSimStore: createSqliteExamSimStore(),
 };
 

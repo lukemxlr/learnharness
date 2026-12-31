@@ -46,6 +46,8 @@ export interface ServerEvents {
 	"goals-changed": { goalId?: string };
 	/** M2 Activity Index updated or rebuilt. */
 	"activity-index-changed": Record<string, never>;
+	/** D10 voluntary daily goal, timer, external time, or correction changed. */
+	"daily-goal-changed": Record<string, never>;
 	/** M5 Mock Exam Simulation created, autosaved, submitted, graded, or committed. */
 	"exam-sim-changed": { simId?: string };
 	/** Persistent Study Library entries added, renamed, moved, or deleted. */
@@ -73,6 +75,7 @@ export const SERVER_EVENT_TYPES = [
 	"learner-memory-changed",
 	"goals-changed",
 	"activity-index-changed",
+	"daily-goal-changed",
 	"exam-sim-changed",
 	"library-changed",
 ] as const satisfies readonly ServerEventType[];
