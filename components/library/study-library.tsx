@@ -11,6 +11,7 @@ import { useServerEvent } from "@/components/server-events";
 import { ATTACHMENT_INPUT_ACCEPT } from "@/src/core";
 import type { LibraryEntry, LibraryListResponse, LibraryUploadResult, LibraryUsageByEntry, LibraryUsageSummary } from "@/src/core";
 import { LibraryDialog, libraryRequest, type LibraryRequestError } from "./library-picker";
+import { LibraryReaderPanel } from "./library-reader";
 
 function countLabel(count: number, noun: string) {
 	return `${count} ${noun}${count === 1 ? "" : "s"}`;
@@ -140,6 +141,7 @@ export function StudyLibrary({ initial }: { initial: LibraryListResponse }) {
 	const [report, setReport] = useState<LibraryUploadResult>();
 	const [busy, setBusy] = useState(false);
 	const [action, setAction] = useState<Action>();
+	const [readerEntry, setReaderEntry] = useState<LibraryEntry | null>(null);
 	// Per-entry usage shown when the delete dialog opened; the server refuses (409)
 	// when it changed since. Display rows mirror that snapshot (updated only from a
 	// 409 answer or a successful refresh — never silently from stale dialog state).
@@ -325,7 +327,12 @@ export function StudyLibrary({ initial }: { initial: LibraryListResponse }) {
 									<li key={entry.id} className="flex min-h-12 items-center gap-2 px-2 sm:px-3">
 										{entry.kind === "folder"
 											? <button type="button" className="flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-md px-2 text-left hover:bg-accent" onClick={() => { setFolderId(entry.id); setSearch(""); }}>{row}</button>
-											: <a className="flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-md px-2 hover:bg-accent" href={`/api/library/${entry.id}/content?preview=1`} target="_blank" rel="noreferrer">{row}</a>}
+											: <a className="flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-md px-2 hover:bg-accent" href={`/api/library/${entry.id}/content?preview=1`} target="_blank" rel="noreferrer"
+												onClick={(event) => {
+													if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+													event.preventDefault();
+													setReaderEntry(entry);
+												}}>{row}</a>}
 										<span className="shrink-0 text-xs text-muted-foreground">{entry.kind === "file" ? storageSize(entry.sizeBytes ?? 0) : countLabel(data.entries.filter((child) => child.parentId === entry.id).length, "item")}</span>
 										{usage > 0 && <span className="hidden text-xs text-muted-foreground sm:inline">Used in {usage}</span>}
 										<Button type="button" variant="ghost" className="min-h-11 min-w-11 px-2" disabled={busy || !platform} aria-label={`Actions for ${entry.name}`} onClick={() => showAction({ type: "actions", entry })}><EllipsisIcon className="size-4" /></Button>
@@ -338,6 +345,7 @@ export function StudyLibrary({ initial }: { initial: LibraryListResponse }) {
 			{action && <LibraryDialog title={action.type === "new" ? "New folder" : action.type === "actions" ? action.entry.name : `${action.type[0]!.toUpperCase()}${action.type.slice(1)} ${action.entry.name}`} onClose={() => { if (!busy) setAction(undefined); }}>
 				{action.type === "actions" ? <div className="flex flex-col gap-2">
 					<Link className="rounded-md px-3 py-3 text-sm hover:bg-accent" href={`/chat/new?library=${action.entry.id}`}>Start new lesson with this</Link>
+					{action.entry.kind === "file" && <button type="button" className="rounded-md px-3 py-3 text-left text-sm hover:bg-accent" onClick={() => { const entry = action.entry; setAction(undefined); setReaderEntry(entry); }}>Read</button>}
 					<Link className="rounded-md px-3 py-3 text-sm hover:bg-accent" href={`/exams?library=${action.entry.id}`}>Practice exam from this</Link>
 					{action.entry.kind === "file" && <FlashcardLink from="library" id={action.entry.id} />}
 					{action.entry.kind === "file" && <a className="rounded-md px-3 py-3 text-sm hover:bg-accent" href={`/api/library/${action.entry.id}/content?download=1`}>Download</a>}
@@ -366,6 +374,7 @@ export function StudyLibrary({ initial }: { initial: LibraryListResponse }) {
 					</div>
 				</form>}
 			</LibraryDialog>}
+			{readerEntry && <LibraryReaderPanel key={readerEntry.id} entry={readerEntry} entries={data.entries} onClose={() => setReaderEntry(null)} />}
 		</div>
 	);
 }

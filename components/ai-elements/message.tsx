@@ -376,9 +376,18 @@ export const streamdownRemend = { htmlTags: false };
 // after sanitize/harden (its class survives) and before rehype-katex, which
 // Streamdown appends after the list.
 const [hardenPlugin, hardenOptions] = defaultRehypePlugins.harden as [unknown, Record<string, unknown>];
+const [sanitizePlugin, sanitizeOptions] = defaultRehypePlugins.sanitize as [unknown, { protocols?: Record<string, string[]> }];
+const sanitizeProtocols = sanitizeOptions.protocols ?? {};
 export const streamdownRehypePlugins = [
   ...Object.values({
     ...defaultRehypePlugins,
+    sanitize: [sanitizePlugin, {
+      ...sanitizeOptions,
+      protocols: {
+        ...sanitizeProtocols,
+        href: Array.from(new Set([...(sanitizeProtocols.href ?? []), "lh-source", "lh-citation"])),
+      },
+    }],
     harden: [hardenPlugin, { ...hardenOptions, allowedImagePrefixes: [] }],
   }),
   rehypeGluePunctuation,

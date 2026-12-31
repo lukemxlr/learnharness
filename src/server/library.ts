@@ -52,6 +52,7 @@ import { enqueueNamedSerialWork } from "../store/sqlite/queues.ts";
 import { withAppReadTransaction } from "../store/sqlite/db.ts";
 import type { DatabaseSync } from "node:sqlite";
 import { CURRENT_CHAT_VERSION } from "../core/contracts/chat.ts";
+import { SOURCE_REFERENCE_PROMPT } from "../core/source-references.ts";
 import { attachmentResponseHeaders, detectAttachmentMimeType, readAttachmentBytes } from "./attachments.ts";
 import { extractDocumentFromBytes, formatDocumentOutlineHeader, type ExtractedDocument } from "./document-extract.ts";
 import type { MaterialBundleSource } from "./material-bundle.ts";
@@ -1741,6 +1742,10 @@ export function buildSessionLibraryPromptBrief(
 			"Attached study-plan materials available on demand (use search_study_material / read_material_pages with the source ID or filename):",
 			...opts.goalMaterials.slice(0, 20).map((mat) => `- ${mat.filename} (id: ${mat.attachmentId})`),
 		);
+	}
+
+	if (opts?.materialToolsRegistered) {
+		lines.push(SOURCE_REFERENCE_PROMPT);
 	}
 
 	return lines.join("\n");
