@@ -43,6 +43,26 @@ function local(year: number, month: number, day: number, hour: number, minute: n
 }
 
 describe("D10 server daily goal, timer, external time and corrections", () => {
+	it("shares the profile target without copying time logs and keeps entries on profile deletion", async () => {
+		const { getPersonalProfile, savePersonalProfile, clearPersonalProfile } = await import("../src/server/personal-profile.ts");
+		const date = "2026-12-10";
+		savePersonalProfile({ preferences: { dailyGoalMinutes: 45, freeformNotes: "Keep me" } });
+		assert.equal(getDailyGoalSnapshot({ date }).dailyGoalMinutes, 45);
+		setDailyGoalMinutes(55);
+		addDailyGoalExternalEntry({ date, minutes: 25, note: "Private time log" });
+		const profile = getPersonalProfile();
+		assert.equal(profile.preferences.dailyGoalMinutes, 55);
+		assert.equal(profile.preferences.freeformNotes, "Keep me");
+		assert.ok(!JSON.stringify(profile).includes("Private time log"));
+		assert.throws(() => setDailyGoalMinutes(481), DailyGoalError);
+		clearPersonalProfile();
+		const result = getDailyGoalSnapshot({ date });
+		assert.equal(result.dailyGoalMinutes, null);
+		assert.equal(result.totalMinutes, 25);
+		assert.equal(result.entries[0]?.note, "Private time log");
+		deleteDailyGoalEntry(result.entries[0]!.id);
+	});
+
 	it("persists voluntary goal, external time, corrections and edits without touching competency evidence", () => {
 		const day = "2026-12-20";
 		const now = local(2026, 12, 20, 9, 0);

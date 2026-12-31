@@ -5,7 +5,8 @@ import { CheckIcon, ClockIcon, PlusIcon, Trash2Icon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useServerEvent, useServerResync } from "@/components/server-events";
 import { todayDateKey } from "@/components/ui/study-format";
-import type { DailyGoalEntryView, DailyGoalSnapshot } from "@/src/core";
+import { PERSONAL_PROFILE_DAILY_GOAL_MIN, PERSONAL_PROFILE_DAILY_GOAL_MAX, validateDailyGoalInput, type DailyGoalEntryView, type DailyGoalSnapshot } from "@/src/core";
+import { loadPersonalProfileClient } from "@/components/profile/profile-store";
 import { cn } from "@/lib/utils";
 
 interface DayState {
@@ -57,7 +58,7 @@ function entryLabel(entry: DailyGoalEntryView): string {
 	return "Study timer";
 }
 
-export function DailyGoal() {
+export function DailyGoal({ goalId }: { goalId?: string } = {}) {
 	const [day, setDay] = useState<DayState | null>(null);
 	const [snapshot, setSnapshot] = useState<DailyGoalSnapshot | null>(null);
 	const [loading, setLoading] = useState(true);
@@ -119,7 +120,9 @@ export function DailyGoal() {
 		const id = ++requestId.current;
 		setLoading(true);
 		try {
-			const response = await fetch(`/api/daily-goal?date=${encodeURIComponent(selectedDate)}`, { cache: "no-store" });
+			const query = new URLSearchParams({ date: selectedDate });
+			if (goalId) query.set("goalId", goalId);
+			const response = await fetch(`/api/daily-goal?${query}`, { cache: "no-store" });
 			if (!response.ok) throw new Error();
 			const data = (await response.json()) as DailyGoalSnapshot;
 			if (id !== requestId.current) return;
@@ -132,7 +135,7 @@ export function DailyGoal() {
 		} finally {
 			if (id === requestId.current) setLoading(false);
 		}
-	}, [selectedDate]);
+	}, [selectedDate, goalId]);
 
 	useEffect(() => {
 		void refresh();
@@ -167,6 +170,7 @@ export function DailyGoal() {
 			if (!response.ok) {
 				throw new Error(typeof body.error === "string" ? body.error : "Could not save learning time.");
 			}
+			if (payload.action === "setGoal") void loadPersonalProfileClient(true);
 			await refresh();
 			return true;
 		} catch (error) {
@@ -195,12 +199,12 @@ export function DailyGoal() {
 
 	async function submitGoal(event: FormEvent<HTMLFormElement>) {
 		event.preventDefault();
-		const target = Number(goalDraft);
-		if (!Number.isInteger(target) || target < 1 || target > 1440) {
-			setActionError("Enter a whole number of minutes between 1 and 1440.");
+		const checked = validateDailyGoalInput(goalDraft);
+		if (!checked.ok || checked.value === undefined) {
+			setActionError(checked.ok ? "Enter a daily goal in minutes." : checked.error);
 			return;
 		}
-		const ok = await mutate({ action: "setGoal", targetMinutes: target });
+		const ok = await mutate({ action: "setGoal", targetMinutes: checked.value });
 		if (ok) setGoalFormOpen(false);
 	}
 
@@ -336,6 +340,21 @@ export function DailyGoal() {
 
 	if (!day || !snapshot || snapshot.date !== day.selected) return loadingView;
 
+	if (goalId) {
+		return (
+			<details className="text-sm text-muted-foreground">
+				<summary className="min-h-11 cursor-pointer py-3">Learning time for this plan · {snapshot.totalMinutes} min</summary>
+				<label className="flex items-center gap-2">Day
+					<input type="date" className="min-h-11 rounded-lg border px-2" value={day.selected}
+						onChange={event => selectDay(event.target.value)} />
+				</label>
+				<ul>{snapshot.entries.map(entry => (
+					<li className="py-1 break-words" key={entry.id}>{entryLabel(entry)} · {entry.dayMinutes} min</li>
+				))}</ul>
+			</details>
+		);
+	}
+
 	const goal = snapshot.dailyGoalMinutes;
 	const goalPercent = goal === null ? 0 : Math.min(100, Math.max(0, Math.round(((snapshot.progress ?? 0) * 100))));
 	const timer = snapshot.timer;
@@ -344,7 +363,13 @@ export function DailyGoal() {
 	const busyNow = busy !== null;
 
 	return (
-		<section data-testid="daily-goal" className="rounded-xl border border-border/70 bg-card/70 p-4 space-y-4 [overflow-wrap:anywhere]">
+		<details data-testid="daily-goal" className="rounded-xl border border-border/70 bg-card/70 px-4 space-y-4 open:pb-4 [overflow-wrap:anywhere]">
+			<summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">
+				Daily goal · {day.selected !== day.today && day.selected + " · "}
+				{snapshot.totalMinutes}{goal !== null && ` of ${goal}`} min
+				{snapshot.goalReached && " · Goal reached"}
+				{timer.status !== "idle" && ` · Timer ${timer.status}`}
+			</summary>
 			<div className="flex flex-wrap items-center justify-between gap-2">
 				<div className="flex items-center gap-2">
 					<ClockIcon className="size-4 text-muted-foreground" />
@@ -421,8 +446,8 @@ export function DailyGoal() {
 							<span>Daily goal (minutes)</span>
 							<input
 								type="number"
-								min={1}
-								max={1440}
+								min={PERSONAL_PROFILE_DAILY_GOAL_MIN}
+								max={PERSONAL_PROFILE_DAILY_GOAL_MAX}
 								step={1}
 								aria-label="Daily goal in minutes"
 								data-testid="daily-goal-target"
@@ -813,6 +838,6 @@ export function DailyGoal() {
 			{loading && (
 				<span className="sr-only" role="status">Refreshing learning time…</span>
 			)}
-		</section>
+		</details>
 	);
 }

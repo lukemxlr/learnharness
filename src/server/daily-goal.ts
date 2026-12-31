@@ -4,6 +4,10 @@
  * writes go through DailyGoalStore; no evidence or competency is written here.
  */
 
+import { getPersonalProfile } from "./personal-profile.ts";
+import { withAppTransaction } from "../store/sqlite/db.ts";
+import { readPersonalProfile, writePersonalProfile } from "../store/sqlite/personal-profile.ts";
+import { PERSONAL_PROFILE_DAILY_GOAL_MIN, PERSONAL_PROFILE_DAILY_GOAL_MAX } from "../core/learner/personal-profile.ts";
 import { emit } from "../core/events.ts";
 import {
 	addDailyGoalDays,
@@ -89,6 +93,11 @@ function loadState(): DailyGoalState {
 	return stores.dailyGoalStore.readState() ?? createEmptyDailyGoalState(EMPTY_STATE_UPDATED_AT);
 }
 
+// Keep the target in the voluntary profile only. The time log survives profile deletion.
+function projectionState(): DailyGoalState {
+	return { ...loadState(), dailyGoalMinutes: getPersonalProfile().preferences.dailyGoalMinutes ?? null };
+}
+
 function ensureNow(now?: Date): Date {
 	const date = now ?? new Date();
 	if (!Number.isFinite(date.getTime())) throw new DailyGoalError("Invalid current time.");
@@ -107,8 +116,8 @@ function hasPatchField(patch: DailyGoalEntryPatch, key: keyof DailyGoalEntryPatc
 
 function validateTargetMinutes(value: unknown): number | null {
 	if (value === null) return null;
-	if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > 1440) {
-		throw new DailyGoalError("Daily goal must be a whole number of minutes between 1 and 1440, or null to turn it off.");
+	if (typeof value !== "number" || !Number.isInteger(value) || value < PERSONAL_PROFILE_DAILY_GOAL_MIN || value > PERSONAL_PROFILE_DAILY_GOAL_MAX) {
+		throw new DailyGoalError(`Daily goal must be a whole number of minutes between ${PERSONAL_PROFILE_DAILY_GOAL_MIN} and ${PERSONAL_PROFILE_DAILY_GOAL_MAX}, or null to turn it off.`);
 	}
 	return value;
 }
@@ -243,14 +252,16 @@ function buildTimerView(timer: DailyGoalTimer, nowMs: number): DailyGoalTimerVie
 }
 
 export function setDailyGoalMinutes(targetMinutes: number | null, now?: Date): DailyGoalState {
-	const nowDate = ensureNow(now);
+	ensureNow(now);
 	const target = validateTargetMinutes(targetMinutes);
-	const state = loadState();
-	return commit({
-		...state,
-		updatedAt: nextTimestamp(state.updatedAt, nowDate),
-		dailyGoalMinutes: target,
+	withAppTransaction(db => {
+		const profile = readPersonalProfile(db);
+		if ((profile.preferences.dailyGoalMinutes ?? null) === target) return;
+		if (target === null) delete profile.preferences.dailyGoalMinutes;
+		else profile.preferences.dailyGoalMinutes = target;
+		writePersonalProfile(db, profile);
 	});
+	return projectionState();
 }
 
 export function startDailyGoalTimer(input: DailyGoalTimerInput = {}, now?: Date): DailyGoalState {
@@ -458,7 +469,7 @@ export function getDailyLearningTime(options: {
 	const nowDate = ensureNow(options.now);
 	const date = validateDate(options.date);
 	const goalId = normalizeReadGoalId(options.goalId);
-	const state = loadState();
+	const state = projectionState();
 	const activity = collectActivityEstimate();
 	return projectDailyLearningTime({ date, state, nowMs: nowDate.getTime(), goalId, activity });
 }
@@ -475,7 +486,7 @@ export function getDailyLearningTimeSeries(options: {
 	if (from > to) throw new DailyGoalError("from must not be after to.");
 	if (addDailyGoalDays(from, 366) < to) throw new DailyGoalError("Date range must not exceed 366 days.");
 	const goalId = normalizeReadGoalId(options.goalId);
-	const state = loadState();
+	const state = projectionState();
 	const activity = collectActivityEstimate();
 	return projectDailyLearningTimeSeries({ from, to, state, nowMs: nowDate.getTime(), goalId, activity });
 }
@@ -489,7 +500,7 @@ export function getDailyGoalSnapshot(options: {
 	const today = toDateKey(nowDate);
 	const date = normalizeReadDate(options.date, today);
 	const goalId = normalizeReadGoalId(options.goalId);
-	const state = loadState();
+	const state = projectionState();
 	const activity = collectActivityEstimate();
 	const day = projectDailyLearningTime({ date, state, nowMs: nowDate.getTime(), goalId, activity });
 	const entries: DailyGoalEntryView[] = buildDailyGoalEntryViews({ date, state, nowMs: nowDate.getTime(), goalId });

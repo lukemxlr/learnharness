@@ -1052,6 +1052,7 @@ describe("v0.8.1 Archived Exams: view, restore, and zero-data-loss persistence",
 					</ServerEventsProvider>
 				</AppRouterContext.Provider>,
 			));
+			assert.ok(doc.querySelector('[data-testid="daily-goal"]'), "Today exposes the daily goal even when the time service is unavailable");
 			const resume = doc.querySelector('a[href="/chat/recent"]');
 			assert.equal(resume?.getAttribute("aria-label"), "Resume Buffer calculations");
 			const description = resume?.getAttribute("aria-describedby");

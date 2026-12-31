@@ -47,7 +47,7 @@ export interface ServerEvents {
 	/** M2 Activity Index updated or rebuilt. */
 	"activity-index-changed": Record<string, never>;
 	/** D10 voluntary daily goal, timer, external time, or correction changed. */
-	"daily-goal-changed": Record<string, never>;
+	"daily-goal-changed": { targetChanged?: boolean };
 	/** M5 Mock Exam Simulation created, autosaved, submitted, graded, or committed. */
 	"exam-sim-changed": { simId?: string };
 	/** Persistent Study Library entries added, renamed, moved, or deleted. */

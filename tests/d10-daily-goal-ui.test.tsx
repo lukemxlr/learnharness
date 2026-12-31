@@ -64,7 +64,7 @@ function button(label: string, scope: ParentNode = document): HTMLButtonElement 
 	return found;
 }
 
-async function mountWithMock(initial: DailyGoalSnapshot, update?: (snapshot: DailyGoalSnapshot, body: Record<string, unknown>) => DailyGoalSnapshot) {
+async function mountWithMock(initial: DailyGoalSnapshot, update?: (snapshot: DailyGoalSnapshot, body: Record<string, unknown>) => DailyGoalSnapshot, goalId?: string) {
 	const dom = parseHTML("<html><head></head><body><div id='root'></div></body></html>");
 	(dom.document as unknown as Record<string, unknown>).oninput = null;
 	const globals = {
@@ -113,7 +113,7 @@ async function mountWithMock(initial: DailyGoalSnapshot, update?: (snapshot: Dai
 	await act(async () => {
 		root!.render(
 			<ServerEventsProvider connect={() => ({ close() {}, onOpen() {}, onEvent() {} })}>
-				<DailyGoal />
+				<DailyGoal goalId={goalId} />
 			</ServerEventsProvider>,
 		);
 	});
@@ -159,6 +159,16 @@ afterEach(async () => {
 });
 
 describe("D10 DailyGoal dashboard component", () => {
+	it("shows the selected plan's recorded time without global controls", async () => {
+		const { gets } = await mountWithMock(makeSnapshot({ goalId: "goal-1", entries: [{
+			id: "e1", date: todayKey(), kind: "external", minutes: 30, dayMinutes: 30,
+			activity: "Paper exercises", goalId: "goal-1", createdAt: "2026-01-02", updatedAt: "2026-01-02",
+		}] }), undefined, "goal-1");
+		assert.equal(new URL(gets[0]!, "http://localhost").searchParams.get("goalId"), "goal-1");
+		assert.match(document.body.textContent ?? "", /Paper exercises/);
+		assert.equal(document.querySelector('[data-testid="daily-goal-timer"]'), null);
+	});
+
 	it("shows a subtle ratio and posts an external entry with duration, optional goal, and more details", async () => {
 		const mock = await mountWithMock(makeSnapshot(), (snapshot, body) => {
 			if (body.action === "addExternal") {
