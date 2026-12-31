@@ -234,7 +234,7 @@ export function readBackgroundUsageDaySummaryStrict(
 ): BackgroundUsageDaySummary {
 	assertBackgroundUsageTableSchema(db);
 	const distinctDays = db
-		.prepare(`SELECT DISTINCT day FROM ${BACKGROUND_USAGE_TABLE}`)
+		.prepare(`SELECT DISTINCT day COLLATE BINARY AS day FROM ${BACKGROUND_USAGE_TABLE}`)
 		.all() as Array<{ day?: unknown }>;
 	for (const row of distinctDays) {
 		if (!isValidCalendarDay(row.day)) {
@@ -250,7 +250,7 @@ export function readBackgroundUsageDaySummaryStrict(
 	const subscriptionProviders = new Set<string>();
 	const cliProviders = new Set<string>();
 
-	const stmt = db.prepare(`SELECT * FROM ${BACKGROUND_USAGE_TABLE} WHERE day = ?`);
+	const stmt = db.prepare(`SELECT * FROM ${BACKGROUND_USAGE_TABLE} WHERE day COLLATE BINARY = ?`);
 	for (const row of stmt.iterate(day) as Iterable<Record<string, unknown>>) {
 		if (!isValidBackgroundUsageEventRow(row)) {
 			throw new Error(`Corrupt row in ${BACKGROUND_USAGE_TABLE} for day ${day} (id=${String(row?.id ?? "unknown")})`);

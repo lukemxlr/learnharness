@@ -1261,6 +1261,25 @@ describe("C05 · models, background tasks, fallbacks, limits & usage", () => {
 			assert.throws(() => assertAppDbTablesExistForVersion(brokenSchemaDb, 2), /single-column PRIMARY KEY/i);
 			assert.throws(() => validateBackgroundUsageEventsTable(brokenSchemaDb), /single-column PRIMARY KEY/i);
 			assert.throws(() => readBackgroundUsageDaySummaryStrict(brokenSchemaDb, "2026-12-30"), /single-column PRIMARY KEY/i);
+
+			// P2 regression: COLLATE RTRIM on `day` must not let `2026-12-29 ` hide behind `2026-12-29`
+			brokenSchemaDb.exec(`DROP TABLE ${BACKGROUND_USAGE_TABLE};`);
+			brokenSchemaDb.exec(`
+				CREATE TABLE ${BACKGROUND_USAGE_TABLE} (
+					id TEXT PRIMARY KEY, at TEXT NOT NULL, day TEXT COLLATE RTRIM NOT NULL,
+					role TEXT NOT NULL, category TEXT NOT NULL, model TEXT NOT NULL,
+					automatic INTEGER NOT NULL, fallback_from TEXT, outcome TEXT, billing TEXT NOT NULL,
+					known_api_usd REAL NOT NULL DEFAULT 0, provider_label TEXT, input_tokens INTEGER,
+					output_tokens INTEGER, cache_read_tokens INTEGER, cache_write_tokens INTEGER,
+					cache_write_1h_tokens INTEGER, reasoning_tokens INTEGER
+				);
+				INSERT INTO ${BACKGROUND_USAGE_TABLE} (id, at, day, role, category, model, automatic, billing, known_api_usd)
+				VALUES ('rtrim-1', '2026-12-29T10:00:00.000Z', '2026-12-29', 'researcher', 'research', 'openai:gpt-4o-mini', 1, 'api', 0.01);
+				INSERT INTO ${BACKGROUND_USAGE_TABLE} (id, at, day, role, category, model, automatic, billing, known_api_usd)
+				VALUES ('rtrim-2', '2026-12-29T10:05:00.000Z', '2026-12-29 ', 'researcher', 'research', 'openai:gpt-4o-mini', 1, 'api', 0.01);
+			`);
+			assert.throws(() => readBackgroundUsageDaySummaryStrict(brokenSchemaDb, "2026-12-30"), /Corrupt day/i);
+			assert.throws(() => validateBackgroundUsageEventsTable(brokenSchemaDb), /Invalid row/i);
 		} finally {
 			brokenSchemaDb.close();
 		}
@@ -1379,41 +1398,40 @@ describe("C05 · models, background tasks, fallbacks, limits & usage", () => {
 			dbOverlapB.close();
 		}
 
-		// 4. Merging a schema-v1 backup succeeds, 35-day pruning uses wall-clock today, AND a future-dated
-		// import NEVER prunes today's usage or subsequent inserts for today!
+		// 4. Merging a schema-v1 backup succeeds, 35-day pruning uses the anchor day (not MAX(day)), AND a
+		// future-dated import NEVER prunes current-day usage or subsequent inserts for that day!
 		const dbTarget = makeDb();
 		const dbLegacyV1 = new DatabaseSync(":memory:");
 		const dbFuture = makeDb();
 		try {
-			const todayDay = readTodayBackgroundUsage().day;
 			insertBackgroundUsageEvent(dbTarget, { ...sampleApi, id: "old-40d", at: "2026-11-10T10:00:00.000Z", day: "2026-11-10" }, day);
-			insertBackgroundUsageEvent(dbTarget, { ...sampleApi, id: "recent-1", at: `${todayDay}T10:00:00.000Z`, day: todayDay }, todayDay);
+			insertBackgroundUsageEvent(dbTarget, { ...sampleApi, id: "recent-1", at: `${day}T10:00:00.000Z`, day }, day);
 			// 2026-11-10 is > 35 days before 2026-12-30 and must have been pruned
 			assert.deepEqual(
 				readBackgroundUsageEvents(dbTarget).map((e) => e.id),
 				["recent-1"],
 			);
-			mergeBackgroundUsageEvents(dbTarget, dbLegacyV1, todayDay);
+			mergeBackgroundUsageEvents(dbTarget, dbLegacyV1, day);
 			assert.deepEqual(
 				readBackgroundUsageEvents(dbTarget).map((e) => e.id),
 				["recent-1"],
 			);
 
-			// P1 regression: merge a future-dated event (year 2099) -> today's event MUST survive, and
-			// subsequent inserts for today MUST also survive!
+			// P1 regression: merge a future-dated event (year 2099) -> `day`'s event MUST survive, and
+			// subsequent inserts for `day` MUST also survive!
 			insertBackgroundUsageEvent(
 				dbFuture,
 				{ ...sampleApi, id: "future-2099", at: "2099-06-15T10:00:00.000Z", day: "2099-06-15" },
-				todayDay,
+				day,
 			);
-			mergeBackgroundUsageEvents(dbTarget, dbFuture, todayDay);
-			assert.equal(readBackgroundUsageDaySummaryStrict(dbTarget, todayDay).calls, 1, "future-dated merge must not delete today's usage");
+			mergeBackgroundUsageEvents(dbTarget, dbFuture, day);
+			assert.equal(readBackgroundUsageDaySummaryStrict(dbTarget, day).calls, 1, "future-dated merge must not delete current-day usage");
 			insertBackgroundUsageEvent(
 				dbTarget,
-				{ ...sampleApi, id: "recent-2", at: `${todayDay}T11:00:00.000Z`, day: todayDay },
-				todayDay,
+				{ ...sampleApi, id: "recent-2", at: `${day}T11:00:00.000Z`, day },
+				day,
 			);
-			assert.equal(readBackgroundUsageDaySummaryStrict(dbTarget, todayDay).calls, 2, "subsequent insert for today must not be pruned by future-dated row");
+			assert.equal(readBackgroundUsageDaySummaryStrict(dbTarget, day).calls, 2, "subsequent insert for current day must not be pruned by future-dated row");
 		} finally {
 			dbTarget.close();
 			dbLegacyV1.close();
