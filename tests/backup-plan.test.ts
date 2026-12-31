@@ -71,14 +71,22 @@ test("C07 skips first day, catches up once, preserves manual/safety copies and l
 			fault.mock.restore();
 		}
 	}
-	const { reconcileLibraryCatalog } = await import("../src/server/library.ts");
 	const { GET } = await import("../app/api/backups/route.ts");
 	const { GET: getLibrary } = await import("../app/api/library/route.ts");
-	assert.ok(reconcileLibraryCatalog(dir).entries.some((entry) => entry.relPath === "biology/notes.txt"));
+	// No library UI or explicit reconciliation has ever indexed the directly copied book.
+	const library = join(dir, "library");
+	const offline = join(root, "offline");
+	fs.renameSync(library, offline);
+	try {
+		await assert.rejects(runBackupPlan("pre-update", dir), /directory is missing/);
+		assert.deepEqual(ids(), expected);
+	} finally {
+		fs.renameSync(offline, library);
+	}
 	const catalogFile = join(dir, "library", "catalog.json");
 	const catalog = fs.readFileSync(catalogFile);
+	assert.ok(catalog.includes("biology/notes.txt"));
 	const files = join(dir, "library", "files");
-	const offline = join(root, "offline");
 	fs.renameSync(files, offline);
 	try {
 		await assert.rejects(runBackupPlan("retry", dir), /directory is missing/);

@@ -2179,14 +2179,16 @@ export type LibraryArchiveDiskEntry =
 export function* iterateLibraryArchiveDiskEntries(
 	dataDir: string,
 	includeEmpty = false,
-	persist = true,
+	persist: boolean | "index" = true,
 	checkSize?: (bytes: number) => void,
 	onCatalogRawRead?: (diskPath: string, rawBytes: Buffer | null) => void,
 ): Generator<LibraryArchiveDiskEntry> {
-	if (!persist && (fs.existsSync(path.join(dataDir, RESTORE_JOURNAL)) || fs.existsSync(path.join(libraryRootDir(dataDir), "pending-move.json")))) {
+	// Automatic backups index new files under the library queue, but must not
+	// initiate recovery of an interrupted move or restore.
+	if (persist !== true && (fs.existsSync(path.join(dataDir, RESTORE_JOURNAL)) || fs.existsSync(path.join(libraryRootDir(dataDir), "pending-move.json")))) {
 		throw new Error("Open Study Library to finish the interrupted file operation before exporting.");
 	}
-	const catalog = reconcileLibraryCatalog(dataDir, persist, onCatalogRawRead);
+	const catalog = reconcileLibraryCatalog(dataDir, persist !== false, onCatalogRawRead);
 	const exportedEntries = catalog.entries.filter((entry) => !entry.relPath.split("/").some(isBackupExcludedLibrarySegment));
 	const exportedCatalog: LibraryCatalog = { ...catalog, entries: exportedEntries };
 	if (!includeEmpty && !exportedCatalog.entries.length) return;

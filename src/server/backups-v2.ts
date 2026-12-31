@@ -131,6 +131,7 @@ import {
 	inspectLibraryStorageStats,
 	isLibraryArchivePath,
 	iterateLibraryArchiveDiskEntries,
+	libraryFilesDir,
 	LIBRARY_ARCHIVE_CATALOG,
 	LibraryValidationError,
 	planLibraryRestore,
@@ -1520,6 +1521,7 @@ export function createBackupSnapshotV2(options: {
 	const now = options.now ?? new Date();
 	const id = makeBackupId(options.reason, now);
 	const includesLibrary = options.includeLibrary !== false;
+	const automatic = options.reason === "scheduled" || options.reason === "pre-update";
 	const dir = backupsDirFor(dataDir);
 	fs.mkdirSync(/* turbopackIgnore: true */ dir, { recursive: true, mode: 0o700 });
 
@@ -1682,7 +1684,16 @@ export function createBackupSnapshotV2(options: {
 			}
 
 			if (includesLibrary) {
-				for (const libEntry of iterateLibraryArchiveDiskEntries(dataDir, true, false, (size) => {
+				// The catalog itself may be offline along with the files. A previously
+				// populated library then cannot be distinguished from a first empty one locally.
+				if (automatic && !fs.lstatSync(/* turbopackIgnore: true */ libraryFilesDir(dataDir), { throwIfNoEntry: false })) {
+					const previous = listBackupSnapshotsInDir(dir).find(m =>
+						m.includesLibrary && (m.reason === "scheduled" || m.reason === "pre-update"));
+					if (previous && ((previous.counts.libraryFiles ?? 0) > 0 || (previous.counts.libraryFolders ?? 0) > 0)) {
+						throw new Error("Study Library files directory is missing.");
+					}
+				}
+				for (const libEntry of iterateLibraryArchiveDiskEntries(dataDir, true, automatic ? "index" : false, (size) => {
 					if (size > resolveLibraryQuotaBytes()) throw new Error("Study Library exceeds its storage quota.");
 					assertSufficientDiskSpace(dir, Math.ceil(size * 1.02) + 1024 * 1024, "writing library archive");
 				})) {
@@ -1747,7 +1758,7 @@ export function createBackupSnapshotV2(options: {
 			throw err;
 		}
 		// Defer automatic rotation until a replace preview has verified the full archive.
-		if (options.reason !== "scheduled" && options.reason !== "pre-update") pruneOldBackups(dir, id);
+		if (!automatic) pruneOldBackups(dir, id);
 		return meta;
 	} finally {
 		removeFileQuietly(tmpDbSnapshot);
