@@ -380,14 +380,40 @@ function foldTodayFromState(state: StoredBackgroundUsageState, day: string): Tod
 
 	const durable = state.daily[day];
 	if (durable) {
+		const retainedIdSet = new Set(entries.map((e) => e.id));
+		const distinctIds = new Set(retainedIdSet);
+		let evictedOnlyUsd = 0;
+		let evictedOnlySub = 0;
+		let evictedOnlyCli = 0;
+		let evictedOnlyUnpriced = 0;
+		if (durable.evicted) {
+			for (const [id, summary] of Object.entries(durable.evicted)) {
+				distinctIds.add(id);
+				if (retainedIdSet.has(id)) continue;
+				if (summary.billing === "api" && summary.knownApiUsd && summary.knownApiUsd > 0) {
+					evictedOnlyUsd = Math.round((evictedOnlyUsd + summary.knownApiUsd) * 1e8) / 1e8;
+				} else if (summary.billing === "subscription") {
+					evictedOnlySub += 1;
+				} else if (summary.billing === "cli") {
+					evictedOnlyCli += 1;
+				} else {
+					evictedOnlyUnpriced += 1;
+				}
+			}
+		}
+		if (durable.evictedIds) {
+			for (const id of durable.evictedIds) distinctIds.add(id);
+		}
+		const minCalls = Math.max(entryCalls, distinctIds.size);
+		const minUsd = Math.round((entryKnownApiUsd + evictedOnlyUsd) * 1e8) / 1e8;
 		return applyUnflushedDelta({
 			day,
-			calls: Math.max(durable.calls, entryCalls),
-			knownApiUsd: Math.max(durable.knownApiUsd, entryKnownApiUsd),
-			unpricedCalls: Math.max(durable.unpricedCalls, entryUnpricedCalls),
-			subscriptionCalls: Math.max(durable.subscriptionCalls, entrySubscriptionCalls),
+			calls: Math.max(durable.calls, minCalls),
+			knownApiUsd: Math.max(durable.knownApiUsd, minUsd),
+			unpricedCalls: Math.max(durable.unpricedCalls, entryUnpricedCalls + evictedOnlyUnpriced),
+			subscriptionCalls: Math.max(durable.subscriptionCalls, entrySubscriptionCalls + evictedOnlySub),
 			subscriptionProviders: [...new Set([...(durable.subscriptionProviders ?? []), ...entrySubProviders])],
-			cliCalls: Math.max(durable.cliCalls, entryCliCalls),
+			cliCalls: Math.max(durable.cliCalls, entryCliCalls + evictedOnlyCli),
 			cliProviders: [...new Set([...(durable.cliProviders ?? []), ...entryCliProviders])],
 		});
 	}

@@ -150,16 +150,24 @@ export function isValidBackgroundUsagePayload(raw: unknown): boolean {
 	}
 	if (r.version !== 1 || !Array.isArray(r.entries)) return false;
 	if (!r.entries.every((item) => isStrictBackgroundUsageEntry(item))) return false;
-	const retainedCountsByDay = new Map<string, number>();
+	const retainedIdsByDay = new Map<string, Set<string>>();
 	for (const item of r.entries as BackgroundUsageLedgerEntry[]) {
-		retainedCountsByDay.set(item.day, (retainedCountsByDay.get(item.day) ?? 0) + 1);
+		const set = retainedIdsByDay.get(item.day) ?? new Set<string>();
+		set.add(item.id);
+		retainedIdsByDay.set(item.day, set);
 	}
 	if (r.daily !== undefined) {
 		if (!r.daily || typeof r.daily !== "object" || Array.isArray(r.daily)) return false;
 		for (const [day, counter] of Object.entries(r.daily as Record<string, unknown>)) {
 			if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !isStrictDailyCounter(counter)) return false;
-			const retainedCount = retainedCountsByDay.get(day) ?? 0;
-			if (counter.calls < retainedCount) return false;
+			const distinctIds = new Set<string>(retainedIdsByDay.get(day) ?? []);
+			if (counter.evicted) {
+				for (const id of Object.keys(counter.evicted)) distinctIds.add(id);
+			}
+			if (counter.evictedIds) {
+				for (const id of counter.evictedIds) distinctIds.add(id);
+			}
+			if (counter.calls < distinctIds.size) return false;
 		}
 	}
 	return true;
@@ -196,19 +204,11 @@ function cloneEvictedMap(
 	return out;
 }
 
-function cloneDailyCounter(
-	counter: DailyBackgroundCounter & { evictedIds?: readonly string[] },
-): DailyBackgroundCounter {
-	const evicted = cloneEvictedMap(counter.evicted) ?? {};
-	// Backward-compatible migration for v1 payloads written with legacy `evictedIds: string[]`.
-	if (Array.isArray(counter.evictedIds)) {
-		for (const id of counter.evictedIds) {
-			if (typeof id === "string" && id.trim() && !Object.prototype.hasOwnProperty.call(evicted, id)) {
-				evicted[id] = { billing: "local_or_unpriced" };
-			}
-		}
-	}
-	const hasEvicted = Object.keys(evicted).length > 0;
+function cloneDailyCounter(counter: DailyBackgroundCounter): DailyBackgroundCounter {
+	const evicted = cloneEvictedMap(counter.evicted);
+	const legacyEvictedIds = counter.evictedIds
+		? [...new Set(counter.evictedIds.filter((id) => typeof id === "string" && id.trim() && !(evicted && Object.prototype.hasOwnProperty.call(evicted, id))))]
+		: undefined;
 	return {
 		calls: counter.calls,
 		knownApiUsd: counter.knownApiUsd,
@@ -217,7 +217,8 @@ function cloneDailyCounter(
 		cliCalls: counter.cliCalls,
 		...(counter.subscriptionProviders ? { subscriptionProviders: [...counter.subscriptionProviders] } : {}),
 		...(counter.cliProviders ? { cliProviders: [...counter.cliProviders] } : {}),
-		...(hasEvicted ? { evicted } : {}),
+		...(evicted ? { evicted } : {}),
+		...(legacyEvictedIds && legacyEvictedIds.length > 0 ? { evictedIds: legacyEvictedIds } : {}),
 	};
 }
 
@@ -324,7 +325,8 @@ export function appendBackgroundUsageEntry(
 	const state = readBackgroundUsageStateStrict(db);
 	const alreadyRecorded =
 		state.entries.some((e) => e.id === entry.id) ||
-		Boolean(state.daily[entry.day]?.evicted && Object.prototype.hasOwnProperty.call(state.daily[entry.day]!.evicted, entry.id));
+		Boolean(state.daily[entry.day]?.evicted && Object.prototype.hasOwnProperty.call(state.daily[entry.day]!.evicted, entry.id)) ||
+		Boolean(state.daily[entry.day]?.evictedIds?.includes(entry.id));
 	const combinedEntries = [...state.entries.filter((e) => e.id !== entry.id), entry];
 	const overflowCount = Math.max(0, combinedEntries.length - MAX_BACKGROUND_USAGE_LEDGER_ENTRIES);
 	const evictedEntries = overflowCount > 0 ? combinedEntries.slice(0, overflowCount) : [];
@@ -370,6 +372,7 @@ export function appendBackgroundUsageEntry(
 		}
 		const prevEvicted = cloneEvictedMap(prev.evicted);
 		if (prevEvicted) updated.evicted = prevEvicted;
+		if (prev.evictedIds?.length) updated.evictedIds = [...prev.evictedIds];
 		nextDaily[entry.day] = updated;
 	}
 	for (const evicted of evictedEntries) {
@@ -472,6 +475,84 @@ function addEvictedSummariesDelta(
 	return out;
 }
 
+function addLegacyEvictedResidualDelta(
+	base: DailyBackgroundCounter,
+	sourceCounter: DailyBackgroundCounter,
+	sourceRetainedEntries: readonly BackgroundUsageLedgerEntry[],
+	knownIds: ReadonlySet<string>,
+	summarizeEntry?: (entry: BackgroundUsageLedgerEntry) => BackgroundEntryBillingDelta,
+): DailyBackgroundCounter {
+	const legacyIds = sourceCounter.evictedIds ?? [];
+	if (legacyIds.length === 0) return base;
+	const newLegacyCount = legacyIds.filter((id) => !knownIds.has(id)).length;
+	if (newLegacyCount === 0) return base;
+
+	// Compute the exact residual billing of sourceCounter not already explained by
+	// its retained entries and rich evicted summaries.
+	const explainedByRetained = sumEntriesDelta(sourceRetainedEntries, summarizeEntry);
+	const explainedTotal = addEvictedSummariesDelta(explainedByRetained, sourceCounter.evicted, new Set());
+	const residualCalls = Math.max(legacyIds.length, sourceCounter.calls - explainedTotal.calls);
+	const ratio = residualCalls > 0 ? Math.min(1, newLegacyCount / residualCalls) : 0;
+
+	const residualUsd = Math.max(0, Math.round((sourceCounter.knownApiUsd - explainedTotal.knownApiUsd) * 1e8) / 1e8);
+	const residualSub = Math.max(0, sourceCounter.subscriptionCalls - explainedTotal.subscriptionCalls);
+	const residualCli = Math.max(0, sourceCounter.cliCalls - explainedTotal.cliCalls);
+	const residualUnpriced = Math.max(0, sourceCounter.unpricedCalls - explainedTotal.unpricedCalls);
+
+	let addSub = newLegacyCount === legacyIds.length ? Math.min(newLegacyCount, residualSub) : Math.round(residualSub * ratio);
+	let addCli = newLegacyCount === legacyIds.length ? Math.min(newLegacyCount - addSub, residualCli) : Math.round(residualCli * ratio);
+	let addUnpriced =
+		newLegacyCount === legacyIds.length
+			? Math.min(newLegacyCount - addSub - addCli, residualUnpriced)
+			: Math.round(residualUnpriced * ratio);
+	// Preserve invariant: addSub + addCli + addUnpriced <= newLegacyCount
+	const excess = addSub + addCli + addUnpriced - newLegacyCount;
+	if (excess > 0) {
+		const trimUnpriced = Math.min(addUnpriced, excess);
+		addUnpriced -= trimUnpriced;
+		const rem1 = excess - trimUnpriced;
+		const trimCli = Math.min(addCli, rem1);
+		addCli -= trimCli;
+		const rem2 = rem1 - trimCli;
+		addSub = Math.max(0, addSub - rem2);
+	}
+	const addUsd =
+		newLegacyCount === legacyIds.length
+			? residualUsd
+			: Math.round(residualUsd * ratio * 1e8) / 1e8;
+
+	return {
+		...base,
+		calls: base.calls + newLegacyCount,
+		knownApiUsd: Math.round((base.knownApiUsd + addUsd) * 1e8) / 1e8,
+		subscriptionCalls: base.subscriptionCalls + addSub,
+		cliCalls: base.cliCalls + addCli,
+		unpricedCalls: base.unpricedCalls + addUnpriced,
+	};
+}
+
+function combineCounterAndDelta(
+	base: DailyBackgroundCounter,
+	delta: DailyBackgroundCounter,
+	subProviders: readonly string[],
+	cliProviders: readonly string[],
+	mergedEvicted: Record<string, EvictedBackgroundEntrySummary>,
+	mergedLegacyIds: readonly string[],
+): DailyBackgroundCounter {
+	const hasEvicted = Object.keys(mergedEvicted).length > 0;
+	return {
+		calls: base.calls + delta.calls,
+		knownApiUsd: Math.round((base.knownApiUsd + delta.knownApiUsd) * 1e8) / 1e8,
+		unpricedCalls: base.unpricedCalls + delta.unpricedCalls,
+		subscriptionCalls: base.subscriptionCalls + delta.subscriptionCalls,
+		cliCalls: base.cliCalls + delta.cliCalls,
+		...(subProviders.length ? { subscriptionProviders: [...subProviders] } : {}),
+		...(cliProviders.length ? { cliProviders: [...cliProviders] } : {}),
+		...(hasEvicted ? { evicted: mergedEvicted } : {}),
+		...(mergedLegacyIds.length ? { evictedIds: [...mergedLegacyIds] } : {}),
+	};
+}
+
 export function mergeBackgroundUsageStates(
 	local: Pick<StoredBackgroundUsageState, "entries" | "daily">,
 	incoming: Pick<StoredBackgroundUsageState, "entries" | "daily">,
@@ -545,15 +626,25 @@ export function mergeBackgroundUsageStates(
 		};
 		for (const id of retainedIds) delete mergedEvicted[id];
 		const hasMergedEvicted = Object.keys(mergedEvicted).length > 0;
+		const mergedLegacySet = new Set<string>([...(a?.evictedIds ?? []), ...(b?.evictedIds ?? [])]);
+		for (const id of retainedIds) mergedLegacySet.delete(id);
+		for (const id of Object.keys(mergedEvicted)) mergedLegacySet.delete(id);
+		const mergedLegacyIds = [...mergedLegacySet];
 
 		if (!a && b) {
-			const cloned = cloneDailyCounter(b);
-			daily[day] = hasMergedEvicted ? { ...cloned, evicted: mergedEvicted } : cloned;
+			daily[day] = {
+				...b,
+				...(hasMergedEvicted ? { evicted: mergedEvicted } : {}),
+				...(mergedLegacyIds.length ? { evictedIds: mergedLegacyIds } : {}),
+			};
 			continue;
 		}
 		if (a && !b) {
-			const cloned = cloneDailyCounter(a);
-			daily[day] = hasMergedEvicted ? { ...cloned, evicted: mergedEvicted } : cloned;
+			daily[day] = {
+				...a,
+				...(hasMergedEvicted ? { evicted: mergedEvicted } : {}),
+				...(mergedLegacyIds.length ? { evictedIds: mergedLegacyIds } : {}),
+			};
 			continue;
 		}
 		if (!a || !b) continue;
@@ -561,27 +652,41 @@ export function mergeBackgroundUsageStates(
 		const localKnownIds = new Set<string>([
 			...localEntries.map((e) => e.id),
 			...Object.keys(a.evicted ?? {}),
+			...(a.evictedIds ?? []),
 		]);
 		const incomingKnownIds = new Set<string>([
 			...incomingEntries.map((e) => e.id),
 			...Object.keys(b.evicted ?? {}),
+			...(b.evictedIds ?? []),
 		]);
 
-		const uniqueIncoming = addEvictedSummariesDelta(
-			sumEntriesDelta(
-				incomingEntries.filter((e) => !localKnownIds.has(e.id)),
-				summarizeEntry,
+		const uniqueIncoming = addLegacyEvictedResidualDelta(
+			addEvictedSummariesDelta(
+				sumEntriesDelta(
+					incomingEntries.filter((e) => !localKnownIds.has(e.id)),
+					summarizeEntry,
+				),
+				b.evicted,
+				localKnownIds,
 			),
-			b.evicted,
+			b,
+			incomingEntries,
 			localKnownIds,
+			summarizeEntry,
 		);
-		const uniqueLocal = addEvictedSummariesDelta(
-			sumEntriesDelta(
-				localEntries.filter((e) => !incomingKnownIds.has(e.id)),
-				summarizeEntry,
+		const uniqueLocal = addLegacyEvictedResidualDelta(
+			addEvictedSummariesDelta(
+				sumEntriesDelta(
+					localEntries.filter((e) => !incomingKnownIds.has(e.id)),
+					summarizeEntry,
+				),
+				a.evicted,
+				incomingKnownIds,
 			),
-			a.evicted,
+			a,
+			localEntries,
 			incomingKnownIds,
+			summarizeEntry,
 		);
 		const subProviders = [
 			...new Set([
@@ -599,22 +704,16 @@ export function mergeBackgroundUsageStates(
 				...(uniqueLocal.cliProviders ?? []),
 			]),
 		];
-		daily[day] = {
-			calls: Math.max(a.calls + uniqueIncoming.calls, b.calls + uniqueLocal.calls),
-			knownApiUsd:
-				Math.round(
-					Math.max(a.knownApiUsd + uniqueIncoming.knownApiUsd, b.knownApiUsd + uniqueLocal.knownApiUsd) * 1e8,
-				) / 1e8,
-			unpricedCalls: Math.max(a.unpricedCalls + uniqueIncoming.unpricedCalls, b.unpricedCalls + uniqueLocal.unpricedCalls),
-			subscriptionCalls: Math.max(
-				a.subscriptionCalls + uniqueIncoming.subscriptionCalls,
-				b.subscriptionCalls + uniqueLocal.subscriptionCalls,
-			),
-			cliCalls: Math.max(a.cliCalls + uniqueIncoming.cliCalls, b.cliCalls + uniqueLocal.cliCalls),
-			...(subProviders.length ? { subscriptionProviders: subProviders } : {}),
-			...(cliProviders.length ? { cliProviders: cliProviders } : {}),
-			...(hasMergedEvicted ? { evicted: mergedEvicted } : {}),
-		};
+
+		// Pick one self-consistent candidate total (never mix sub-counters across candidates)
+		// so calls >= unpricedCalls + subscriptionCalls + cliCalls always holds algebraically.
+		const candFromA = combineCounterAndDelta(a, uniqueIncoming, subProviders, cliProviders, mergedEvicted, mergedLegacyIds);
+		const candFromB = combineCounterAndDelta(b, uniqueLocal, subProviders, cliProviders, mergedEvicted, mergedLegacyIds);
+		daily[day] =
+			candFromB.calls > candFromA.calls ||
+			(candFromB.calls === candFromA.calls && candFromB.knownApiUsd > candFromA.knownApiUsd)
+				? candFromB
+				: candFromA;
 	}
 	return { version: 1, entries, daily: pruneDailyCounters(daily) };
 }

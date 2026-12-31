@@ -1395,6 +1395,119 @@ describe("C05 · models, background tasks, fallbacks, limits & usage", () => {
 			"inconsistent daily counter must fail closed during quota enforcement",
 		);
 		assert.equal(readTodayBackgroundUsage().calls, 40, "permissive read must reconcile daily counter against retained entries");
+
+		// P1 regression: merging 540 legacy-evictedIds subscription calls with 1 independent subscription call
+		// must produce a strictly valid 541-call / 541-sub / 0-unpriced ledger, AND merging two disjoint
+		// 540-call legacy-evictedIds API ledgers must produce 1,080 calls and full 1,080-call USD!
+		const legacySubEntries = Array.from({ length: 500 }, (_, i) => ({
+			id: `lsub-${i}`,
+			at: `${day}T12:${String(Math.floor(i / 60)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}.000Z`,
+			day,
+			role: "memoryCurator",
+			category: "memoryCurator" as const,
+			model: "chatgpt:gpt-5",
+			automatic: true,
+		}));
+		const legacySub540 = {
+			entries: legacySubEntries,
+			daily: {
+				[day]: {
+					calls: 540,
+					knownApiUsd: 0,
+					unpricedCalls: 0,
+					subscriptionCalls: 540,
+					cliCalls: 0,
+					subscriptionProviders: ["ChatGPT"],
+					evictedIds: Array.from({ length: 40 }, (_, i) => `lsub-ev-${i}`),
+				},
+			},
+		};
+		const extraSub1 = {
+			entries: [{ ...legacySubEntries[0]!, id: "lsub-extra-1", at: `${day}T15:00:00.000Z` }],
+			daily: {
+				[day]: {
+					calls: 1,
+					knownApiUsd: 0,
+					unpricedCalls: 0,
+					subscriptionCalls: 1,
+					cliCalls: 0,
+					subscriptionProviders: ["ChatGPT"],
+				},
+			},
+		};
+		const mergedLegacySub = mergeBackgroundUsageStates(legacySub540, extraSub1, summarizeBackgroundUsageEntry);
+		assert.equal(isValidBackgroundUsagePayload(mergedLegacySub), true, "merged legacy subscription ledger must pass strict validation");
+		assert.equal(mergedLegacySub.daily[day]?.calls, 541);
+		assert.equal(mergedLegacySub.daily[day]?.subscriptionCalls, 541);
+		assert.equal(mergedLegacySub.daily[day]?.unpricedCalls, 0);
+
+		const legacyApiA = {
+			entries: Array.from({ length: 500 }, (_, i) => ({
+				...mkEntry(`lapi-a-${i}`),
+				at: `${day}T12:${String(Math.floor(i / 60)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}.000Z`,
+			})),
+			daily: {
+				[day]: {
+					calls: 540,
+					knownApiUsd: Math.round(unitUsd * 540 * 1e8) / 1e8,
+					unpricedCalls: 0,
+					subscriptionCalls: 0,
+					cliCalls: 0,
+					evictedIds: Array.from({ length: 40 }, (_, i) => `lapi-a-ev-${i}`),
+				},
+			},
+		};
+		const legacyApiB = {
+			entries: Array.from({ length: 500 }, (_, i) => ({
+				...mkEntry(`lapi-b-${i}`),
+				at: `${day}T13:${String(Math.floor(i / 60)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}.000Z`,
+			})),
+			daily: {
+				[day]: {
+					calls: 540,
+					knownApiUsd: Math.round(unitUsd * 540 * 1e8) / 1e8,
+					unpricedCalls: 0,
+					subscriptionCalls: 0,
+					cliCalls: 0,
+					evictedIds: Array.from({ length: 40 }, (_, i) => `lapi-b-ev-${i}`),
+				},
+			},
+		};
+		const mergedLegacyApi = mergeBackgroundUsageStates(legacyApiA, legacyApiB, summarizeBackgroundUsageEntry);
+		assert.equal(isValidBackgroundUsagePayload(mergedLegacyApi), true);
+		assert.equal(mergedLegacyApi.daily[day]?.calls, 1080);
+		assert.equal(mergedLegacyApi.daily[day]?.knownApiUsd, Math.round(unitUsd * 1080 * 1e8) / 1e8);
+
+		// P2 regression: 500 retained entries + 40 distinct evicted IDs with calls=500 must fail validation & reconcile to 540!
+		const undercountedEvictedPayload = {
+			version: 1,
+			entries: newerEntries.map((e) => ({ ...e, day: todayDay, at: nowIso })),
+			daily: {
+				[todayDay]: {
+					calls: 500,
+					knownApiUsd: Math.round(unitUsd * 500 * 1e8) / 1e8,
+					unpricedCalls: 0,
+					subscriptionCalls: 0,
+					cliCalls: 0,
+					evictedIds: olderEntries.map((e) => e.id),
+				},
+			},
+		};
+		assert.equal(
+			isValidBackgroundUsagePayload(undercountedEvictedPayload),
+			false,
+			"daily.calls < distinct(retained U evicted) must fail strict validation",
+		);
+		withAppTransaction((db) => {
+			db.prepare(
+				"INSERT INTO kv_state (key, updated_at, payload_json) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET payload_json = excluded.payload_json",
+			).run(BACKGROUND_USAGE_KV_KEY, nowIso, JSON.stringify(undercountedEvictedPayload));
+		});
+		assert.throws(
+			() => createGuardedBackgroundEngine("researcher", { automatic: true }),
+			(err: unknown) => err instanceof BackgroundPolicyBlockedError && err.code === "ledger_unavailable",
+		);
+		assert.equal(readTodayBackgroundUsage().calls, 540, "permissive read must reconcile against union of retained and evicted IDs");
 	});
 
 	it("P2 re-review: usage overview counts individual conversation steps and discloses truncated background history", () => {

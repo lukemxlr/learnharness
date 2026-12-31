@@ -120,6 +120,8 @@ export interface DailyBackgroundCounter {
 	/** Per-ID billing summaries for entries evicted past the 500-entry display window,
 	 *  enabling exact & idempotent backup merges even across two truncated ledgers. */
 	evicted?: Record<string, EvictedBackgroundEntrySummary>;
+	/** Legacy v1 evicted entry IDs preserved for backward-compatible dedup & residual billing. */
+	evictedIds?: string[];
 }
 
 export type ModelBillingKind = "api" | "subscription" | "cli" | "local_or_unpriced";
