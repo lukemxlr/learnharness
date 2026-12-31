@@ -91,6 +91,7 @@ async function restoreFixture(t: TestContext, initialList: Response | Promise<Re
 	const connect = () => source;
 	let nextList: () => Response | Promise<Response> = () => initialList;
 	let nextAttach: () => Response | Promise<Response> = () => ndjson({ type: "done", thread: savedThread });
+	const checked: unknown[] = [];
 	const requests: { url: string; options?: RequestInit }[] = [];
 	const fakeFetch: typeof fetch = async (url, options) => {
 		requests.push({ url: String(url), options });
@@ -108,7 +109,7 @@ async function restoreFixture(t: TestContext, initialList: Response | Promise<Re
 	let history: SideThreadRestoreHistory = { canonicalMessages: recordMessages, historyReady: true };
 	let mountRestore: Promise<SideThreadRestoreResult> | undefined;
 	function Harness() {
-		side = useSideThread(chatId, messages, undefined, undefined, history);
+		side = useSideThread(chatId, messages, undefined, undefined, history, async (source) => { checked.push(source); return false; });
 		const restorePanel = side.restorePanel;
 		useLayoutEffect(() => {
 			if (restoreOnMount) mountRestore = restorePanel(restoreOnMount, new AbortController().signal);
@@ -127,7 +128,7 @@ async function restoreFixture(t: TestContext, initialList: Response | Promise<Re
 	await render();
 	// Each following list is explicitly provided, never a stale mount response.
 	nextList = () => listed();
-	return { get side() { return side; }, mountRestore, requests,
+	return { get side() { return side; }, mountRestore, requests, checked,
 		list: (read: typeof nextList) => { nextList = read; }, attach: (read: typeof nextAttach) => { nextAttach = read; },
 		notify: () => act(async () => callbacks.get("side-chats-changed")!(JSON.stringify({ chatId }))),
 		setChat: async (id: string) => { chatId = id; await render(); },
@@ -140,6 +141,22 @@ async function restoreFixture(t: TestContext, initialList: Response | Promise<Re
 		},
 	};
 }
+
+test("blocks revoked document passages before POST, including retry of a stored question", async (t) => {
+	const source = { sourceKind: "library_file" as const, sourceId: "lib_f_abcdefgh", versionHash: "a".repeat(64) };
+	const f = await restoreFixture(t);
+	const thread = { ...savedThread, messages: [{ ...savedThread.messages[0]!, source }] };
+	f.list(() => listed([thread]));
+	f.attach(() => ndjson({ type: "done", thread }));
+	assert.equal(await f.restore(savedIdentity), "restored");
+	await act(async () => { assert.equal(await f.side.ask("", true), false); });
+	await act(async () => f.side.open({ sourceMessageId: "next", anchor: { kind: "composer" },
+		passage: { sourceMessageId: "next", text: "passage", source } }));
+	await act(async () => { assert.equal(await f.side.ask("Explain"), false); });
+	assert.deepEqual(f.checked, [source, source]);
+	assert.ok(!f.requests.some(({ options }) => options?.method === "POST"));
+	assert.deepEqual(f.side.state?.pendingPassage?.source, source);
+});
 
 test("restores an exact existing earlier conversation with a fresh list and attaches its ongoing answer", async (t) => {
 	const f = await restoreFixture(t, listed([{ ...savedThread, messages: [] }]));

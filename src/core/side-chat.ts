@@ -22,6 +22,9 @@
  */
 
 import type { AssistantMessage, ToolResultMessage } from "@earendil-works/pi-ai";
+import { isValidLibraryEntryId } from "./contracts/library.ts";
+import { isAttachmentSha256 } from "./contracts/attachments.ts";
+import type { SourceIdentity } from "./source-references.ts";
 import type { ChatRecord, SideChatAnchor, SideChatMessage, SideChatThread } from "./contracts/chat.ts";
 import type { LhMarkerMessage, LhMessage } from "./native-messages.ts";
 import type { LhViewMessage, LhViewPart } from "./view.ts";
@@ -227,6 +230,7 @@ export interface SideAskInput {
 	text: string;
 	quotes: string[];
 	quoteCitations?: string[];
+	source?: SourceIdentity;
 	/** Bounded PNG snapshot, base64 without a data URL prefix. */
 	image?: string;
 	retry?: boolean;
@@ -300,7 +304,17 @@ export function parseSideAskInput(raw: unknown): SideAskInput {
 			if (!size || size > 1280) throw new SideChatInputError("Invalid image dimensions");
 		}
 	}
-	const references = { ...(image ? { image } : {}), ...(quoteCitations === undefined ? {} : { quoteCitations: quoteCitations as string[] }) };
+	let source: SourceIdentity | undefined;
+	if (body.source !== undefined) {
+		const { sourceKind, sourceId, versionHash } = (body.source ?? {}) as Partial<SourceIdentity>;
+		if (quotes.length !== 1 || !sourceId || typeof versionHash !== "string" || !/^[a-f0-9]{64}$/.test(versionHash)
+			|| (sourceKind !== "library_file" && sourceKind !== "attachment")
+			|| !(sourceKind === "library_file" ? isValidLibraryEntryId(sourceId) : isAttachmentSha256(sourceId))) {
+			throw new SideChatInputError("Invalid document source");
+		}
+		source = { sourceKind, sourceId, versionHash };
+	}
+	const references = { ...(source ? { source } : {}), ...(image ? { image } : {}), ...(quoteCitations === undefined ? {} : { quoteCitations: quoteCitations as string[] }) };
 	const threadId = body.threadId;
 	if (threadId !== undefined) {
 		if (typeof threadId !== "string" || !ID_RE.test(threadId)) throw new SideChatInputError("threadId is invalid");

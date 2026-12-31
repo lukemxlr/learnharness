@@ -49,6 +49,8 @@ export interface SourceExcerpt {
 	readAt?: string;
 }
 
+export type SourceIdentity = Pick<SourceExcerpt, "sourceKind" | "sourceId" | "versionHash">;
+
 export interface SourceReference {
 	version: 1;
 	excerptId: string;
@@ -285,7 +287,7 @@ export function findExcerptHighlight(
 		const pageNo = excerpt.page;
 		if (pageNo === undefined) return { status: "not_found" };
 		const page = document.pages?.find((candidate) => candidate.page === pageNo);
-		if (page) return { status: "exact", page: pageNo, start: 0, end: 0, text: "", visual: true };
+		if (page && page.classification !== "unreadable") return { status: "exact", page: pageNo, start: 0, end: 0, text: "", visual: true };
 		return { status: "not_found" };
 	}
 	if (excerpt.unit === "page") {
@@ -313,6 +315,21 @@ const MESSAGES: Record<SourceResolutionStatus, string> = {
 	not_found: "This passage was not found in the current version, so it is not highlighted.",
 };
 
+export function isSourceTutorAccessAllowed(input: {
+	sourceKind: SourceKind;
+	sourceId: string;
+	versionHash?: string;
+	access: SessionLibraryAccess | null | undefined;
+	meta: SourceDocumentMeta | null;
+}): boolean {
+	if (input.access === null) return false;
+	if (!input.meta || input.meta.status !== "ok") return false;
+	if (input.meta.sourceKind !== input.sourceKind || input.meta.sourceId !== input.sourceId) return false;
+	if (!input.versionHash || input.meta.versionHash !== input.versionHash) return false;
+	if (input.sourceKind === "attachment") return true;
+	return isLibrarySourceAllowed(input.access, input.meta.libraryAncestorIds);
+}
+
 function resolveAccess(excerpt: SourceExcerpt, meta: SourceDocumentMetaOk | null, access: SessionLibraryAccess | null | undefined, sessionContext: boolean): boolean {
 	if (!sessionContext) return true;
 	if (excerpt.sourceKind === "attachment") return true;
@@ -326,7 +343,7 @@ export function evaluateSourceMeta(input: {
 	sessionContext?: boolean;
 }): SourceResolution {
 	const sessionContext = input.sessionContext !== false;
-	if (!input.meta || input.meta.status !== "ok") {
+	if (!input.meta || input.meta.status !== "ok" || input.meta.sourceId !== input.excerpt.sourceId || input.meta.sourceKind !== input.excerpt.sourceKind) {
 		return {
 			excerpt: input.excerpt,
 			meta: input.meta,
@@ -338,7 +355,7 @@ export function evaluateSourceMeta(input: {
 			status: "unreadable",
 			canReadLocally: false,
 			canUseTutor: false,
-			message: input.meta?.reason ?? MESSAGES.unreadable,
+			message: input.meta && input.meta.status !== "ok" ? input.meta.reason : MESSAGES.unreadable,
 		};
 	}
 	const allowed = resolveAccess(input.excerpt, input.meta, input.access, sessionContext);
@@ -383,13 +400,17 @@ export function evaluateSourceReference(input: {
 }): SourceResolution {
 	const preview = evaluateSourceMeta({
 		excerpt: input.excerpt,
-		meta: input.meta,
+		meta: input.snapshot ?? input.meta,
 		access: input.access,
 		sessionContext: input.sessionContext,
 	});
 	if (preview.readability !== "ok") return preview;
 	if (!input.snapshot) {
 		return { ...preview, match: null };
+	}
+	if (input.excerpt.visual && input.excerpt.unit === "page" &&
+		input.snapshot.pages?.some(page => page.page === input.excerpt.page && page.classification === "unreadable")) {
+		return { ...preview, snapshot: input.snapshot, status: "unreadable", readability: "unreadable", canUseTutor: false, message: MESSAGES.unreadable };
 	}
 	const match = findExcerptHighlight(input.snapshot, input.excerpt);
 	const base = { ...preview, snapshot: input.snapshot, match };

@@ -1870,13 +1870,30 @@ export function Chat({
 	// One durable companion per explanation/check, in teaching AND practice.
 	// Main requests append new raw exchanges from every thread; closing only hides the UI.
 	const workingRef = useRef("");
+	const [libraryAccess, setLibraryAccess] = useState<SessionLibraryAccess | undefined>(initialLibraryAccess);
+	const libraryAccessRunner = useMemo(() => createLibraryAccessRefreshRunner({ chatId, onAccess: setLibraryAccess }), [chatId]);
+	const changeLibraryAccess = useCallback((next: SessionLibraryAccess | undefined) => {
+		libraryAccessRunner.cancel();
+		setLibraryAccess(next);
+	}, [libraryAccessRunner]);
+	useEffect(() => {
+		setLibraryAccess(initialLibraryAccess);
+		return () => libraryAccessRunner.cancel();
+	}, [initialLibraryAccess, libraryAccessRunner]);
+	const refreshLibraryAccess = useCallback(() => libraryAccessRunner.refresh(), [libraryAccessRunner]);
+	const checkFreshSourceTutorAccess = useCallback((source: SourceActionSource) => authorizeFreshSourceTutorAccess({
+		sourceKind: source.sourceKind,
+		sourceId: source.sourceId,
+		versionHash: source.versionHash,
+		refreshAccess: libraryAccessRunner.refresh,
+	}), [libraryAccessRunner]);
 	const sideThread = useSideThread(chatId, nativeMessages, () => {
 		// Plugin editors own opaque answer/submission values. Only host Thinking
 		// is safe helper context; read its live draft without introspecting the renderer.
 		if (pendingPlugin) return pendingPlugin.showThinking ? pluginQuestionDraft(pendingPlugin).thinking : "";
 		if (activeProblem?.pluginProblem) return pluginProblemDraft(activeProblem.pluginProblem).thinking;
 		return workingRef.current;
-	}, storedDraft, { canonicalMessages, historyReady: !busy && (status === "ready" || status === "error") });
+	}, storedDraft, { canonicalMessages, historyReady: !busy && (status === "ready" || status === "error") }, checkFreshSourceTutorAccess);
 	const [memoryPanelOpen, setMemoryPanelOpen] = useState(false);
 	const memoryToggleRef = useRef<HTMLButtonElement>(null);
 	const handleCloseMemoryPanel = useCallback(() => {
@@ -2069,25 +2086,6 @@ export function Chat({
 	}), [openSource]);
 
 	// ── D02: source reading panel (right-panel tab, coexists with Side question) ──
-	const [libraryAccess, setLibraryAccess] = useState<SessionLibraryAccess | undefined>(initialLibraryAccess);
-	const libraryAccessRef = useRef(libraryAccess);
-	libraryAccessRef.current = libraryAccess;
-	useEffect(() => { setLibraryAccess(initialLibraryAccess); }, [initialLibraryAccess]);
-	const libraryAccessRunner = useMemo(() => createLibraryAccessRefreshRunner({
-		chatId,
-		onAccess: (next) => {
-			libraryAccessRef.current = next;
-			setLibraryAccess(next);
-		},
-	}), [chatId]);
-	useEffect(() => () => libraryAccessRunner.cancel(), [libraryAccessRunner]);
-	const refreshLibraryAccess = useCallback(() => libraryAccessRunner.refresh(), [libraryAccessRunner]);
-	const checkFreshSourceTutorAccess = useCallback((source: SourceActionSource) => authorizeFreshSourceTutorAccess({
-		sourceKind: source.sourceKind,
-		sourceId: source.sourceId,
-		versionHash: source.versionHash,
-		refreshAccess: refreshLibraryAccess,
-	}), [refreshLibraryAccess]);
 	const sourceExcerpts = useMemo(() => collectSourceExcerptsFromMessages(nativeMessages as never[]), [nativeMessages]);
 	const sourceExcerptMap = useMemo(() => new Map(sourceExcerpts.map((item) => [item.id, item])), [sourceExcerpts]);
 	const [sourceReader, setSourceReader] = useState<SourceReaderRequest | null>(null);
@@ -2136,7 +2134,7 @@ export function Chat({
 
 	const openSourceSideQuestion = useCallback(async (args: OpenSideQuestionArgs) => {
 		const text = args.text.trim();
-		if (!text || !args.sourceKind || !args.sourceId) return false;
+		if (!text || !args.sourceKind || !args.sourceId || !args.versionHash) return false;
 		if (!(await checkFreshSourceTutorAccess({
 			sourceKind: args.sourceKind,
 			sourceId: args.sourceId,
@@ -2147,7 +2145,8 @@ export function Chat({
 		openSideThread({
 			anchor: args.anchor ? { kind: "element", element: args.anchor } : { kind: "composer" },
 			sourceMessageId,
-			passage: { text: text.slice(0, 4000), sourceMessageId },
+			passage: { text: text.slice(0, 4000), sourceMessageId,
+				source: { sourceKind: args.sourceKind, sourceId: args.sourceId, versionHash: args.versionHash } },
 		});
 		return true;
 	}, [checkFreshSourceTutorAccess, nativeMessages, openSideThread, sideThread.currentSegmentId]);
@@ -3155,7 +3154,7 @@ export function Chat({
 						<PhaseChip phase={phases.at(-1) ?? "probe"} />
 					)}
 					<FlashcardLink from="session" id={chatId} />
-					<SessionLibraryControl chatId={chatId} initialAccess={libraryAccess ?? initialLibraryAccess} initialAmbiguousIds={initialAmbiguousLibraryIds} onChange={setLibraryAccess} />
+					<SessionLibraryControl chatId={chatId} initialAccess={libraryAccess ?? initialLibraryAccess} initialAmbiguousIds={initialAmbiguousLibraryIds} onChange={changeLibraryAccess} />
 					<Hint label="Study Progress for this session" side="bottom">
 						<button
 							ref={memoryToggleRef}

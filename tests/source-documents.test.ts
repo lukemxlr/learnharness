@@ -50,6 +50,12 @@ after(() => {
 });
 
 describe("D02: document snapshots for local reading and excerpt verification", () => {
+	it("rejects a broken image in both metadata and snapshot reads", async () => {
+		const id = storeRawAttachment(PNG_1X1.subarray(0, 20), "broken.png", "image/png");
+		assert.equal((await loadSourceDocumentMeta("attachment", id)).status, "unreadable");
+		assert.equal((await loadSourceDocument("attachment", id)).status, "unreadable");
+	});
+
 	it("loads a library PDF as page snapshots with version, ancestor grants and page text", async () => {
 		const folder = await createLibraryFolder({ name: "Physics", dataDir: tempDir });
 		const pdf = tinyPdf([
@@ -344,6 +350,21 @@ describe("D02: document snapshots for local reading and excerpt verification", (
 		assert.equal(resolved.match?.page, pageCount);
 	});
 
+	it("serves only the library image version bound to the displayed snapshot", async () => {
+		const { GET } = await import("../app/api/library/[id]/content/route.ts");
+		const { added } = await uploadToLibrary({ files: [{ relativePath: "visual.png", bytes: PNG_1X1 }], dataDir: tempDir });
+		const id = added[0]!.id;
+		const snapshot = await loadSourceDocument("library_file", id);
+		assert.equal(snapshot.status, "ok");
+		if (snapshot.status !== "ok") return;
+		const url = new URL(snapshot.contentUrl!, "http://localhost");
+		assert.equal(url.searchParams.get("version"), snapshot.versionHash);
+		const params = Promise.resolve({ id });
+		assert.equal((await GET(new Request(url), { params })).status, 200);
+		url.searchParams.set("version", "0".repeat(64));
+		assert.equal((await GET(new Request(url), { params })).status, 409);
+	});
+
 	it("marks image documents visual and renders visual PDF pages to PNG", async () => {
 		const image = storeAttachment({ bytes: PNG_1X1, filename: "scan.png", mimeType: "image/png", dataDir: tempDir });
 		const imageMeta = await loadSourceDocumentMeta("attachment", image.ref.id, { dataDir: tempDir });
@@ -372,7 +393,8 @@ describe("D02: document snapshots for local reading and excerpt verification", (
 		const scanned = snapshot.pages?.find((page) => page.page === 2);
 		assert.equal(scanned?.visual, true);
 		assert.equal(scanned?.classification, "scanned_image");
-		const rendered = await renderSourceDocumentPage("library_file", entry.id, 2, { dataDir: tempDir });
+		assert.equal(await renderSourceDocumentPage("library_file", entry.id, 2, { dataDir: tempDir, versionHash: "0".repeat(64) }), null);
+		const rendered = await renderSourceDocumentPage("library_file", entry.id, 2, { dataDir: tempDir, versionHash: snapshot.versionHash });
 		assert.ok(rendered, "scanned PDF page renders");
 		assert.equal(rendered.mimeType, "image/png");
 		assert.deepEqual(Array.from(rendered.png.subarray(0, 8)), [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);

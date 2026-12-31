@@ -22,6 +22,7 @@ import {
 	copySourceText,
 	sourcePageImageUrl,
 	useFreshSourceAccess,
+	useVisualSource,
 	useSourceSnapshot,
 	type AccessRefreshResult,
 	type OpenSideQuestionArgs,
@@ -96,7 +97,7 @@ export function DocumentReaderPanel({
 			? { version: 1, status: "unreadable", sourceKind, sourceId, reason: "The document could not be loaded." }
 			: null;
 	const snapshot: SourceDocumentSnapshot | null = document && document.status === "ok" ? document : null;
-	const resolution = useMemo(
+	const result = useMemo(
 		() => (excerpt ? evaluateSourceReference({
 			excerpt,
 			meta: document,
@@ -106,9 +107,11 @@ export function DocumentReaderPanel({
 		}) : null),
 		[excerpt, document, snapshot, effectiveAccess, sessionContext],
 	);
+	const visual = useVisualSource(result);
+	const resolution = visual.resolution;
 	const readable = Boolean(snapshot);
 	const allowed = !sessionContext || sourceKind === "attachment" || isLibrarySourceAllowed(effectiveAccess, snapshot?.libraryAncestorIds);
-	const statusLoading = loading || accessState.loading;
+	const statusLoading = loading || accessState.loading || visual.pending;
 	const availability = statusLoading
 		? "loading"
 		: excerpt
@@ -405,7 +408,7 @@ export function DocumentReaderPanel({
 							snapshot!.visual && !snapshot!.pages.some((page) => page.text) && snapshot!.contentUrl ? (
 								<div className="space-y-2">
 									{/* eslint-disable-next-line @next/next/no-img-element */}
-									<img data-testid="source-document-image" src={snapshot!.contentUrl} alt={name} className="max-h-[60vh] w-auto max-w-full rounded border object-contain" />
+									<img key={snapshot!.versionHash} {...visual.handlers} data-testid="source-document-image" src={snapshot!.contentUrl} alt={name} className="max-h-[60vh] w-auto max-w-full rounded border object-contain" />
 									{highlight?.visual ? (
 										<p data-testid="source-highlight" data-visual="true" className="rounded border border-primary/40 bg-primary/10 px-2 py-1 text-xs">
 											{sourcePageLabel(highlight.page) ?? "Visual source (no page number)"}
@@ -417,7 +420,7 @@ export function DocumentReaderPanel({
 									{snapshot!.pages.map((page) => {
 										const isTarget = highlight?.page === page.page;
 										const visualTarget = isTarget && highlight?.visual === true;
-										const isVisualPage = snapshot!.mimeType === "application/pdf" && page.visual === true;
+										const isVisualPage = snapshot!.mimeType === "application/pdf" && (page.visual === true || visual.page === page.page);
 										return (
 											<section key={page.page} data-testid="source-page" data-page={page.page} aria-label={`Page ${page.page}`} className="space-y-1">
 												<div className="flex items-center justify-between gap-2 border-b pb-1 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
@@ -432,9 +435,11 @@ export function DocumentReaderPanel({
 													>
 														{/* eslint-disable-next-line @next/next/no-img-element */}
 														<img
-															src={sourcePageImageUrl(sourceKind, sourceId, page.page)}
+															key={snapshot!.versionHash}
+															{...(visual.page === page.page ? visual.handlers : {})}
+															src={sourcePageImageUrl(sourceKind, sourceId, page.page, snapshot!.versionHash)}
 															alt={`${name} — Page ${page.page}`}
-															loading="lazy"
+															loading={visual.page === page.page ? "eager" : "lazy"}
 															className="h-auto w-full object-contain"
 														/>
 													</div>

@@ -168,6 +168,17 @@ describe("excerpt highlight resolution", () => {
 		assert.deepEqual(findExcerptHighlight(snapshot(), excerpt({ charEnd: 0, text: "" })), { status: "not_found" });
 	});
 
+	it("never verifies an unreadable visual PDF page", () => {
+		const result = evaluateSourceReference({
+			excerpt: excerpt({ visual: true, text: "" }), meta: meta(),
+			snapshot: snapshot({ pages: [{ page: 2, text: "", classification: "unreadable" }] }),
+			access: { mode: "all", allowedIds: [] },
+		});
+		assert.equal(result.status, "unreadable");
+		assert.equal(result.canUseTutor, false);
+		assert.equal(result.match, null);
+	});
+
 	it("highlights a visual image excerpt without inventing a page number", () => {
 		const imageDoc = snapshot({
 			unitKind: "images",
@@ -209,6 +220,16 @@ describe("source reference evaluation", () => {
 		assert.equal(result.canReadLocally, true);
 		assert.equal(result.canUseTutor, true);
 		assert.equal(result.match?.status, "exact");
+	});
+
+	it("uses the snapshot version and ancestors even when the passage text is unchanged", () => {
+		const input = { excerpt: excerpt(), meta: meta(), access: { mode: "selected" as const, allowedIds: ["lib_d_folder1234"] } };
+		const changed = evaluateSourceReference({ ...input, snapshot: snapshot({ versionHash: "b".repeat(64) }) });
+		assert.equal(changed.status, "version_changed");
+		assert.equal(changed.match, null);
+		const moved = evaluateSourceReference({ ...input, snapshot: snapshot({ libraryAncestorIds: ["lib_f_abcdefgh"] }) });
+		assert.equal(moved.status, "revoked");
+		assert.equal(moved.canUseTutor, false);
 	});
 
 	it("reports a version change, opens the current version locally without highlight, and keeps tutor actions off", () => {

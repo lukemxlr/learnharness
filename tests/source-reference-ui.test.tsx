@@ -427,6 +427,9 @@ describe("D02 source preview card", () => {
 				/>
 			</SourceReferencesContext.Provider>,
 		);
+		await waitFor(() => Boolean(document.querySelector('[data-testid="source-preview-image"]')), "visual mounted");
+		assert.doesNotMatch(document.body.textContent!, /Source verified|Source passage verified/);
+		await act(async () => { document.querySelector('[data-testid="source-preview-image"]')!.dispatchEvent(new Event("load")); });
 		await waitFor(() => document.querySelector('[data-testid="source-preview"]')!.getAttribute("data-source-status") === "ready", "visual image preview");
 		const image = document.querySelector('[data-testid="source-preview-image"]') as HTMLImageElement;
 		assert.ok(image, "visual preview renders the image");
@@ -446,11 +449,17 @@ describe("D02 source preview card", () => {
 				<SourcePreviewCard excerpt={excerpt({ page: 2, charStart: 0, charEnd: 0, text: "", visual: true })} anchor={null} messageId="m1" onClose={() => {}} />
 			</SourceReferencesContext.Provider>,
 		);
+		await waitFor(() => Boolean(document.querySelector('[data-testid="source-preview-image"]')), "visual mounted");
+		assert.doesNotMatch(document.body.textContent!, /Source verified|Source passage verified/);
+		await act(async () => { document.querySelector('[data-testid="source-preview-image"]')!.dispatchEvent(new Event("load")); });
 		await waitFor(() => document.querySelector('[data-testid="source-preview"]')!.getAttribute("data-source-status") === "ready", "scanned page preview");
 		const pageImage = document.querySelector('[data-testid="source-preview-image"]') as HTMLImageElement;
 		assert.ok(pageImage, "visual PDF page preview renders its page image");
-		assert.equal(pageImage.getAttribute("src"), "/api/sources/page?kind=library_file&id=lib_f_abcdefgh&page=2");
+		assert.equal(pageImage.getAttribute("src"), `/api/sources/page?kind=library_file&id=lib_f_abcdefgh&page=2&version=${VERSION}`);
 		assert.match(document.querySelector('[data-testid="source-preview"]')!.textContent!, /Page 2/);
+
+		await act(async () => { pageImage.dispatchEvent(new Event("error")); });
+		assert.equal(document.querySelector('[data-testid="source-preview"]')!.getAttribute("data-source-status"), "unreadable");
 
 		const attachmentId = "d".repeat(64);
 		const attachmentMeta = meta({
@@ -612,6 +621,20 @@ function AccessHookProbe({ refresh }: { refresh: () => Promise<SessionLibraryAcc
 }
 
 describe("D02 source access hook sequencing", () => {
+	it("drops a prior successful refresh when the session revokes access in another control", async () => {
+		mockFetch({ meta: meta(), document: snapshot() });
+		const refreshAccess = async () => ({ mode: "all" as const, allowedIds: [] });
+		const preview = (access: SessionLibraryAccess) => (
+			<SourceReferencesContext.Provider value={context({ access, refreshAccess })}>
+				<SourcePreviewCard excerpt={excerpt()} anchor={null} messageId="m1" onClose={() => {}} />
+			</SourceReferencesContext.Provider>
+		);
+		await mount(preview({ mode: "all", allowedIds: [] }));
+		assert.ok(document.querySelector('[data-testid="source-preview-side-question"]'));
+		await act(async () => root!.render(preview({ mode: "off", allowedIds: [] })));
+		assert.equal(document.querySelector('[data-testid="source-preview"]')!.getAttribute("data-source-status"), "revoked");
+	});
+
 	it("ignores older late refresh responses and keeps the latest failure or revocation", async () => {
 		const first = deferred<SessionLibraryAccess | undefined>();
 		const second = deferred<SessionLibraryAccess | undefined>();
@@ -763,6 +786,9 @@ describe("D02 document reader panel", () => {
 				sessionContext
 			/>,
 		);
+		await waitFor(() => Boolean(document.querySelector('[data-testid="source-document-image"]')), "visual mounted");
+		assert.doesNotMatch(document.body.textContent!, /Source verified|Source passage verified/);
+		await act(async () => { document.querySelector('[data-testid="source-document-image"]')!.dispatchEvent(new Event("load")); });
 		await waitFor(() => document.querySelector('[data-testid="document-reader-panel"]')!.getAttribute("data-source-status") === "ready", "image reader ready");
 		const image = document.querySelector('img[data-testid="source-document-image"]') as HTMLImageElement;
 		assert.ok(image, "image reader shows the image");
@@ -791,12 +817,16 @@ describe("D02 document reader panel", () => {
 		);
 		await waitFor(() => Boolean(document.querySelector('[data-testid="source-page-image"][data-page="2"]')), "scanned page image");
 		const scannedImage = document.querySelector('[data-testid="source-page-image"][data-page="2"] img') as HTMLImageElement;
+		await act(async () => { scannedImage.dispatchEvent(new Event("load")); });
 		assert.ok(scannedImage, "scanned PDF page renders its page image");
-		assert.equal(scannedImage.getAttribute("src"), "/api/sources/page?kind=library_file&id=lib_f_abcdefgh&page=2");
+		assert.equal(scannedImage.getAttribute("src"), `/api/sources/page?kind=library_file&id=lib_f_abcdefgh&page=2&version=${VERSION}`);
 		const highlights = document.querySelectorAll('[data-testid="source-highlight"]');
 		assert.equal(highlights.length, 1, "the visual receipt has one unique highlight");
 		assert.equal(highlights[0]!.getAttribute("data-visual"), "true");
 		assert.equal(highlights[0]!.getAttribute("data-page"), "2");
+		await act(async () => { scannedImage.dispatchEvent(new Event("error")); });
+		assert.equal(document.querySelector('[data-testid="document-reader-panel"]')!.getAttribute("data-source-status"), "unreadable");
+		assert.equal(document.querySelector('[data-testid="source-highlight"]'), null);
 		assert.equal(document.querySelector('[data-testid="source-page"][data-page="1"] [data-testid="source-highlight"]'), null);
 		assert.equal(document.querySelector('[data-testid="source-page-image"][data-page="1"]'), null);
 	});

@@ -53,6 +53,24 @@ describe("fresh library access refresh runner", () => {
 		assert.deepEqual(rejectedApplied, [undefined]);
 	});
 
+	it("rejects a completed grant when a newer refresh revokes it during metadata lookup", async () => {
+		const granted = deferred<void>();
+		const pending = deferred<SourceDocumentMetaOk>();
+		let mode = "all";
+		const runner = createLibraryAccessRefreshRunner({
+			chatId: "chat_seq", onAccess: () => granted.resolve(),
+			fetchImpl: async () => Response.json({ settings: { libraryAccess: { mode, allowedIds: [] } } }),
+		});
+		const older = authorizeFreshSourceTutorAccess({
+			...meta(), refreshAccess: runner.refresh, fetchMeta: () => pending.promise,
+		});
+		await granted.promise;
+		mode = "off";
+		await runner.refresh();
+		pending.resolve(meta());
+		assert.equal(await older, false);
+	});
+
 	it("ignores late and stale responses so an older grant cannot overwrite a newer revocation", async () => {
 		const first = deferred<Response>();
 		const second = deferred<Response>();

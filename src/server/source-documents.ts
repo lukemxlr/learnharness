@@ -12,6 +12,8 @@ import {
 	isTextAttachmentMime,
 	type AttachmentMimeType,
 } from "../core/contracts/attachments.ts";
+import { isSourceTutorAccessAllowed, type SourceIdentity } from "../core/source-references.ts";
+import type { SessionLibraryAccess } from "../core/contracts/library.ts";
 import type {
 	SourceDocumentMeta,
 	SourceDocumentSnapshot,
@@ -89,13 +91,25 @@ function sourceBase(file: ResolvedSourceFile, versionHash: string) {
 		mimeType: file.mimeType,
 		versionHash,
 		...(file.libraryAncestorIds?.length ? { libraryAncestorIds: [...file.libraryAncestorIds] } : {}),
-		...(file.contentUrl ? { contentUrl: file.contentUrl } : {}),
+		...(file.contentUrl ? { contentUrl: file.sourceKind === "library_file" && file.mimeType.startsWith("image/")
+			? `${file.contentUrl}?version=${versionHash}` : file.contentUrl } : {}),
 	};
 }
 
 function withCurrentEnvelope(cached: SourceDocumentSnapshot, file: ResolvedSourceFile, versionHash: string): SourceDocumentSnapshot {
 	const { displayName: _displayName, name: _name, mimeType: _mimeType, libraryAncestorIds: _ancestors, contentUrl: _contentUrl, ...content } = cached;
 	return { ...content, ...sourceBase(file, versionHash) };
+}
+
+async function imageMeta(file: ResolvedSourceFile, versionHash: string) {
+	try {
+		const { loadImage } = await import("@napi-rs/canvas");
+		const image = await loadImage(file.bytes);
+		if (image.width && image.height) {
+			return { ...sourceBase(file, versionHash), unitKind: "images" as const, unitsTotal: 1, visual: true };
+		}
+	} catch { /* Report a failed decode like any other unreadable document. */ }
+	return unavailable(file.sourceKind, file.sourceId, "unreadable", "The image could not be decoded.", file.displayName);
 }
 
 async function buildSnapshot(file: ResolvedSourceFile): Promise<SourceDocumentSnapshot | SourceDocumentUnavailable> {
@@ -142,11 +156,10 @@ async function buildSnapshot(file: ResolvedSourceFile): Promise<SourceDocumentSn
 	}
 
 	if (mimeType.startsWith("image/")) {
+		const meta = await imageMeta(file, versionHash);
+		if (meta.status !== "ok") return meta;
 		const snapshot: SourceDocumentSnapshot = {
-			...base,
-			unitKind: "images",
-			unitsTotal: 1,
-			visual: true,
+			...meta,
 			text: "",
 			pages: [{ page: 1, text: "", classification: "image", visual: true }],
 			warnings: [],
@@ -206,7 +219,7 @@ async function buildMeta(file: ResolvedSourceFile): Promise<SourceDocumentMeta> 
 	}
 
 	if (mimeType.startsWith("image/")) {
-		return { ...base, unitKind: "images", unitsTotal: 1, visual: true };
+		return imageMeta(file, versionHash);
 	}
 
 	if (mimeType === "application/x-ipynb+json") {
@@ -268,7 +281,7 @@ function libraryAncestors(fileId: string, entries: ReadonlyArray<{ id: string; p
 	return out;
 }
 
-async function resolveSourceFile(kind: SourceKind, id: string, options: LoadSourceDocumentOptions): Promise<ResolvedSource> {
+function resolveSourceFile(kind: SourceKind, id: string, options: LoadSourceDocumentOptions): ResolvedSource {
 	if (!id || typeof id !== "string") {
 		return { ok: false, unavailable: unavailable(kind, String(id ?? ""), "missing", "No source id was provided.") };
 	}
@@ -329,12 +342,20 @@ async function resolveSourceFile(kind: SourceKind, id: string, options: LoadSour
 	return { ok: false, unavailable: unavailable(kind, id, "unreadable", "Unknown source kind.") };
 }
 
+/** Keep this synchronous with the session read and side-thread registration. */
+export function canSendSource(source: SourceIdentity, access: SessionLibraryAccess | undefined): boolean {
+	const resolved = resolveSourceFile(source.sourceKind, source.sourceId, {});
+	if (!resolved.ok) return false;
+	const meta = sourceBase(resolved.file, sha256Hex(resolved.file.bytes));
+	return isSourceTutorAccessAllowed({ ...source, meta, access });
+}
+
 export async function loadSourceDocument(
 	kind: SourceKind,
 	id: string,
 	options: LoadSourceDocumentOptions = {},
 ): Promise<SourceDocumentSnapshot | SourceDocumentUnavailable> {
-	const resolved = await resolveSourceFile(kind, id, options);
+	const resolved = resolveSourceFile(kind, id, options);
 	if (!resolved.ok) return resolved.unavailable;
 	return buildSnapshot(resolved.file);
 }
@@ -350,7 +371,7 @@ export async function loadSourceDocumentMeta(
 	id: string,
 	options: LoadSourceDocumentOptions = {},
 ): Promise<SourceDocumentMeta> {
-	const resolved = await resolveSourceFile(kind, id, options);
+	const resolved = resolveSourceFile(kind, id, options);
 	if (!resolved.ok) return resolved.unavailable;
 	return buildMeta(resolved.file);
 }
@@ -364,12 +385,13 @@ export async function renderSourceDocumentPage(
 	kind: SourceKind,
 	id: string,
 	page: number,
-	options: LoadSourceDocumentOptions = {},
+	options: LoadSourceDocumentOptions & { versionHash?: string } = {},
 ): Promise<SourcePageImage | null> {
 	if (!Number.isSafeInteger(page) || page < 1) return null;
-	const resolved = await resolveSourceFile(kind, id, options);
+	const resolved = resolveSourceFile(kind, id, options);
 	if (!resolved.ok || resolved.file.mimeType !== "application/pdf") return null;
 	try {
+		if (options.versionHash !== undefined && options.versionHash !== sha256Hex(resolved.file.bytes)) return null;
 		const rendered = await renderPdfPagesFromBytes(Uint8Array.from(resolved.file.bytes), [page]);
 		const match = rendered.renderedPages.find((item) => item.page === page);
 		if (!match) return null;

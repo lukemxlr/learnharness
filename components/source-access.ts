@@ -1,9 +1,11 @@
 import {
-	isLibrarySourceAllowed,
+	isSourceTutorAccessAllowed,
 	type SessionLibraryAccess,
 	type SourceDocumentMeta,
 	type SourceKind,
 } from "@/src/core";
+
+export { isSourceTutorAccessAllowed };
 
 /** `null` means the refresh failed; callers must fail closed. */
 export type RefreshedAccess = SessionLibraryAccess | null | undefined;
@@ -11,7 +13,7 @@ export type RefreshedAccess = SessionLibraryAccess | null | undefined;
 export type SourceFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
 export interface LibraryAccessRefreshRunner {
-	refresh: () => Promise<RefreshedAccess>;
+	refresh: (onStart?: (signal: AbortSignal) => void) => Promise<RefreshedAccess>;
 	cancel: () => void;
 }
 
@@ -27,11 +29,12 @@ export function createLibraryAccessRefreshRunner(input: {
 	let sequence = 0;
 	let controller: AbortController | null = null;
 	return {
-		async refresh() {
+		async refresh(onStart) {
 			const id = ++sequence;
 			controller?.abort();
 			const own = new AbortController();
 			controller = own;
+			onStart?.(own.signal);
 			try {
 				const fetchImpl = input.fetchImpl ?? fetch;
 				const response = await fetchImpl(`/api/chats/${encodeURIComponent(input.chatId)}`, {
@@ -83,33 +86,20 @@ export async function fetchFreshSourceMeta(
 	}
 }
 
-export function isSourceTutorAccessAllowed(input: {
-	sourceKind: SourceKind;
-	sourceId: string;
-	versionHash?: string;
-	access: RefreshedAccess;
-	meta: SourceDocumentMeta | null;
-}): boolean {
-	if (input.access === null) return false;
-	if (!input.meta || input.meta.status !== "ok") return false;
-	if (input.versionHash && input.meta.versionHash !== input.versionHash) return false;
-	if (input.sourceKind === "attachment") return true;
-	return isLibrarySourceAllowed(input.access, input.meta.libraryAncestorIds);
-}
-
 /** Fresh per-click check: current session approval + current document metadata. */
 export async function authorizeFreshSourceTutorAccess(input: {
 	sourceKind: SourceKind;
 	sourceId: string;
 	versionHash?: string;
-	refreshAccess: () => Promise<RefreshedAccess>;
+	refreshAccess: LibraryAccessRefreshRunner["refresh"];
 	fetchMeta?: () => Promise<SourceDocumentMeta | null>;
 }): Promise<boolean> {
+	let signal: AbortSignal | undefined;
 	const [access, meta] = await Promise.all([
-		input.refreshAccess().catch(() => null),
-		(input.fetchMeta ?? (() => fetchFreshSourceMeta(input.sourceKind, input.sourceId)))().catch(() => null),
+		input.refreshAccess((current) => { signal = current; }).catch(() => null),
+		(input.fetchMeta ?? (() => fetchFreshSourceMeta(input.sourceKind, input.sourceId, { signal })))().catch(() => null),
 	]);
-	return isSourceTutorAccessAllowed({
+	return !signal?.aborted && isSourceTutorAccessAllowed({
 		sourceKind: input.sourceKind,
 		sourceId: input.sourceId,
 		versionHash: input.versionHash,

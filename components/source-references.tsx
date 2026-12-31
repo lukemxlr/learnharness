@@ -4,7 +4,6 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import type { Element, ElementContent, Root as HastRoot } from "hast";
 import { ArrowUpRight, CheckIcon, CopyIcon, FileTextIcon, MessageCircleQuestionIcon } from "lucide-react";
 import {
-	evaluateSourceMeta,
 	evaluateSourceReference,
 	parseSourceReferenceHref,
 	shortSourceName,
@@ -16,6 +15,7 @@ import {
 	type SourceDocumentUnavailable,
 	type SourceExcerpt,
 	type SourceKind,
+	type SourceResolution,
 } from "@/src/core";
 import { MenuShell } from "./menu-shell";
 import { useOptionalInteractionLayers } from "./interaction-layers";
@@ -147,7 +147,7 @@ export function useFreshSourceAccess(
 	refreshAccess: (() => Promise<AccessRefreshResult>) | undefined,
 	resetKey: string,
 ) {
-	const [state, setState] = useState<{ status: "checking" | "ready" | "failed"; access?: SessionLibraryAccess }>(() => (
+	const [state, setState] = useState<{ status: "checking" | "ready" | "failed"; access?: SessionLibraryAccess; baseKey?: string }>(() => (
 		refreshAccess ? { status: "checking" } : { status: "ready", access: baseAccess ?? undefined }
 	));
 	const sequence = useRef(0);
@@ -161,13 +161,14 @@ export function useFreshSourceAccess(
 		}
 		setState((previous) => ({ status: "checking", ...(previous.access ? { access: previous.access } : {}) }));
 		try {
+			const baseKey = JSON.stringify(baseAccessRef.current);
 			const result = await refreshAccess();
 			if (id !== sequence.current) return null;
 			if (result === null) {
 				setState({ status: "failed", access: undefined });
 				return null;
 			}
-			setState({ status: "ready", access: result ?? undefined });
+			setState({ status: "ready", access: result ?? undefined, baseKey });
 			return result;
 		} catch {
 			if (id !== sequence.current) return null;
@@ -180,20 +181,22 @@ export function useFreshSourceAccess(
 		void run();
 		return () => { sequence.current++; };
 	}, [run, refreshAccess, resetKey]);
+	// A later session update supersedes the grant cached by this view.
+	const currentAccess = state.baseKey === JSON.stringify(baseAccess) ? state.access : baseAccess ?? undefined;
 	const hasRefresh = Boolean(refreshAccess);
 	const status = hasRefresh ? state.status : "ready";
 	return {
 		loading: status === "checking",
 		failed: status === "failed",
 		effectiveAccess: hasRefresh
-			? (status === "ready" ? state.access : undefined)
+			? (status === "ready" ? currentAccess : undefined)
 			: (baseAccess ?? undefined),
 		recheck: run,
 	};
 }
 
-export function sourcePageImageUrl(kind: SourceKind, id: string, page: number): string {
-	const query = new URLSearchParams({ kind, id, page: String(page) });
+export function sourcePageImageUrl(kind: SourceKind, id: string, page: number, version: string): string {
+	const query = new URLSearchParams({ kind, id, page: String(page), version });
 	return `/api/sources/page?${query.toString()}`;
 }
 
@@ -208,6 +211,25 @@ export function sourcePreviewStatusDetail(status: string, loading: boolean): str
 		case "not_found": return "This passage was not found in the current version.";
 		default: return "";
 	}
+}
+
+/** A matching receipt alone cannot confirm that a visual passage was displayed. */
+export function useVisualSource(result: SourceResolution | null) {
+	const [render, setRender] = useState<{ snapshot: SourceDocumentSnapshot; page?: number; ok: boolean }>();
+	const snapshot = result?.snapshot;
+	const match = result?.match;
+	if (!result || !snapshot || match?.status !== "exact" || !match.visual) return { resolution: result, pending: false };
+	const page = match.page;
+	const ok = render?.snapshot === snapshot && render.page === page ? render.ok : undefined;
+	const handlers = {
+		onLoad: () => setRender({ snapshot, page, ok: true }),
+		onError: () => setRender({ snapshot, page, ok: false }),
+	};
+	const failed = ok === false || (!page && !snapshot.contentUrl);
+	const resolution: SourceResolution = failed
+		? { ...result, status: "unreadable", readability: "unreadable", canUseTutor: false, match: null, message: "The image or page could not be displayed." }
+		: ok ? result : { ...result, match: null, canUseTutor: false };
+	return { resolution, pending: !failed && ok === undefined, handlers, page };
 }
 
 export function SourcePreviewCard({ excerpt, anchor, messageId, onClose }: {
@@ -233,41 +255,39 @@ export function SourcePreviewCard({ excerpt, anchor, messageId, onClose }: {
 	);
 	const snapshot = snapshotDocument && snapshotDocument.status === "ok" ? snapshotDocument : null;
 	const resolutionMeta = useMemo<SourceDocumentMeta | null>(() => (
-		snapshotDocument && snapshotDocument.status !== "ok"
+		snapshotDocument
 			? snapshotDocument
 			: snapshotError
 				? { version: 1, status: "unreadable", sourceKind: excerpt.sourceKind, sourceId: excerpt.sourceId, reason: "The document could not be loaded." }
 				: meta
 	), [snapshotDocument, snapshotError, meta, excerpt.sourceKind, excerpt.sourceId]);
-	const metaResolution = useMemo(
-		() => evaluateSourceMeta({ excerpt, meta, access: effectiveAccess, sessionContext }),
-		[excerpt, meta, effectiveAccess, sessionContext],
-	);
-	const resolution = useMemo(
+	const result = useMemo(
 		() => evaluateSourceReference({ excerpt, meta: resolutionMeta, snapshot, access: effectiveAccess, sessionContext }),
 		[excerpt, resolutionMeta, snapshot, effectiveAccess, sessionContext],
 	);
+	const visual = useVisualSource(result);
+	const resolution = visual.resolution!;
 	const snapshotUnavailable = Boolean(snapshotDocument && snapshotDocument.status !== "ok") || snapshotError;
-	const fullLoading = metaLoading || accessState.loading || (needSnapshot && snapshotLoading);
+	const fullLoading = metaLoading || accessState.loading || (needSnapshot && !snapshotDocument && !snapshotError) || snapshotLoading || visual.pending;
 	const loading = fullLoading;
-	const canOpen = !metaLoading && !snapshotUnavailable && metaResolution.canReadLocally;
+	const canOpen = !metaLoading && !snapshotUnavailable && resolution.canReadLocally;
 	const canAsk = !fullLoading && !accessState.failed && resolution.canUseTutor && Boolean(context?.openSideQuestion) && Boolean(messageId ?? context?.currentSegmentId);
 	const status = loading ? "loading" : resolution.status;
 	const [copied, setCopied] = useState(false);
 	const [askPending, setAskPending] = useState(false);
 	const pageLabel = sourceExcerptPageLabel(excerpt);
 	const visualImageUrl = (() => {
-		if (meta?.status !== "ok") return null;
+		if (!snapshot) return null;
 		if (!excerpt.visual && excerpt.unit !== "image") return null;
-		if (excerpt.unit === "image") return meta.contentUrl ?? snapshot?.contentUrl ?? null;
-		return excerpt.page !== undefined ? sourcePageImageUrl(excerpt.sourceKind, excerpt.sourceId, excerpt.page) : null;
+		if (excerpt.unit === "image") return snapshot.contentUrl ?? null;
+		return excerpt.page !== undefined ? sourcePageImageUrl(excerpt.sourceKind, excerpt.sourceId, excerpt.page, snapshot.versionHash) : null;
 	})();
 	const handleOpen = () => {
 		if (!canOpen || !context) return;
 		context.openReader({
 			sourceKind: excerpt.sourceKind,
 			sourceId: excerpt.sourceId,
-			displayName: meta?.status === "ok" ? meta.displayName : excerpt.displayName,
+			displayName: resolutionMeta?.status === "ok" ? resolutionMeta.displayName : excerpt.displayName,
 			excerptId: excerpt.id,
 			messageId,
 			opener: anchor,
@@ -324,6 +344,8 @@ export function SourcePreviewCard({ excerpt, anchor, messageId, onClose }: {
 			{visualImageUrl ? (
 				// eslint-disable-next-line @next/next/no-img-element
 				<img
+					key={snapshot?.versionHash}
+					{...visual.handlers}
 					data-testid="source-preview-image"
 					src={visualImageUrl}
 					alt={`${shortSourceName(excerpt.displayName)}${pageLabel ? ` — ${pageLabel}` : ""}`}

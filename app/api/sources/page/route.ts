@@ -17,7 +17,7 @@ export async function GET(request: Request) {
 	if (!kind || !id || !Number.isSafeInteger(page) || page < 1) {
 		return Response.json({ error: "Provide a source kind, id and page." }, { status: 400, headers: { "Cache-Control": "no-store" } });
 	}
-	const rendered = await renderSourceDocumentPage(kind, id, page);
+	const rendered = await renderSourceDocumentPage(kind, id, page, { versionHash: query.get("version") ?? undefined });
 	if (!rendered) return new Response(null, { status: 404, headers: { "Cache-Control": "no-store" } });
 	return new Response(new Uint8Array(rendered.png), {
 		headers: {
