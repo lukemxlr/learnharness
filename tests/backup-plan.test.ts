@@ -1,0 +1,115 @@
+import assert from "node:assert/strict";
+import { after, test } from "node:test";
+import fs from "node:fs";
+import { createHash } from "node:crypto";
+import { gunzipSync } from "node:zlib";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+const root = fs.mkdtempSync(join(tmpdir(), "c07-"));
+const dir = (process.env.LH_DATA_DIR = join(root, "profile"));
+process.env.LH_AUTH_FILE = join(root, "auth.json");
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+assert.ok(bootstrapProfileStorage(dir).ok);
+const { closeAllAppDbs } = await import("../src/store/sqlite/db.ts");
+const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
+const { nextBackup, backupPlan, saveBackupPlan, runBackupPlan } = await import("../src/server/backup-plan.ts");
+const { createBackupSnapshotV2Async, listBackupSnapshotsV2, restoreBackupSnapshotV2Async } =
+	await import("../src/server/backups-v2.ts");
+after(() => {
+	closeAllAppDbs();
+	releaseAllProfileLocks();
+	fs.rmSync(root, { recursive: true, force: true });
+});
+
+test("C07 local calendar: leap year, weekly crossing year end and disabled", () => {
+	assert.equal(nextBackup("monthly", new Date(2028, 0, 31, 17)), new Date(2028, 1, 29).toISOString());
+	assert.equal(nextBackup("weekly", new Date(2028, 11, 30)), new Date(2029, 0, 6).toISOString());
+	assert.equal(nextBackup("off", new Date()), null);
+});
+
+test("C07 skips first day, catches up once, preserves manual/safety copies and last readable archive on failure", async (t) => {
+	const now = new Date(2028, 0, 1, 14);
+	assert.equal(await runBackupPlan("timer", dir, now), null);
+	assert.equal(backupPlan(dir).next, new Date(2028, 0, 2).toISOString());
+	assert.equal(backupPlan(dir).keep, 7);
+	await assert.rejects(saveBackupPlan({ frequency: "weekly", keep: 0, includeLibrary: false }, dir, now));
+	const manual = await createBackupSnapshotV2Async({ dataDir: dir, reason: "manual" });
+	const safety = await createBackupSnapshotV2Async({ dataDir: dir, reason: "pre-restore" });
+	const missed = new Date(2028, 0, 11, 14);
+	const results = await Promise.all([runBackupPlan("timer", dir, missed), runBackupPlan("timer", dir, missed)]);
+	assert.equal(results.filter(Boolean).length, 1);
+	assert.equal(results[0]?.includesLibrary, false);
+	assert.equal(backupPlan(dir).next, new Date(2028, 0, 12).toISOString());
+	await saveBackupPlan({ frequency: "off", keep: 1, includeLibrary: true }, dir, missed);
+	const update = await runBackupPlan("pre-update", dir, new Date(2028, 0, 12));
+	assert.ok(update?.includesLibrary);
+	assert.equal(await runBackupPlan("timer", dir, new Date(2028, 4, 1)), null);
+	const ids = () =>
+		listBackupSnapshotsV2(dir)
+			.map((m) => m.id)
+			.sort();
+	const expected = [manual.id, safety.id, update.id].sort();
+	assert.deepEqual(ids(), expected);
+	const disk = t.mock.method(fs, "statfsSync", () => ({ bavail: 0, bsize: 4096 }));
+	try {
+		await assert.rejects(runBackupPlan("pre-update", dir), /ENOSPC/);
+		assert.match(backupPlan(dir).updateError ?? "", /disk space/);
+		assert.deepEqual(ids(), expected);
+	} finally {
+		disk.mock.restore();
+	}
+	await assert.rejects(
+		createBackupSnapshotV2Async({
+			dataDir: dir,
+			reason: "scheduled",
+			automaticKeep: 1,
+			onAfterDbSnapshotForTest() {
+				throw new Error("cancelled");
+			},
+		}),
+		/cancelled/,
+	);
+	assert.deepEqual(ids(), expected);
+	const preview = await restoreBackupSnapshotV2Async({ id: update.id, dataDir: dir, mode: "replace", dryRun: true });
+	assert.ok(preview.dryRun);
+	assert.deepEqual(ids(), expected);
+});
+
+test("C07 scheduled V2 restore recovers graph, cards and attachments without credentials", async () => {
+	const bytes = Buffer.from("C07-attachment");
+	const id = createHash("sha256").update(bytes).digest("hex");
+	const files = new Map([
+		["graph/nodes.jsonl", JSON.stringify({ id: "n1", label: "C07" }) + "\n"],
+		[
+			"core-plugin-data/flashcards/flashcards.json",
+			JSON.stringify({
+				version: 1,
+				decks: [{ id: "d1", propositionIds: ["p1"] }],
+				propositions: { p1: { cues: [{ id: "q1" }] } },
+			}),
+		],
+		["attachments/" + id + "/example.pdf", bytes.toString()],
+		[
+			"attachments/" + id + ".meta.json",
+			JSON.stringify({
+				id,
+				filename: "example.pdf",
+				mimeType: "application/pdf",
+				sizeBytes: bytes.length,
+				createdAt: new Date().toISOString(),
+			}),
+		],
+	]);
+	for (const [name, text] of files) {
+		fs.mkdirSync(join(dir, name, ".."), { recursive: true });
+		fs.writeFileSync(join(dir, name), text);
+	}
+	fs.writeFileSync(join(dir, "auth.json"), JSON.stringify({ key: "secret-C07-marker" }));
+	const archive = await runBackupPlan("retry", dir);
+	assert.ok(archive);
+	const tar = gunzipSync(fs.readFileSync(join(dir, ".backups", archive.id + ".tar.gz")));
+	assert.equal(tar.includes("secret-C07-marker"), false);
+	for (const name of files.keys()) fs.unlinkSync(join(dir, name));
+	await restoreBackupSnapshotV2Async({ id: archive.id, dataDir: dir, mode: "replace" });
+	for (const [name, text] of files) assert.equal(fs.readFileSync(join(dir, name), "utf8"), text);
+});

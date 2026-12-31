@@ -1466,8 +1466,19 @@ function listBackupSnapshotsInDir(dir: string): BackupSnapshotMeta[] {
 	return items;
 }
 
-function pruneOldBackups(dir: string, keepId: string): void {
-	const metas = listBackupSnapshotsInDir(dir);
+function pruneOldBackups(dir: string, keepId: string, automaticKeep?: number): void {
+	const automatic = automaticKeep !== undefined;
+	const metas = listBackupSnapshotsInDir(dir).filter(m =>
+		(m.reason === "scheduled" || m.reason === "pre-update") === automatic);
+	if (automatic) {
+		// Never remove the newly published archive, even after a clock rollback.
+		for (const item of metas.filter(m => m.id !== keepId).slice(automaticKeep - 1)) {
+			if (!item.id.startsWith(item.reason + "_")) continue;
+			fs.rmSync(/* turbopackIgnore: true */ path.join(dir, item.id + ".tar.gz"), { force: true });
+			fs.rmSync(/* turbopackIgnore: true */ path.join(dir, item.id + ".meta.json"), { force: true });
+		}
+		return;
+	}
 	if (metas.length <= MAX_STORED_BACKUPS) return;
 	const sortedOldest = [...metas].reverse();
 	const autoFirst = [
@@ -1494,6 +1505,7 @@ function pruneOldBackups(dir: string, keepId: string): void {
  * Excludes all secrets, WAL/SHM/journal sidecars, derived search indexes, and legacy v0.8 JSON dirs.
  */
 export function createBackupSnapshotV2(options: {
+	automaticKeep?: number;
 	dataDir?: string;
 	reason: BackupReason;
 	label?: string;
@@ -1631,6 +1643,10 @@ export function createBackupSnapshotV2(options: {
 		function* archiveEntries(): Generator<TarWriteEntry> {
 			const managedFiles = collectManagedV2Files(dataDir);
 			const coreBytesTotal = dbSnapshotStat.size + managedFiles.reduce((sum, file) => sum + file.size, 0);
+			// The SQLite staging copy already occupies disk. Allow room for the archive,
+			// including incompressible attachments, library files and tar headers.
+			assertSufficientDiskSpace(dir, Math.ceil(coreBytesTotal * 1.02) + 1024 * 1024 +
+				managedFiles.length * 1024, "writing backup archive");
 			if (coreBytesTotal > MAX_CORE_SNAPSHOT_BYTES) {
 				throw new Error("Backup exceeds the 256 MiB limit for profile data outside Study Library.");
 			}
@@ -1669,6 +1685,7 @@ export function createBackupSnapshotV2(options: {
 			if (includesLibrary) {
 				for (const libEntry of iterateLibraryArchiveDiskEntries(dataDir, true, false, (size) => {
 					if (size > resolveLibraryQuotaBytes()) throw new Error("Study Library exceeds its storage quota.");
+					assertSufficientDiskSpace(dir, Math.ceil(size * 1.02) + 1024 * 1024, "writing library archive");
 				})) {
 					if (++fileCount > MAX_SNAPSHOT_ENTRIES) {
 						throw new Error("Backup exceeds the supported archive entry limit.");
@@ -1730,7 +1747,8 @@ export function createBackupSnapshotV2(options: {
 			fs.rmSync(/* turbopackIgnore: true */ archivePath, { force: true });
 			throw err;
 		}
-		pruneOldBackups(dir, id);
+		const automatic = options.reason === "scheduled" || options.reason === "pre-update";
+		pruneOldBackups(dir, id, automatic ? (options.automaticKeep ?? 7) : undefined);
 		return meta;
 	} finally {
 		removeFileQuietly(tmpDbSnapshot);
@@ -1744,6 +1762,7 @@ export function createBackupSnapshotV2(options: {
  * so in-process multi-step writes finish cleanly before the consistent snapshot boundary.
  */
 export async function createBackupSnapshotV2Async(options: {
+	automaticKeep?: number;
 	dataDir?: string;
 	reason: BackupReason;
 	label?: string;

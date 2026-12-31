@@ -378,7 +378,7 @@ function makeBackupId(reason: BackupReason, now: Date): string {
 }
 
 function pruneOldBackups(dir: string, keepId: string): void {
-	const metas = listBackupSnapshotsInDir(dir);
+	const metas = listBackupSnapshotsInDir(dir).filter(m => m.reason !== "scheduled" && m.reason !== "pre-update");
 	if (metas.length <= MAX_STORED_BACKUPS) return;
 	// Prefer pruning oldest auto snapshots first, then oldest manual snapshots
 	const sortedOldest = [...metas].reverse();

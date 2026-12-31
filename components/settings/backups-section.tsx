@@ -32,6 +32,8 @@ function formatCounts(c?: BackupCounts | null): string {
 }
 
 function formatReason(reason: BackupSnapshotMeta["reason"]): string {
+	if (reason === "scheduled") return "Scheduled backup";
+	if (reason === "pre-update") return "Before desktop update";
 	if (reason === "pre-migration") return "Auto backup (pre-migration)";
 	if (reason === "pre-restore") return "Auto backup (pre-restore)";
 	return "Manual backup";
@@ -49,7 +51,7 @@ export function BackupsAndMigrationSection() {
 	const [busy, setBusy] = useState<string | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const [notice, setNotice] = useState<string | null>(null);
-	const [includeLibrary, setIncludeLibrary] = useState(true);
+	const [includeLibrary, setIncludeLibrary] = useState(false);
 
 	// File restore state
 	const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -148,6 +150,25 @@ export function BackupsAndMigrationSection() {
 		} catch (err) {
 			setError(err instanceof Error ? err.message : "Restore failed.");
 		} finally {
+			setBusy(null);
+		}
+	};
+
+	const updatePlan = async (payload: object) => {
+		setBusy("schedule");
+		setError(null);
+		setNotice(null);
+		try {
+			const response = await fetch("/api/backups", {
+				method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
+			});
+			const result = await response.json();
+			if (!response.ok) throw new Error(result.error);
+			setNotice(result.backup ? "Automatic backup completed." : "Backup schedule saved.");
+		} catch (err) {
+			setError(err instanceof Error ? err.message : "Could not update backups.");
+		} finally {
+			await loadBackups();
 			setBusy(null);
 		}
 	};
@@ -364,6 +385,37 @@ export function BackupsAndMigrationSection() {
 				</div>
 			)}
 
+			{data?.plan && <form key={JSON.stringify(data.plan)} data-testid="row-backup-plan"
+				className="space-y-3 rounded-xl border p-4 text-sm" onSubmit={event => {
+					event.preventDefault();
+					const fields = new FormData(event.currentTarget);
+					void updatePlan({ frequency: fields.get("frequency"), keep: Number(fields.get("keep")), includeLibrary: fields.has("library") });
+				}}>
+				<h3 className="font-medium">Automatic backups</h3>
+				<p className="text-xs text-muted-foreground">Saved locally on this server. Missed runs catch up once at startup. Local desktop updates require a backup even when scheduling is off.</p>
+				<fieldset disabled={busy !== null} className="space-y-3">
+					<div className="flex flex-wrap gap-3">
+						<label>Schedule
+							<select className="ml-2 min-h-11 rounded-lg border bg-background px-2" name="frequency" defaultValue={data.plan.frequency}>
+								<option value="off">Off</option><option value="daily">Daily</option><option value="weekly">Weekly</option><option value="monthly">Monthly</option>
+							</select>
+						</label>
+						<label>Keep automatic archives
+							<input className="ml-2 min-h-11 w-20 rounded-lg border bg-background px-2" name="keep" type="number" min={1} max={100} required defaultValue={data.plan.keep}/>
+						</label>
+					</div>
+					<label className="flex min-h-11 items-center gap-2"><input name="library" type="checkbox" defaultChecked={data.plan.includeLibrary}/> Include Study Library in automatic backups</label>
+					<p className="text-xs text-muted-foreground">After a successful run, older scheduled and pre-update archives beyond this limit are removed. Manual, migration and restore copies are separate. External originals and credentials are excluded.</p>
+					<div className="flex flex-wrap gap-2">
+						<Button type="submit" className="min-h-11">Save schedule</Button>
+						<Button type="button" className="min-h-11" variant="outline" onClick={()=>void updatePlan({action:"run"})}>Run saved plan now</Button>
+					</div>
+				</fieldset>
+				<p role="status">Last scheduled run · {data.plan.last ? formatTimestamp(data.plan.last) : "None"}<br/>
+					Next due · {data.plan.next ? formatTimestamp(data.plan.next) : "Off"}</p>
+				{data.plan.error && <p role="alert" className="text-destructive">{data.plan.error}</p>}
+				{data.plan.updateError && <p role="alert" className="text-destructive">Update postponed. {data.plan.updateError}</p>}
+			</form>}
 			<SettingsRow
 				label="Backups & Restore"
 				hint={

@@ -6,6 +6,9 @@ import {
 	inspectDataDirCountsV2,
 	listBackupSnapshotsV2,
 	privacySummary,
+	backupPlan,
+	saveBackupPlan,
+	runBackupPlan,
 } from "@/src/server";
 
 export const dynamic = "force-dynamic";
@@ -14,11 +17,31 @@ export async function GET() {
 	try {
 		const current = inspectDataDirCountsV2();
 		const backups = listBackupSnapshotsV2();
-		return NextResponse.json({ current, backups, privacy: privacySummary() }, { headers: { "Cache-Control": "no-store" } });
+		return NextResponse.json(
+			{ current, backups, privacy: privacySummary(), plan: backupPlan() },
+			{ headers: { "Cache-Control": "no-store" } },
+		);
 	} catch (err) {
 		return NextResponse.json(
 			{ error: err instanceof Error ? err.message : "Could not list backups." },
 			{ status: getBackupHttpStatus(err, 500) },
+		);
+	}
+}
+
+export async function PUT(request: Request) {
+	try {
+		assertProfileAdmitsOperation();
+		const body = await request.json().catch(() => null);
+		if (body?.action === "run") return NextResponse.json({ backup: await runBackupPlan("retry") });
+		return NextResponse.json({ plan: await saveBackupPlan(body) });
+	} catch (error) {
+		return NextResponse.json(
+			{
+				error:
+					error instanceof TypeError ? "Invalid backup schedule." : "Backup operation failed. Check storage and retry.",
+			},
+			{ status: error instanceof TypeError ? 400 : getBackupHttpStatus(error, 500) },
 		);
 	}
 }

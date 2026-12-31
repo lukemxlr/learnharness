@@ -144,7 +144,7 @@ describe("automatic-update preference gate", () => {
 		assert.equal(f.updater.checks, 1);
 		assert.equal(f.settingsReads.length, 1);
 		assert.equal(f.updater.autoDownload, true);
-		assert.equal(f.updater.autoInstallOnAppQuit, true);
+		assert.equal(f.updater.autoInstallOnAppQuit, false);
 	});
 
 	for (const [label, setting] of [
@@ -239,9 +239,20 @@ describe("status observation never controls the updater", () => {
 		f.setSettings({ general: { autoUpdate: false } });
 		f.updater.emit("update-downloaded", { version: "0.3.8" }); await f.check();
 		assert.equal(f.state().status, "downloaded"); assert.equal(f.updater.checks, 0);
-		assert.equal(f.updater.autoDownload, true); assert.equal(f.updater.autoInstallOnAppQuit, true);
+		assert.equal(f.updater.autoDownload, true); assert.equal(f.updater.autoInstallOnAppQuit, false);
+		f.run("fixtureChild.connected = true; fixtureChild.send = msg => { fixtureChild.connected = false; fixtureChild.emit('message', {type:'lh:backup-result', id:msg.id, ok:true}); }");
 		await f.run("serverProcess = fixtureChild; installUpdateNow()");
 		assert.deepEqual(f.order, ["SIGTERM", "install"]);
+	});
+
+	it("C07: a failed backup blocks restart and install on ordinary quit", async () => {
+		const f = fixture(); f.run("setupAutoUpdater()");
+		f.updater.emit("update-downloaded", { version: "0.3.8" });
+		f.run("serverProcess = fixtureChild; fixtureChild.connected = true; fixtureChild.send = msg => fixtureChild.emit('message', {type:'lh:backup-result', id:msg.id, ok:false})");
+		assert.equal(await f.run("installUpdateNow()"), false);
+		assert.equal(await f.run("installUpdateNow(false)"), false);
+		assert.deepEqual(f.order, []);
+		assert.equal(f.updater.autoInstallOnAppQuit, false);
 	});
 });
 
@@ -288,7 +299,8 @@ describe("startup, timer, trusted IPC and menu wiring", () => {
 		const sender = win.webContents;
 		const install = f.listeners.get("lh:update-install")!;
 		const foreign = f.window().webContents; // Same URL, but not registered by createWindow.
-		f.run("serverProcess = fixtureChild");
+		f.updater.emit("update-downloaded", { version: "0.3.8" });
+		f.run("serverProcess = fixtureChild; fixtureChild.connected = true; fixtureChild.send = msg => { fixtureChild.connected = false; fixtureChild.emit('message', {type:'lh:backup-result', id:msg.id, ok:true}); }");
 		for (const bad of [
 			{ sender: {}, senderFrame: sender.mainFrame },
 			{ sender, senderFrame: { url: sender.mainFrame.url } },

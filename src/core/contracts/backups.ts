@@ -2,7 +2,17 @@
  * Backup, Restore, and In-App Migration Contracts (Zone-3 pure, browser-safe).
  */
 
-export type BackupReason = "manual" | "pre-migration" | "pre-restore";
+export type BackupReason = "manual" | "pre-migration" | "pre-restore" | "scheduled" | "pre-update";
+export type BackupFrequency = "off" | "daily" | "weekly" | "monthly";
+export interface BackupPlan {
+	frequency: BackupFrequency;
+	keep: number;
+	includeLibrary: boolean;
+	next: string | null;
+	last?: string;
+	error?: string;
+	updateError?: string;
+}
 export type BackupRestoreMode = "merge" | "replace";
 
 export interface BackupCounts {
@@ -37,6 +47,7 @@ export interface BackupSnapshotMeta {
 }
 
 export interface BackupListResponse {
+	plan?: BackupPlan;
 	privacy?: {
 		dataDir: string;
 		backupDir: string;

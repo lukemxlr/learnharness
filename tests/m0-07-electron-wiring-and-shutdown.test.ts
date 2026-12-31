@@ -1291,6 +1291,12 @@ describe("M0-07-T5 electron/main.cjs graceful shutdown on every quit path", () =
 		const child = makeFakeServerChild(events);
 		const originalSend = child.send.bind(child);
 		(child as unknown as { send: (message: unknown) => boolean }).send = (message: unknown) => {
+			const request = message as { type: string; id: number };
+			if (request.type === "lh:backup-before-update") {
+				events.push("backup");
+				child.emit("message", { type: "lh:backup-result", id: request.id, ok: true });
+				return true;
+			}
 			events.push("send");
 			return originalSend(message);
 		};
@@ -1299,10 +1305,11 @@ describe("M0-07-T5 electron/main.cjs graceful shutdown on every quit path", () =
 		child.once("exit", () => events.push("child-exit"));
 		harness.context.__child = child;
 		harness.context.__updater = { quitAndInstall: () => events.push("quitAndInstall") };
-		harness.run("serverProcess = __child; autoUpdater = __updater");
+		harness.run("serverProcess = __child; autoUpdater = __updater; downloadedUpdate = true");
 		const win = harness.windows[0]!;
 		await (harness.onMap.get("lh:update-install")!(harness.eventFor(win)) as Promise<unknown>);
-		assert.deepEqual(events.filter((event) => ["send", "child-exit", "quitAndInstall"].includes(event)), [
+		assert.deepEqual(events.filter((event) => ["backup", "send", "child-exit", "quitAndInstall"].includes(event)), [
+			"backup",
 			"send",
 			"child-exit",
 			"quitAndInstall",

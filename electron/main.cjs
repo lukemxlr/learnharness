@@ -1339,11 +1339,47 @@ function checkForUpdates({ manual = false } = {}) {
 		});
 }
 
-async function installUpdateNow() {
-	// Drain and close the child server BEFORE the quit-and-install (see block comment).
-	// A plain kill would orphan the SQLite profile lock on Windows.
-	await shutdownServerGracefully();
-	autoUpdater?.quitAndInstall();
+let downloadedUpdate = false;
+let installing = null;
+let backupRequestId = 0;
+function backupBeforeUpdate(child) {
+	if (!child?.connected) return Promise.resolve(false);
+	return new Promise(resolve => {
+		const id = ++backupRequestId;
+		const finish = ok => {
+			clearTimeout(timer);
+			child.removeListener("message", receive);
+			child.removeListener("exit", failed);
+			resolve(ok);
+		};
+		const failed = () => finish(false);
+		const receive = msg => {
+			if (msg?.type === "lh:backup-result" && msg.id === id) finish(msg.ok === true);
+		};
+		const timer = setTimeout(failed, 10 * 60 * 1000);
+		child.on("message", receive);
+		child.once("exit", failed);
+		try { child.send({ type: "lh:backup-before-update", id }, err => { if (err) failed(); }); }
+		catch { failed(); }
+	});
+}
+
+async function installUpdateNow(restart = true) {
+	if (!downloadedUpdate || !autoUpdater) return false;
+	if (installing) return installing;
+	installing = (async () => {
+		if (!remoteModeActive && !(await backupBeforeUpdate(serverProcess))) {
+			log("Update postponed because the profile backup failed.");
+			dialog?.showErrorBox?.("Update postponed", "Could not back up this profile. Check free space and retry from Settings.");
+			return false;
+		}
+		await shutdownServerGracefully();
+		autoUpdater.autoRunAppAfterInstall = restart;
+		autoUpdater.quitAndInstall(!restart, restart);
+		return true;
+	})();
+	try { return await installing; }
+	finally { installing = null; }
 }
 
 function isUnsignedMacAppBundle() {
@@ -1419,7 +1455,8 @@ function setupAutoUpdater() {
 	}
 	const unsignedBuild = isUnsignedUpdateBuild();
 	autoUpdater.autoDownload = !unsignedBuild;
-	autoUpdater.autoInstallOnAppQuit = !unsignedBuild;
+	// Local installs go through our backup gate, including normal quit.
+	autoUpdater.autoInstallOnAppQuit = remoteModeActive && !unsignedBuild;
 	if (unsignedBuild) {
 		log("auto-update: unsigned build — update notifications enabled, silent auto-download and auto-install disabled");
 	}
@@ -1437,6 +1474,7 @@ function setupAutoUpdater() {
 	);
 	autoUpdater.on("update-not-available", () => reportUpdateStatus("up-to-date"));
 	autoUpdater.on("update-downloaded", (info) => {
+		downloadedUpdate = true;
 		log(`update downloaded: ${info?.version} — banner shown`);
 		reportUpdateStatus("downloaded", info?.version);
 	});
@@ -1561,6 +1599,15 @@ async function main() {
 		event.preventDefault();
 		if (quitPendingAfterShutdown) return;
 		quitPendingAfterShutdown = true;
+		if (downloadedUpdate && !remoteModeActive) {
+			void installUpdateNow(false).then(installed => {
+				if (!installed) {
+					quitAfterGracefulShutdown = true;
+					void shutdownServerGracefully().finally(() => app.quit());
+				}
+			});
+			return;
+		}
 		void shutdownServerGracefully()
 			.catch(() => { /* last-resort exit below */ })
 			.finally(() => {

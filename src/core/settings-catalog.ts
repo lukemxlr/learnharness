@@ -740,6 +740,16 @@ export const SETTINGS_CATALOG: readonly SettingsTargetEntry[] = [
 		questions: ["Where is my data stored?", "Was erhält der Tutor?", "Wo sind meine Daten gespeichert?"],
 	},
 	{
+		id: "general.backup-plan",
+		section: "general",
+		sectionLabel: "General",
+		label: "Automatic backups",
+		description: "Schedule daily, weekly or monthly backups and control retention.",
+		domTarget: "row-backup-plan",
+		keywords: ["schedule", "retention", "automatic backups", "zeitplan", "aufbewahrung", "automatische sicherungen"],
+		questions: ["How do I schedule a backup?", "Wie plane ich automatische Sicherungen?"],
+	},
+	{
 		id: "general.backups",
 		section: "general",
 		sectionLabel: "General",
