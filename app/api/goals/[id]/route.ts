@@ -1,6 +1,6 @@
-import { deleteGoal, getGoalWithReadiness, updateGoal } from "@/src/server";
-import type { GoalStatus, RoadmapModule, RoadmapNode, ScopeContract } from "@/src/core";
-import { parseLibraryRefArray } from "@/src/core";
+import { deleteGoal, getGoalWithReadiness, GoalLinkError, updateGoal } from "@/src/server";
+import type { GoalAdoptedProfile, GoalStatus, RoadmapModule, RoadmapNode, ScopeContract } from "@/src/core";
+import { parseGoalAdoptedProfileSnapshot, parseGoalProfileAdoption, parseLibraryRefArray } from "@/src/core";
 
 export const dynamic = "force-dynamic";
 
@@ -110,6 +110,32 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
 		if (!isStringArray(body[key])) return Response.json({ error: `Invalid ${key} array` }, { status: 400 });
 		linkedArrays[key] = [...new Set(body[key].map((item) => item.trim()).filter(Boolean))];
 	}
+	let adoptedProfile: GoalAdoptedProfile | null | undefined;
+	if (body.adoptedProfile !== undefined) {
+		if (body.adoptedProfile === null) {
+			adoptedProfile = null;
+		} else {
+			const parsedProfile = parseGoalAdoptedProfileSnapshot(body.adoptedProfile);
+			if (!parsedProfile.ok) return Response.json({ error: parsedProfile.error }, { status: 400 });
+			adoptedProfile = parsedProfile.adoptedProfile;
+		}
+	} else if (body.profileAdoption !== undefined) {
+		const parsedAdoption = parseGoalProfileAdoption(body.profileAdoption);
+		if (!parsedAdoption.ok) return Response.json({ error: parsedAdoption.error }, { status: 400 });
+		if (body.profileAdoption && typeof body.profileAdoption === "object" && !Array.isArray(body.profileAdoption)) {
+			const rawFields = (body.profileAdoption as Record<string, unknown>).fields;
+			const strictFields = parseGoalAdoptedProfileSnapshot({
+				confirmedAt: parsedAdoption.adoptedProfile?.confirmedAt ?? new Date().toISOString(),
+				fields: rawFields,
+			});
+			if (!strictFields.ok) return Response.json({ error: strictFields.error }, { status: 400 });
+			if (Object.keys(strictFields.adoptedProfile.fields).length > 0) {
+				adoptedProfile = strictFields.adoptedProfile;
+			} else if (parsedAdoption.adoptedProfile) {
+				adoptedProfile = parsedAdoption.adoptedProfile;
+			}
+		}
+	}
 
 	try {
 		const updated = updateGoal(id, {
@@ -125,11 +151,13 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
 			...(nodes !== undefined ? { nodes } : {}),
 			...(Array.isArray(body.libraryRefs) ? { libraryRefs: parseLibraryRefArray(body.libraryRefs) } : {}),
 			...linkedArrays,
+			...(adoptedProfile !== undefined ? { adoptedProfile } : {}),
 		});
 		if (!updated) return Response.json({ error: "Goal not found" }, { status: 404 });
 		return Response.json(getGoalWithReadiness(id));
 	} catch (err) {
-		return Response.json({ error: err instanceof Error ? err.message : "Could not update goal" }, { status: 400 });
+		const status = err instanceof GoalLinkError ? err.status : 400;
+		return Response.json({ error: err instanceof Error ? err.message : "Could not update goal" }, { status });
 	}
 }
 

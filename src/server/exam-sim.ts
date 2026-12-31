@@ -2509,8 +2509,12 @@ export async function launchExamFollowUpSession(
 	};
 }
 
-export function deleteExamSimulation(id: string): boolean {
+export function deleteExamSimulation(id: string, context?: string | { goalId?: string }): boolean {
+	const contextGoalId = typeof context === "string" ? context : context?.goalId;
 	const existing = stores.examSimStore.getSimulation(id);
+	if (!existing) return false;
+	// A secondary goal link must never delete an exercise whose primary goal is elsewhere.
+	if (contextGoalId && existing.goalId !== contextGoalId) return false;
 	const deleted = stores.examSimStore.deleteSimulation(id);
 	if (deleted) {
 		removeExamSimFromActivityIndexNow(id);

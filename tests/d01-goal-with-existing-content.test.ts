@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { after, beforeEach, describe, it } from "node:test";
 import type { MockExamSimulation } from "../src/core/contracts/exam-sim.ts";
 import type { LearningGoal } from "../src/core/contracts/goals.ts";
@@ -26,7 +28,9 @@ const core = await import("../src/core/index.ts");
 const { POST: postGoal, GET: getGoals } = await import("../app/api/goals/route.ts");
 const { GET: getGoalRoute, PUT: putGoalRoute, DELETE: deleteGoalRoute } = await import("../app/api/goals/[id]/route.ts");
 const { GET: getLinksRoute, POST: postLinkRoute, DELETE: deleteLinkRoute } = await import("../app/api/goals/[id]/links/route.ts");
+const { DELETE: deleteSimulationRoute } = await import("../app/api/exams/simulations/[id]/route.ts");
 const { GET: getChatsRoute } = await import("../app/api/chats/route.ts");
+const { packTarGz, unpackTarGz } = await import("../src/server/backup-archive.ts");
 const { closeAllAppDbs } = await import("../src/store/sqlite/db.ts");
 const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
 
@@ -393,11 +397,105 @@ describe("D01 linking existing sessions, exercises and cards by ID", () => {
 		assert.equal(server.deleteExamSimulation(sim.id), true);
 		assert.deepEqual(server.stores.goalsStore.getGoal(goalB.id)?.linkedExamSimIds, []);
 
-		// Deleting a card from the Flashcards store is reflected by pruning stale card links on the next goal read.
+		// Reading a goal is never an explicit card deletion; an absent/changed card must not silently prune the stored link.
 		writeFlashcards([{ id: "card_keep", question: "Q1", answer: "A1" }]);
-		const pruned = server.getGoalWithReadiness(goalB.id);
-		assert.deepEqual(pruned?.goal.linkedCardIds, ["card_keep"]);
-		assert.deepEqual(server.stores.goalsStore.getGoal(goalB.id)?.linkedCardIds, ["card_keep"]);
+		const storedBeforeRead = server.stores.goalsStore.getGoal(goalB.id)!;
+		const afterRead = server.getGoalWithReadiness(goalB.id);
+		assert.deepEqual([...(afterRead?.goal.linkedCardIds ?? [])].sort(), ["card_del", "card_keep"]);
+		assert.deepEqual(server.stores.goalsStore.getGoal(goalB.id)?.linkedCardIds, storedBeforeRead.linkedCardIds);
+		assert.equal(server.stores.goalsStore.getGoal(goalB.id)?.updatedAt, storedBeforeRead.updatedAt);
+	});
+
+	it("keeps card links intact while the flashcard catalog is temporarily missing or partially unreadable", async () => {
+		const goal = server.createGoal({ kind: "learning_goal", title: "Karten-Links", subject: "Chemie" });
+		writeFlashcards([
+			{ id: "card_1", question: "Q1", answer: "A1" },
+			{ id: "card_2", question: "Q2", answer: "A2" },
+		]);
+		const catalogBytes = fs.readFileSync(FLASHCARDS_FILE, "utf8");
+		assert.equal(server.linkGoalContent(goal.id, "card", "card_1").added, true);
+		assert.equal(server.linkGoalContent(goal.id, "card", "card_2").added, true);
+		const expectedIds = server.stores.goalsStore.getGoal(goal.id)!.linkedCardIds!;
+		const goalUpdatedAt = server.stores.goalsStore.getGoal(goal.id)!.updatedAt;
+
+		// Missing file must not look like a complete empty catalog.
+		fs.rmSync(FLASHCARDS_FILE);
+		const missingGoal = await getGoalRoute(new Request(`http://localhost/api/goals/${goal.id}`), {
+			params: Promise.resolve({ id: goal.id }),
+		});
+		assert.equal(missingGoal.status, 200);
+		assert.deepEqual(((await missingGoal.json()) as { goal: LearningGoal }).goal.linkedCardIds, expectedIds);
+		const missingLinks = await getLinksRoute(new Request(`http://localhost/api/goals/${goal.id}/links`), {
+			params: Promise.resolve({ id: goal.id }),
+		});
+		assert.equal(missingLinks.status, 200);
+		const missingLinksBody = (await missingLinks.json()) as { linked: { cards: Array<{ id: string }> } };
+		assert.deepEqual(missingLinksBody.linked.cards.map((card) => card.id).sort(), [...expectedIds].sort());
+		const missingList = await getGoals();
+		assert.equal(missingList.status, 200);
+		assert.deepEqual(server.stores.goalsStore.getGoal(goal.id)?.linkedCardIds, expectedIds);
+		assert.equal(server.stores.goalsStore.getGoal(goal.id)?.updatedAt, goalUpdatedAt);
+
+		// One malformed proposition makes the catalog partial; the skipped card's link must survive reads.
+		const partial = JSON.parse(catalogBytes) as { propositions: Record<string, unknown> };
+		partial.propositions.card_1 = "temporarily unreadable";
+		fs.writeFileSync(FLASHCARDS_FILE, JSON.stringify(partial));
+		const partialGoal = await getGoalRoute(new Request(`http://localhost/api/goals/${goal.id}`), {
+			params: Promise.resolve({ id: goal.id }),
+		});
+		assert.equal(partialGoal.status, 200);
+		assert.deepEqual(((await partialGoal.json()) as { goal: LearningGoal }).goal.linkedCardIds, expectedIds);
+		assert.equal((await getGoals()).status, 200);
+		assert.deepEqual(server.stores.goalsStore.getGoal(goal.id)?.linkedCardIds, expectedIds);
+		assert.equal(server.stores.goalsStore.getGoal(goal.id)?.updatedAt, goalUpdatedAt);
+
+		// Invalid JSON behaves the same, and restoring the catalog brings all links back.
+		fs.writeFileSync(FLASHCARDS_FILE, "{ not valid json");
+		assert.equal(
+			(await getGoalRoute(new Request(`http://localhost/api/goals/${goal.id}`), {
+				params: Promise.resolve({ id: goal.id }),
+			})).status,
+			200,
+		);
+		assert.deepEqual(server.stores.goalsStore.getGoal(goal.id)?.linkedCardIds, expectedIds);
+		fs.writeFileSync(FLASHCARDS_FILE, catalogBytes);
+		const restored = await getLinksRoute(new Request(`http://localhost/api/goals/${goal.id}/links`), {
+			params: Promise.resolve({ id: goal.id }),
+		});
+		assert.equal(restored.status, 200);
+		const restoredBody = (await restored.json()) as { linked: { cards: Array<{ id: string }> } };
+		assert.deepEqual(restoredBody.linked.cards.map((card) => card.id).sort(), [...expectedIds].sort());
+	});
+
+	it("prevents deleting a secondary-linked exercise from a foreign goal context and only allows unlinking", async () => {
+		const goalA = server.createGoal({ kind: "learning_goal", title: "Primärziel", subject: "Chemie" });
+		const goalB = server.createGoal({ kind: "learning_goal", title: "Sekundärziel", subject: "Chemie" });
+		const sim = makeSimulation("sim_d01_secondary", goalA.id);
+		server.stores.examSimStore.saveSimulation(sim);
+		assert.equal(server.linkGoalContent(goalB.id, "exercise", sim.id).added, true);
+
+		const forbidden = await deleteSimulationRoute(
+			new Request(`http://localhost/api/exams/simulations/${sim.id}?goalId=${goalB.id}`, { method: "DELETE" }),
+			{ params: Promise.resolve({ id: sim.id }) },
+		);
+		assert.equal(forbidden.status, 409);
+		assert.ok(server.stores.examSimStore.getSimulation(sim.id), "original exercise must survive secondary-context delete");
+		assert.equal(server.stores.examSimStore.getSimulation(sim.id)?.goalId, goalA.id);
+		assert.ok(server.stores.goalsStore.getGoal(goalB.id)?.linkedExamSimIds.includes(sim.id));
+
+		assert.equal(server.deleteExamSimulation(sim.id, goalB.id), false);
+		assert.ok(server.stores.examSimStore.getSimulation(sim.id));
+
+		const unlink = await deleteLinkRoute(
+			new Request(`http://localhost/api/goals/${goalB.id}/links?kind=exercise&id=${encodeURIComponent(sim.id)}`, {
+				method: "DELETE",
+			}),
+			{ params: Promise.resolve({ id: goalB.id }) },
+		);
+		assert.equal(unlink.status, 200);
+		assert.deepEqual(server.stores.goalsStore.getGoal(goalB.id)?.linkedExamSimIds, []);
+		assert.ok(server.stores.examSimStore.getSimulation(sim.id), "unlinking must keep the original");
+		assert.equal(server.stores.examSimStore.getSimulation(sim.id)?.goalId, goalA.id);
 	});
 });
 
@@ -485,5 +583,233 @@ describe("D01 legacy plans, persistence and backup restore", () => {
 
 		const listRes = await getGoals();
 		assert.equal(listRes.status, 200);
+	});
+});
+
+describe("D01 direct API validation, profile snapshot editing and backup hardening", () => {
+	it("validates linked session, exercise and card IDs on POST and PUT and never stores unknown or wrong-type IDs", async () => {
+		const chat = server.stores.chatStore.createChat("Vorhandene Sitzung", undefined, {});
+		const sim = makeSimulation("sim_d01_api_validate");
+		server.stores.examSimStore.saveSimulation(sim);
+		writeFlashcards([{ id: "card_validate", question: "Q", answer: "A" }]);
+
+		const invalidPosts: Array<Record<string, unknown>> = [
+			{ title: "Unbekannte Sitzung", linkedSessionIds: ["chat_missing"] },
+			{ title: "Unbekannte Übung", linkedExamSimIds: ["sim_missing"] },
+			{ title: "Chat als Übung", linkedExamSimIds: [chat.id] },
+			{ title: "Übung als Sitzung", linkedSessionIds: [sim.id] },
+			{ title: "Unbekannte Karte", linkedCardIds: ["card_missing"] },
+		];
+		for (const payload of invalidPosts) {
+			const res = await postGoal(await jsonRequest("http://localhost/api/goals", "POST", { kind: "learning_goal", ...payload }));
+			assert.ok(res.status >= 400 && res.status < 500, `expected POST rejection for ${payload.title}, got ${res.status}`);
+		}
+		assert.equal(server.stores.goalsStore.listGoals().length, 0);
+
+		const validPost = await postGoal(
+			await jsonRequest("http://localhost/api/goals", "POST", {
+				kind: "learning_goal",
+				title: "Gültiges Ziel",
+				linkedSessionIds: [chat.id],
+				linkedExamSimIds: [sim.id],
+				linkedCardIds: ["card_validate"],
+			}),
+		);
+		assert.equal(validPost.status, 201, await validPost.clone().text());
+		const created = ((await validPost.json()) as { goal: LearningGoal }).goal;
+		assert.deepEqual(created.linkedSessionIds, [chat.id]);
+		assert.deepEqual(created.linkedExamSimIds, [sim.id]);
+		assert.deepEqual(created.linkedCardIds, ["card_validate"]);
+
+		for (const patch of [
+			{ linkedSessionIds: ["chat_missing"] },
+			{ linkedExamSimIds: [chat.id] },
+			{ linkedSessionIds: [sim.id] },
+			{ linkedCardIds: ["card_missing"] },
+		]) {
+			const res = await putGoalRoute(
+				await jsonRequest(`http://localhost/api/goals/${created.id}`, "PUT", patch),
+				{ params: Promise.resolve({ id: created.id }) },
+			);
+			assert.ok(res.status >= 400 && res.status < 500, `expected PUT rejection for ${JSON.stringify(patch)}, got ${res.status}`);
+		}
+		const stored = server.stores.goalsStore.getGoal(created.id)!;
+		assert.deepEqual(stored.linkedSessionIds, [chat.id]);
+		assert.deepEqual(stored.linkedExamSimIds, [sim.id]);
+		assert.deepEqual(stored.linkedCardIds, ["card_validate"]);
+		assert.throws(() => server.updateGoal(created.id, { linkedExamSimIds: [chat.id] }));
+		assert.throws(() => server.createGoal({ kind: "learning_goal", title: "Direkt ungültig", subject: "Chemie", linkedCardIds: ["card_missing"] }));
+	});
+
+	it("shows, edits and validates the goal profile snapshot through PUT/updateGoal without changing profile or tutor release", async () => {
+		server.savePersonalProfile({
+			background: { kind: "university", fieldOfStudy: "Chemie" },
+			goals: ["exam_prep"],
+			subjects: [{ id: "sub_chem", name: "Chemie", strengths: "Stöchiometrie", targetGrade: "1.3" }],
+			preferences: { explanationDepth: "detailed", hintStyle: "guided", dailyGoalMinutes: 45, freeformNotes: "Alt" },
+		});
+		const profileBefore = server.getPersonalProfile();
+		assert.equal(server.tutorContextActive(), false);
+
+		const createdRes = await postGoal(
+			await jsonRequest("http://localhost/api/goals", "POST", {
+				kind: "learning_goal",
+				title: "Snapshot-Ziel",
+				subject: "Chemie",
+				profileAdoption: { confirmed: true, fields: { strengths: "Stöchiometrie", dailyGoalMinutes: 45, explanationDepth: "detailed" } },
+			}),
+		);
+		assert.equal(createdRes.status, 201);
+		const created = ((await createdRes.json()) as { goal: LearningGoal }).goal;
+		const originalConfirmedAt = created.adoptedProfile!.confirmedAt;
+
+		const edited = await putGoalRoute(
+			await jsonRequest(`http://localhost/api/goals/${created.id}`, "PUT", {
+				adoptedProfile: {
+					confirmedAt: originalConfirmedAt,
+					fields: { strengths: "Grundlagen gefestigt", dailyGoalMinutes: 60, explanationDepth: "concise", hintStyle: "minimal" },
+				},
+			}),
+			{ params: Promise.resolve({ id: created.id }) },
+		);
+		assert.equal(edited.status, 200, await edited.clone().text());
+		const editedBody = (await edited.json()) as { goal: LearningGoal };
+		assert.equal(editedBody.goal.adoptedProfile?.fields.strengths, "Grundlagen gefestigt");
+		assert.equal(editedBody.goal.adoptedProfile?.fields.dailyGoalMinutes, 60);
+		assert.equal(editedBody.goal.adoptedProfile?.fields.explanationDepth, "concise");
+		assert.deepEqual(server.getPersonalProfile(), profileBefore, "editing the goal snapshot must not mutate the global profile");
+		assert.equal(server.tutorContextActive(), false, "editing the goal snapshot must not activate tutor sharing");
+
+		const invalid = await putGoalRoute(
+			await jsonRequest(`http://localhost/api/goals/${created.id}`, "PUT", {
+				adoptedProfile: { confirmedAt: originalConfirmedAt, fields: { dailyGoalMinutes: 9999 } },
+			}),
+			{ params: Promise.resolve({ id: created.id }) },
+		);
+		assert.equal(invalid.status, 400);
+		assert.equal(server.stores.goalsStore.getGoal(created.id)?.adoptedProfile?.fields.dailyGoalMinutes, 60);
+		assert.throws(() =>
+			server.updateGoal(created.id, {
+				adoptedProfile: { confirmedAt: originalConfirmedAt, fields: { explanationDepth: "invalid" as never } },
+			}),
+		);
+
+		// Later global profile changes still do not rewrite the edited goal snapshot.
+		server.savePersonalProfile({
+			background: { kind: "university", fieldOfStudy: "Physik" },
+			goals: ["curiosity"],
+			subjects: [{ id: "sub_chem", name: "Chemie", strengths: "Ganz anders", targetGrade: "1.0" }],
+			preferences: { explanationDepth: "balanced", dailyGoalMinutes: 10 },
+		});
+		const persisted = server.getGoalWithReadiness(created.id)?.goal;
+		assert.equal(persisted?.adoptedProfile?.fields.strengths, "Grundlagen gefestigt");
+		assert.equal(persisted?.adoptedProfile?.fields.dailyGoalMinutes, 60);
+		assert.equal(server.tutorContextActive(), false);
+
+		const viaAdoption = await putGoalRoute(
+			await jsonRequest(`http://localhost/api/goals/${created.id}`, "PUT", {
+				profileAdoption: { confirmed: true, fields: { strengths: "Über Adoption", dailyGoalMinutes: 30, explanationDepth: "balanced" } },
+			}),
+			{ params: Promise.resolve({ id: created.id }) },
+		);
+		assert.equal(viaAdoption.status, 200, await viaAdoption.clone().text());
+		assert.equal(server.stores.goalsStore.getGoal(created.id)?.adoptedProfile?.fields.strengths, "Über Adoption");
+		const invalidAdoption = await putGoalRoute(
+			await jsonRequest(`http://localhost/api/goals/${created.id}`, "PUT", {
+				profileAdoption: { confirmed: true, fields: { dailyGoalMinutes: 999 } },
+			}),
+			{ params: Promise.resolve({ id: created.id }) },
+		);
+		assert.equal(invalidAdoption.status, 400);
+		assert.equal(server.stores.goalsStore.getGoal(created.id)?.adoptedProfile?.fields.dailyGoalMinutes, 30);
+	});
+
+	it("rejects V2 backup archives with invalid linkedCardIds or adoptedProfile while keeping valid roundtrips green", async () => {
+		writeFlashcards([{ id: "card_backup", question: "Q", answer: "A" }]);
+		const createdRes = await postGoal(
+			await jsonRequest("http://localhost/api/goals", "POST", {
+				kind: "learning_goal",
+				title: "Backup-Validierung",
+				subject: "Chemie",
+				profileAdoption: { confirmed: true, fields: { strengths: "Fest", dailyGoalMinutes: 30 } },
+			}),
+		);
+		assert.equal(createdRes.status, 201);
+		const goal = ((await createdRes.json()) as { goal: LearningGoal }).goal;
+		assert.equal(server.linkGoalContent(goal.id, "card", "card_backup").added, true);
+
+		const snap = await server.createBackupSnapshotV2Async({ dataDir: DATA_DIR, reason: "manual", includeLibrary: false });
+		const archivePath = path.join(DATA_DIR, ".backups", `${snap.id}.tar.gz`);
+		const archiveBytes = fs.readFileSync(archivePath);
+
+		async function tamperGoal(mutate: (payload: Record<string, unknown>) => void): Promise<Buffer> {
+			const entries = unpackTarGz(archiveBytes);
+			const dbEntry = entries.find((entry) => entry.path === "learnharness.db");
+			assert.ok(dbEntry);
+			const tmpDb = path.join(TEMP_ROOT, `tamper-${Date.now()}-${Math.random().toString(16).slice(2)}.db`);
+			fs.writeFileSync(tmpDb, dbEntry.bytes);
+			const db = new DatabaseSync(tmpDb);
+			try {
+				const row = db.prepare("SELECT payload_json FROM goals WHERE id = ?").get(goal.id) as { payload_json: string } | undefined;
+				assert.ok(row);
+				const payload = JSON.parse(row.payload_json) as Record<string, unknown>;
+				mutate(payload);
+				db.prepare("UPDATE goals SET payload_json = ? WHERE id = ?").run(JSON.stringify(payload), goal.id);
+			} finally {
+				db.close();
+			}
+			const tamperedDb = fs.readFileSync(tmpDb);
+			fs.rmSync(tmpDb, { force: true });
+			const manifestEntry = entries.find((entry) => entry.path === "backup-manifest.json");
+			assert.ok(manifestEntry);
+			const manifest = JSON.parse(manifestEntry.bytes.toString("utf8")) as {
+				fileChecksums?: Record<string, string>;
+			};
+			if (manifest.fileChecksums) {
+				manifest.fileChecksums["learnharness.db"] = createHash("sha256").update(tamperedDb).digest("hex");
+			}
+			return packTarGz(
+				entries.map((entry) => {
+					if (entry.path === "learnharness.db") return { ...entry, bytes: tamperedDb };
+					if (entry.path === "backup-manifest.json") {
+						return { ...entry, bytes: Buffer.from(`${JSON.stringify(manifest, null, "\t")}\n`, "utf8") };
+					}
+					return entry;
+				}),
+			);
+		}
+
+		const invalidCardsArchive = await tamperGoal((payload) => {
+			payload.linkedCardIds = "not-an-array";
+		});
+		await assert.rejects(
+			() =>
+				server.restoreFromArchiveSourceV2Async({
+					source: invalidCardsArchive,
+					targetDir: DATA_DIR,
+					mode: "replace",
+					dryRun: true,
+					safetyReason: "pre-restore",
+				}),
+			/semantic validation.*linkedCardIds/i,
+		);
+		const invalidProfileArchive = await tamperGoal((payload) => {
+			payload.adoptedProfile = {
+				confirmedAt: "2026-12-30T10:00:00.000Z",
+				fields: { dailyGoalMinutes: "45", explanationDepth: "impossible" },
+			};
+		});
+		await assert.rejects(
+			() =>
+				server.restoreFromArchiveSourceV2Async({
+					source: invalidProfileArchive,
+					targetDir: DATA_DIR,
+					mode: "replace",
+					dryRun: true,
+					safetyReason: "pre-restore",
+				}),
+			/semantic validation.*adoptedProfile/i,
+		);
+		assert.equal(server.stores.goalsStore.getGoal(goal.id)?.title, "Backup-Validierung");
 	});
 });

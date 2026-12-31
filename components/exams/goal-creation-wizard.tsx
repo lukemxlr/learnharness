@@ -110,6 +110,7 @@ export function GoalCreationWizard({
 	const [sourceAttachments, setSourceAttachments] = useState<AttachmentRef[]>([]);
 	const [uploadingMaterials, setUploadingMaterials] = useState(false);
 	const [preview, setPreview] = useState<ScopeCoachDraftPlan | null>(null);
+	const [previewDirty, setPreviewDirty] = useState(false);
 	const [newTopic, setNewTopic] = useState("");
 	const [profile, setProfile] = useState<PersonalLearningProfile | null>(null);
 	const [profileLoadState, setProfileLoadState] = useState<"loading" | "ready" | "unavailable">("loading");
@@ -163,6 +164,47 @@ export function GoalCreationWizard({
 	});
 	const selectedProfileKeys = availableProfileKeys.filter((key) => profileSelection[key] !== false);
 
+	function updateGoalIdentity(patch: { title?: string; subject?: string }) {
+		const nextTitle = patch.title ?? title;
+		const nextSubject = patch.subject ?? subject;
+		if (patch.title !== undefined) setTitle(patch.title);
+		if (patch.subject !== undefined) setSubject(patch.subject);
+		if (!previewDirty) {
+			// Clean previews are rebuilt from the latest title/subject when re-entering step 3.
+			setPreview(null);
+			return;
+		}
+		// Deliberate preview edits stay intact; only derived summary/placeholder follow the new identity.
+		setPreview((current) => {
+			if (!current) return current;
+			const draft = buildGoalPlanDraft({
+				title: nextTitle.trim(),
+				subject: nextSubject.trim(),
+				topics: topicLines(topicsText),
+			});
+			const oldDefaultTitle = `Core concepts of ${title.trim() || "this goal"}`;
+			const newDefaultNode = draft.nodes.length === 1 ? draft.nodes[0] : undefined;
+			let nodes = current.nodes;
+			if (
+				topicLines(topicsText).length === 0 &&
+				nodes.length === 1 &&
+				nodes[0]?.title === oldDefaultTitle &&
+				newDefaultNode
+			) {
+				nodes = [{ ...nodes[0], title: newDefaultNode.title, description: newDefaultNode.description }];
+			}
+			return {
+				...current,
+				scopeContract: {
+					...current.scopeContract,
+					summary: draft.scopeContract.summary,
+					includedTopics: nodes.map((node) => node.title),
+				},
+				nodes,
+			};
+		});
+	}
+
 	function selectStep(next: WizardStep) {
 		setError(null);
 		setRetry(null);
@@ -181,9 +223,10 @@ export function GoalCreationWizard({
 				setError("Exam date cannot be in the past. Pick today or a future date.");
 				return;
 			}
-			setPreview((current) =>
-				current ?? buildGoalPlanDraft({ title: title.trim(), subject: subject.trim(), topics: topicLines(topicsText) }),
-			);
+			if (preview === null) {
+				setPreview(buildGoalPlanDraft({ title: title.trim(), subject: subject.trim(), topics: topicLines(topicsText) }));
+				setPreviewDirty(false);
+			}
 		}
 		setStep(next);
 	}
@@ -202,7 +245,7 @@ export function GoalCreationWizard({
 		}
 		// Prefill an empty subject from the confirmed profile selection; explicit user input always wins.
 		if (!subject.trim() && next.subjectName && selectedProfileKeys.includes("subjectName")) {
-			setSubject(next.subjectName);
+			updateGoalIdentity({ subject: next.subjectName });
 		}
 		setProfileDraft(cloneFields(next));
 		setProfileApplied(true);
@@ -213,6 +256,7 @@ export function GoalCreationWizard({
 	}
 
 	function updatePreviewNode(id: string, patch: Partial<RoadmapNode>) {
+		setPreviewDirty(true);
 		setPreview((current) =>
 			current
 				? { ...current, nodes: current.nodes.map((node) => (node.id === id ? { ...node, ...patch } : node)) }
@@ -221,6 +265,7 @@ export function GoalCreationWizard({
 	}
 
 	function movePreviewNode(index: number, direction: -1 | 1) {
+		setPreviewDirty(true);
 		setPreview((current) => {
 			if (!current) return current;
 			const target = index + direction;
@@ -232,6 +277,7 @@ export function GoalCreationWizard({
 	}
 
 	function removePreviewNode(id: string) {
+		setPreviewDirty(true);
 		setPreview((current) =>
 			current ? { ...current, nodes: chainPrerequisites(current.nodes.filter((node) => node.id !== id)) } : current,
 		);
@@ -240,6 +286,7 @@ export function GoalCreationWizard({
 	function addPreviewNode() {
 		const value = newTopic.trim();
 		if (!value) return;
+		setPreviewDirty(true);
 		setPreview((current) => {
 			if (!current) return current;
 			const moduleId = current.modules[0]?.id ?? "mod_core";
@@ -263,6 +310,7 @@ export function GoalCreationWizard({
 	}
 
 	function updateModuleTitle(value: string) {
+		setPreviewDirty(true);
 		setPreview((current) =>
 			current
 				? { ...current, modules: current.modules.map((module, index) => (index === 0 ? { ...module, title: value } : module)) }
@@ -283,11 +331,12 @@ export function GoalCreationWizard({
 			setError("Wait until the material upload finishes.");
 			return;
 		}
+		const useReviewedPreview = (mode === "plan" || mode === "coach") && preview !== null;
 		let planNodes: RoadmapNode[] | undefined;
 		let planModules = preview?.modules;
-		if (mode === "plan" && preview) {
+		if (useReviewedPreview) {
 			planNodes = chainPrerequisites(preview.nodes.filter((node) => node.title.trim()));
-			if (planNodes.length === 0) {
+			if (mode === "plan" && planNodes.length === 0) {
 				setError("Add at least one topic to the plan, or continue to the Study Plan Coach.");
 				return;
 			}
@@ -298,9 +347,7 @@ export function GoalCreationWizard({
 		setRetry(null);
 		const run = async () => {
 			try {
-				const pastedTopics = topicLines(topicsText);
-				const topicsForCreate =
-					mode === "plan" && planNodes ? planNodes.map((node) => node.title) : mode === "coach" ? pastedTopics : [];
+				const topicsForCreate = useReviewedPreview && planNodes ? planNodes.map((node) => node.title) : [];
 				const profileFields = profileApplied ? cloneFields(profileDraft) : undefined;
 				const body: Record<string, unknown> = {
 					kind,
@@ -308,7 +355,7 @@ export function GoalCreationWizard({
 					subject: subject.trim() || title.trim(),
 					...(kind === "exam" && examDate ? { examDate } : {}),
 					...(topicsForCreate.length > 0 ? { topics: topicsForCreate } : {}),
-					...(mode === "plan" && planNodes ? { nodes: planNodes, modules: planModules } : {}),
+					...(useReviewedPreview && planNodes ? { nodes: planNodes, modules: planModules } : {}),
 					...(libraryRefs.length > 0 ? { libraryRefs } : {}),
 					...(sourceAttachments.length > 0 ? { attachmentIds: sourceAttachments.map((file) => file.id) } : {}),
 					...(profileFields && Object.keys(profileFields).length > 0
@@ -331,9 +378,7 @@ export function GoalCreationWizard({
 						? `/exams/${data.goal.id}?tab=plan`
 						: mode === "manual"
 							? `/exams/${data.goal.id}?tab=setup&manual=1`
-							: pastedTopics.length > 0
-								? `/exams/${data.goal.id}?tab=plan`
-								: `/exams/${data.goal.id}?tab=setup`;
+							: `/exams/${data.goal.id}?tab=setup`;
 				onCreated({ goalId: data.goal.id, destination });
 			} catch {
 				setError("Network error while creating your exam or goal. Your entries are still here.");
@@ -429,7 +474,7 @@ export function GoalCreationWizard({
 								ref={subjectInputRef}
 								type="text"
 								value={subject}
-								onChange={(event) => setSubject(event.target.value)}
+								onChange={(event) => updateGoalIdentity({ subject: event.target.value })}
 								placeholder="e.g. Biology, Calculus, History"
 								className="min-h-11 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
 							/>
@@ -440,7 +485,7 @@ export function GoalCreationWizard({
 								type="text"
 								required
 								value={title}
-								onChange={(event) => setTitle(event.target.value)}
+								onChange={(event) => updateGoalIdentity({ title: event.target.value })}
 								placeholder={placeholders.title}
 								className="min-h-11 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
 							/>
@@ -469,6 +514,7 @@ export function GoalCreationWizard({
 									onChange={(event) => {
 										setTopicsText(event.target.value);
 										setPreview(null);
+										setPreviewDirty(false);
 									}}
 									placeholder={placeholders.topics}
 									className="w-full rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground"
@@ -767,7 +813,7 @@ export function GoalCreationWizard({
 							<CheckIcon className="size-3.5" />
 							{creating === "plan" ? "Creating…" : "Save reviewed plan"}
 						</Button>
-						{aiCoachReady !== false ? (
+						{aiCoachReady !== false && (
 							<Button
 								type="button"
 								size="sm"
@@ -780,19 +826,18 @@ export function GoalCreationWizard({
 								<SparklesIcon className="size-3.5" />
 								{creating === "coach" ? "Creating…" : "Continue to AI Study Plan Coach"}
 							</Button>
-						) : (
-							<Button
-								type="button"
-								size="sm"
-								variant="outline"
-								disabled={creating !== null || uploadingMaterials}
-								data-testid="goal-wizard-manual"
-								onClick={() => void submit("manual")}
-								className="min-h-11"
-							>
-								{creating === "manual" ? "Creating…" : "Build Manually Instead"}
-							</Button>
 						)}
+						<Button
+							type="button"
+							size="sm"
+							variant="outline"
+							disabled={creating !== null || uploadingMaterials}
+							data-testid="goal-wizard-manual"
+							onClick={() => void submit("manual")}
+							className="min-h-11"
+						>
+							{creating === "manual" ? "Creating…" : "Build Manually Instead"}
+						</Button>
 					</>
 				)}
 				<Button type="button" size="sm" variant="ghost" onClick={onCancel} disabled={creating !== null} className="min-h-11">

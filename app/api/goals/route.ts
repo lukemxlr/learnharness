@@ -1,4 +1,4 @@
-import { createGoal, isPastExamDate, listGoalsWithReadiness } from "@/src/server";
+import { createGoal, GoalLinkError, isPastExamDate, listGoalsWithReadiness } from "@/src/server";
 import { attachMaterialToGoal, readAttachmentBytes } from "@/src/server";
 import {
 	parseGoalProfileAdoption,
@@ -113,23 +113,35 @@ export async function POST(req: Request) {
 		}
 	}
 
-	let goal = createGoal({
-		kind,
-		title: body.title.trim(),
-		subject,
-		...(typeof body.description === "string" ? { description: body.description } : {}),
-		...(examDate ? { examDate } : {}),
-		...(Array.isArray(body.topics) ? { topics: body.topics.map(String) } : {}),
-		...(Array.isArray(body.excludedTopics) ? { excludedTopics: body.excludedTopics.map(String) } : {}),
-		...(Array.isArray(body.permittedAids) ? { permittedAids: body.permittedAids.map(String) } : {}),
-		...(modules !== undefined ? { modules } : {}),
-		...(nodes !== undefined ? { nodes } : {}),
-		...(libraryRefs !== undefined ? { libraryRefs } : {}),
-		...(Array.isArray(body.linkedSessionIds) ? { linkedSessionIds: body.linkedSessionIds.map(String) } : {}),
-		...(Array.isArray(body.linkedExamSimIds) ? { linkedExamSimIds: body.linkedExamSimIds.map(String) } : {}),
-		...(Array.isArray(body.linkedCardIds) ? { linkedCardIds: body.linkedCardIds.map(String) } : {}),
-		...(profileAdoption.adoptedProfile ? { adoptedProfile: profileAdoption.adoptedProfile } : {}),
-	});
+	for (const key of ["linkedSessionIds", "linkedExamSimIds", "linkedCardIds"] as const) {
+		if (body[key] !== undefined && !isStringArray(body[key])) {
+			return Response.json({ error: `Invalid ${key} array` }, { status: 400 });
+		}
+	}
+
+	let goal;
+	try {
+		goal = createGoal({
+			kind,
+			title: body.title.trim(),
+			subject,
+			...(typeof body.description === "string" ? { description: body.description } : {}),
+			...(examDate ? { examDate } : {}),
+			...(Array.isArray(body.topics) ? { topics: body.topics.map(String) } : {}),
+			...(Array.isArray(body.excludedTopics) ? { excludedTopics: body.excludedTopics.map(String) } : {}),
+			...(Array.isArray(body.permittedAids) ? { permittedAids: body.permittedAids.map(String) } : {}),
+			...(modules !== undefined ? { modules } : {}),
+			...(nodes !== undefined ? { nodes } : {}),
+			...(libraryRefs !== undefined ? { libraryRefs } : {}),
+			...(Array.isArray(body.linkedSessionIds) ? { linkedSessionIds: body.linkedSessionIds.map(String) } : {}),
+			...(Array.isArray(body.linkedExamSimIds) ? { linkedExamSimIds: body.linkedExamSimIds.map(String) } : {}),
+			...(Array.isArray(body.linkedCardIds) ? { linkedCardIds: body.linkedCardIds.map(String) } : {}),
+			...(profileAdoption.adoptedProfile ? { adoptedProfile: profileAdoption.adoptedProfile } : {}),
+		});
+	} catch (err) {
+		if (err instanceof GoalLinkError) return Response.json({ error: err.message }, { status: err.status });
+		return Response.json({ error: err instanceof Error ? err.message : "Could not create goal" }, { status: 400 });
+	}
 
 	const warnings: string[] = [];
 	for (const id of attachmentIds) {

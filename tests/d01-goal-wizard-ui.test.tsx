@@ -266,6 +266,225 @@ describe("D01 goal creation wizard UI", () => {
 		assert.equal(post.body.profileAdoption, undefined);
 		assert.equal(JSON.stringify(post.body).includes("Analysis"), false);
 	});
+
+	it("updates the plan preview after changing title or subject and preserves deliberate preview edits otherwise", async () => {
+		const { InteractionLayersProvider, GoalCreationWizard } = await setup();
+		globalThis.fetch = async (input) => {
+			if (String(input).startsWith("/api/learner/profile")) return Response.json({ profile: null, tutorContextActive: false });
+			return Response.json({ entries: [] });
+		};
+		await act(async () => {
+			root!.render(
+				<InteractionLayersProvider>
+					<GoalCreationWizard initialKind="learning_goal" aiCoachReady={true} onCancel={() => {}} onCreated={() => {}} />
+				</InteractionLayersProvider>,
+			);
+		});
+		await flush();
+		await act(async () => {
+			const subjectInput = document.querySelector<HTMLInputElement>('input[placeholder="e.g. Biology, Calculus, History"]')!;
+			const titleInput = document.querySelector<HTMLInputElement>('input[placeholder="e.g. Midterm Exam or Core Unit"]')!;
+			setControlValue(subjectInput, "Physik");
+			setControlValue(titleInput, "Thermodynamik");
+		});
+		await act(async () => {
+			byTest("goal-wizard-next").click();
+		});
+		await act(async () => {
+			byTest("goal-wizard-next").click();
+		});
+		assert.ok(byTest("goal-wizard-step-3"));
+		assert.equal((byTest("plan-node-title-0") as HTMLInputElement).value, "Core concepts of Thermodynamik");
+
+		// Going back and changing title/subject must rebuild the clean preview.
+		await act(async () => {
+			byTest("goal-wizard-back").click();
+		});
+		await act(async () => {
+			byTest("goal-wizard-back").click();
+		});
+		await act(async () => {
+			const nextSubject = document.querySelector<HTMLInputElement>('input[type="text"]:not([required])')!;
+			const nextTitle = document.querySelector<HTMLInputElement>('input[type="text"][required]')!;
+			setControlValue(nextSubject, "Physik II");
+			setControlValue(nextTitle, "Optik");
+		});
+		await act(async () => {
+			byTest("goal-wizard-next").click();
+		});
+		await act(async () => {
+			byTest("goal-wizard-next").click();
+		});
+		assert.equal((byTest("plan-node-title-0") as HTMLInputElement).value, "Core concepts of Optik");
+
+		// A deliberate minutes edit survives a later title change while the untouched default topic follows the title.
+		await act(async () => {
+			setControlValue(byTest("plan-node-minutes-0") as HTMLInputElement, "40");
+		});
+		await act(async () => {
+			byTest("goal-wizard-back").click();
+		});
+		await act(async () => {
+			byTest("goal-wizard-back").click();
+		});
+		await act(async () => {
+			const nextSubject = document.querySelector<HTMLInputElement>('input[type="text"]:not([required])')!;
+			const nextTitle = document.querySelector<HTMLInputElement>('input[type="text"][required]')!;
+			setControlValue(nextSubject, "Physik III");
+			setControlValue(nextTitle, "Quanten");
+		});
+		await act(async () => {
+			byTest("goal-wizard-next").click();
+		});
+		await act(async () => {
+			byTest("goal-wizard-next").click();
+		});
+		assert.equal((byTest("plan-node-title-0") as HTMLInputElement).value, "Core concepts of Quanten");
+		assert.equal((byTest("plan-node-minutes-0") as HTMLInputElement).value, "40");
+
+		// Deliberate preview edits survive a round-trip through step 1 when inputs did not change.
+		await act(async () => {
+			setControlValue(byTest("plan-node-title-0") as HTMLInputElement, "Mein eigener Schwerpunkt");
+		});
+		await act(async () => {
+			byTest("goal-wizard-back").click();
+		});
+		await act(async () => {
+			byTest("goal-wizard-back").click();
+		});
+		await act(async () => {
+			byTest("goal-wizard-next").click();
+		});
+		await act(async () => {
+			byTest("goal-wizard-next").click();
+		});
+		assert.equal((byTest("plan-node-title-0") as HTMLInputElement).value, "Mein eigener Schwerpunkt");
+	});
+
+	it("saves the exact edited preview and opens the coach when pasted topics were present", async () => {
+		const { InteractionLayersProvider, GoalCreationWizard } = await setup();
+		const calls: Array<{ url: string; method: string; body?: Record<string, unknown> }> = [];
+		let createdWith: { goalId: string; destination: string } | null = null;
+		globalThis.fetch = async (input, init) => {
+			const url = String(input);
+			const method = init?.method ?? "GET";
+			const body = init?.body && typeof init.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : undefined;
+			calls.push({ url, method, ...(body ? { body } : {}) });
+			if (url.startsWith("/api/learner/profile")) return Response.json({ profile: null, tutorContextActive: false });
+			if (url === "/api/goals" && method === "POST") return Response.json({ goal: { id: "goal_ui_coach" } }, { status: 201 });
+			return Response.json({ entries: [] });
+		};
+		await act(async () => {
+			root!.render(
+				<InteractionLayersProvider>
+					<GoalCreationWizard
+						initialKind="learning_goal"
+						aiCoachReady={true}
+						onCancel={() => {}}
+						onCreated={(result) => {
+							createdWith = result;
+						}}
+					/>
+				</InteractionLayersProvider>,
+			);
+		});
+		await flush();
+		await act(async () => {
+			const subjectInput = document.querySelector<HTMLInputElement>('input[placeholder="e.g. Biology, Calculus, History"]')!;
+			const titleInput = document.querySelector<HTMLInputElement>('input[placeholder="e.g. Midterm Exam or Core Unit"]')!;
+			setControlValue(subjectInput, "Chemie");
+			setControlValue(titleInput, "Organische Chemie");
+		});
+		await act(async () => {
+			Array.from(document.querySelectorAll("button"))
+				.find((button) => button.textContent?.includes("Already have an exact topic list?"))!
+				.click();
+		});
+		await act(async () => {
+			setControlValue(document.querySelector<HTMLTextAreaElement>("#manual-topic-list-input")!, "Säuren\nBasen");
+		});
+		await act(async () => {
+			byTest("goal-wizard-next").click();
+		});
+		await act(async () => {
+			byTest("goal-wizard-next").click();
+		});
+		await act(async () => {
+			byTest("plan-node-up-1").click();
+		});
+		await act(async () => {
+			setControlValue(byTest("plan-node-minutes-0") as HTMLInputElement, "40");
+			setControlValue(byTest("plan-add-topic-input") as HTMLInputElement, "Titration");
+		});
+		await act(async () => {
+			byTest("plan-add-topic").click();
+		});
+		await act(async () => {
+			byTest("goal-wizard-coach").click();
+		});
+		await flush();
+		assert.deepEqual(createdWith, { goalId: "goal_ui_coach", destination: "/exams/goal_ui_coach?tab=setup" });
+		const post = calls.find((call) => call.url === "/api/goals" && call.method === "POST");
+		assert.ok(post?.body);
+		const nodes = post.body.nodes as Array<{ title: string; estimatedMinutes: number }>;
+		assert.deepEqual(nodes.map((node) => node.title), ["Basen", "Säuren", "Titration"]);
+		assert.equal(nodes[0]?.estimatedMinutes, 40);
+		assert.deepEqual(post.body.topics, ["Basen", "Säuren", "Titration"]);
+	});
+
+	it("keeps Build Manually Instead available when the AI coach is ready", async () => {
+		const { InteractionLayersProvider, GoalCreationWizard } = await setup();
+		const calls: Array<{ url: string; method: string; body?: Record<string, unknown> }> = [];
+		let createdWith: { goalId: string; destination: string } | null = null;
+		globalThis.fetch = async (input, init) => {
+			const url = String(input);
+			const method = init?.method ?? "GET";
+			const body = init?.body && typeof init.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : undefined;
+			calls.push({ url, method, ...(body ? { body } : {}) });
+			if (url.startsWith("/api/learner/profile")) return Response.json({ profile: null, tutorContextActive: false });
+			if (url === "/api/goals" && method === "POST") return Response.json({ goal: { id: "goal_ui_manual" } }, { status: 201 });
+			return Response.json({ entries: [] });
+		};
+		await act(async () => {
+			root!.render(
+				<InteractionLayersProvider>
+					<GoalCreationWizard
+						initialKind="exam"
+						aiCoachReady={true}
+						onCancel={() => {}}
+						onCreated={(result) => {
+							createdWith = result;
+						}}
+					/>
+				</InteractionLayersProvider>,
+			);
+		});
+		await flush();
+		await act(async () => {
+			const subjectInput = document.querySelector<HTMLInputElement>('input[placeholder="e.g. Biology, Calculus, History"]')!;
+			const titleInput = document.querySelector<HTMLInputElement>('input[placeholder="e.g. Midterm Exam or Core Unit"]')!;
+			setControlValue(subjectInput, "Chemie");
+			setControlValue(titleInput, "Manueller Plan");
+		});
+		await act(async () => {
+			byTest("goal-wizard-next").click();
+		});
+		await act(async () => {
+			byTest("goal-wizard-next").click();
+		});
+		const manual = byTest("goal-wizard-manual");
+		assert.equal(manual.textContent?.trim(), "Build Manually Instead");
+		assert.ok(byTest("goal-wizard-coach"));
+		await act(async () => {
+			manual.click();
+		});
+		await flush();
+		assert.deepEqual(createdWith, { goalId: "goal_ui_manual", destination: "/exams/goal_ui_manual?tab=setup&manual=1" });
+		const post = calls.find((call) => call.url === "/api/goals" && call.method === "POST");
+		assert.ok(post?.body);
+		assert.equal(post.body.nodes, undefined);
+		assert.equal(post.body.topics, undefined);
+	});
 });
 
 describe("D01 linked content panel UI", () => {
@@ -355,5 +574,140 @@ describe("D01 linked content panel UI", () => {
 		const del = calls.find((call) => call.method === "DELETE");
 		assert.ok(del?.url.includes("kind=card") && del.url.includes("id=c1"));
 		assert.equal(byTest("link-card-c1").textContent?.trim(), "Link");
+	});
+});
+
+describe("D01 secondary-linked exercise actions UI", () => {
+	it("offers only unlink for a foreign primary exercise and keeps delete for the owning goal", async () => {
+		await setup();
+		const { PracticeExamActions } = await import("../components/exams/practice-exam-actions.tsx");
+		const sim = {
+			id: "sim_secondary",
+			title: "Fremde Übung",
+			subject: "Chemie",
+			goalId: "goal_a",
+			status: "draft" as const,
+			taskCount: 1,
+			totalPoints: 5,
+			durationMinutes: 30,
+			scoreRatio: null,
+			needsReviewCount: 0,
+			committedToMemory: false,
+			createdAt: "2026-12-30T10:00:00.000Z",
+			updatedAt: "2026-12-30T10:00:00.000Z",
+		};
+		let deleted: string | null = null;
+		let unlinked: string | null = null;
+		await act(async () => {
+			root!.render(
+				<PracticeExamActions
+					sim={sim}
+					goalId="goal_b"
+					onDelete={(id) => {
+						deleted = id;
+					}}
+					onUnlink={(id) => {
+						unlinked = id;
+					}}
+				/>,
+			);
+		});
+		await flush();
+		assert.equal(document.querySelector('[aria-label="Delete Fremde Übung"]'), null);
+		const unlink = byTest("unlink-exercise-sim_secondary");
+		await act(async () => {
+			unlink.click();
+		});
+		assert.equal(deleted, null);
+		assert.equal(unlinked, "sim_secondary");
+
+		await act(async () => {
+			root!.render(
+				<PracticeExamActions
+					sim={sim}
+					goalId="goal_a"
+					onDelete={(id) => {
+						deleted = id;
+					}}
+					onUnlink={(id) => {
+						unlinked = id;
+					}}
+				/>,
+			);
+		});
+		await flush();
+		const del = document.querySelector<HTMLButtonElement>('[aria-label="Delete Fremde Übung"]');
+		assert.ok(del);
+		await act(async () => {
+			del.click();
+		});
+		const confirm = Array.from(document.querySelectorAll("button")).find((button) => button.textContent?.trim() === "Delete");
+		assert.ok(confirm);
+		await act(async () => {
+			confirm.click();
+		});
+		assert.equal(deleted, "sim_secondary");
+		assert.equal(unlinked, "sim_secondary");
+	});
+});
+
+describe("D01 goal profile snapshot UI", () => {
+	it("shows the adopted snapshot, edits it and saves through PUT without touching the global profile", async () => {
+		await setup();
+		const { GoalAdoptedProfilePanel } = await import("../components/exams/goal-adopted-profile.tsx");
+		const calls: Array<{ url: string; method: string; body?: Record<string, unknown> }> = [];
+		let saved: unknown = null;
+		const profile = {
+			confirmedAt: "2026-12-30T10:00:00.000Z",
+			fields: { strengths: "Stöchiometrie", dailyGoalMinutes: 45, explanationDepth: "detailed" as const },
+		};
+		globalThis.fetch = async (input, init) => {
+			const url = String(input);
+			const method = init?.method ?? "GET";
+			const body = init?.body && typeof init.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : undefined;
+			calls.push({ url, method, ...(body ? { body } : {}) });
+			if (url === "/api/goals/goal_snapshot" && method === "PUT") {
+				const adopted = body?.adoptedProfile as typeof profile;
+				return Response.json({
+					goal: { id: "goal_snapshot", adoptedProfile: adopted },
+					readiness: {},
+				});
+			}
+			return Response.json({ error: "not found" }, { status: 404 });
+		};
+		await act(async () => {
+			root!.render(
+				<GoalAdoptedProfilePanel
+					goalId="goal_snapshot"
+					profile={profile}
+					onSaved={(updated) => {
+						saved = updated;
+					}}
+				/>,
+			);
+		});
+		await flush();
+		assert.ok(byTest("goal-adopted-profile"));
+		assert.ok(byTest("goal-adopted-profile").textContent?.includes("Stöchiometrie"));
+		assert.ok(byTest("goal-adopted-profile").textContent?.includes("45"));
+		assert.equal(calls.some((call) => call.url.startsWith("/api/learner/profile")), false);
+
+		await act(async () => {
+			byTest("goal-profile-edit").click();
+		});
+		await act(async () => {
+			setControlValue(byTest("goal-profile-strengths") as HTMLInputElement, "Sicher bearbeitet");
+			setControlValue(byTest("goal-profile-dailyGoalMinutes") as HTMLInputElement, "60");
+			byTest("goal-profile-save").click();
+		});
+		await flush();
+		const put = calls.find((call) => call.url === "/api/goals/goal_snapshot" && call.method === "PUT");
+		assert.ok(put?.body);
+		const adopted = put.body.adoptedProfile as { confirmedAt: string; fields: Record<string, unknown> };
+		assert.equal(adopted.confirmedAt, profile.confirmedAt);
+		assert.equal(adopted.fields.strengths, "Sicher bearbeitet");
+		assert.equal(adopted.fields.dailyGoalMinutes, 60);
+		assert.ok(saved);
+		assert.equal(calls.some((call) => call.url.startsWith("/api/learner/profile")), false);
 	});
 });

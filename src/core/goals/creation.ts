@@ -14,13 +14,14 @@ import {
 	type PersonalLearningProfile,
 	type PersonalProfileSubject,
 } from "../learner/personal-profile.ts";
-import type {
-	GoalAdoptedProfile,
-	GoalAdoptedProfileFields,
-	GoalProfileFieldKey,
-	RoadmapModule,
-	RoadmapNode,
-	ScopeCoachDraftPlan,
+import {
+	GOAL_PROFILE_FIELD_KEYS,
+	type GoalAdoptedProfile,
+	type GoalAdoptedProfileFields,
+	type GoalProfileFieldKey,
+	type RoadmapModule,
+	type RoadmapNode,
+	type ScopeCoachDraftPlan,
 } from "../contracts/goals.ts";
 
 export function buildGoalPlanDraft(params: {
@@ -159,6 +160,110 @@ function cleanText(value: unknown, maxLength: number): string | undefined {
 const EXPLANATION_DEPTH_SET = new Set<string>(EXPLANATION_DEPTHS);
 const HINT_STYLE_SET = new Set<string>(HINT_STYLES);
 const PROFILE_GOAL_SET = new Set<string>(PERSONAL_PROFILE_GOALS);
+const GOAL_PROFILE_FIELD_KEY_SET = new Set<string>(GOAL_PROFILE_FIELD_KEYS);
+const GOAL_PROFILE_TEXT_LIMITS = {
+	subjectId: 64,
+	subjectName: 200,
+	strengths: 1000,
+	difficulties: 1000,
+	targetGrade: 40,
+	instructions: 1000,
+	freeformNotes: 1000,
+} as const;
+
+type StrictProfileFieldsParse =
+	| { ok: true; fields: GoalAdoptedProfileFields }
+	| { ok: false; error: string };
+
+function parseGoalAdoptedProfileFieldsStrict(raw: unknown): StrictProfileFieldsParse {
+	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+		return { ok: false, error: "Profile adoption fields must be an object." };
+	}
+	const input = raw as Record<string, unknown>;
+	for (const key of Object.keys(input)) {
+		if (!GOAL_PROFILE_FIELD_KEY_SET.has(key)) {
+			return { ok: false, error: `Unknown profile field: ${key}.` };
+		}
+	}
+	const fields: GoalAdoptedProfileFields = {};
+	for (const key of Object.keys(GOAL_PROFILE_TEXT_LIMITS) as Array<keyof typeof GOAL_PROFILE_TEXT_LIMITS>) {
+		const value = input[key];
+		if (value === undefined) continue;
+		if (typeof value !== "string") return { ok: false, error: `${key} must be a string.` };
+		const trimmed = value.trim();
+		if (!trimmed) continue;
+		if (trimmed.length > GOAL_PROFILE_TEXT_LIMITS[key]) {
+			return { ok: false, error: `${key} exceeds its maximum length.` };
+		}
+		fields[key] = trimmed;
+	}
+	if (input.explanationDepth !== undefined) {
+		if (typeof input.explanationDepth !== "string" || !EXPLANATION_DEPTH_SET.has(input.explanationDepth)) {
+			return { ok: false, error: "explanationDepth is invalid." };
+		}
+		fields.explanationDepth = input.explanationDepth as GoalAdoptedProfileFields["explanationDepth"];
+	}
+	if (input.hintStyle !== undefined) {
+		if (typeof input.hintStyle !== "string" || !HINT_STYLE_SET.has(input.hintStyle)) {
+			return { ok: false, error: "hintStyle is invalid." };
+		}
+		fields.hintStyle = input.hintStyle as GoalAdoptedProfileFields["hintStyle"];
+	}
+	if (input.dailyGoalMinutes !== undefined) {
+		if (
+			typeof input.dailyGoalMinutes !== "number" ||
+			!Number.isInteger(input.dailyGoalMinutes) ||
+			input.dailyGoalMinutes < PERSONAL_PROFILE_DAILY_GOAL_MIN ||
+			input.dailyGoalMinutes > PERSONAL_PROFILE_DAILY_GOAL_MAX
+		) {
+			return { ok: false, error: "dailyGoalMinutes is out of range." };
+		}
+		fields.dailyGoalMinutes = input.dailyGoalMinutes;
+	}
+	if (input.learningGoals !== undefined) {
+		if (!Array.isArray(input.learningGoals)) return { ok: false, error: "learningGoals must be an array." };
+		const seen = new Set<string>();
+		const learningGoals: NonNullable<GoalAdoptedProfileFields["learningGoals"]> = [];
+		for (const item of input.learningGoals) {
+			if (typeof item !== "string" || !PROFILE_GOAL_SET.has(item)) {
+				return { ok: false, error: "learningGoals contains an invalid value." };
+			}
+			if (seen.has(item)) return { ok: false, error: "learningGoals contains duplicate values." };
+			seen.add(item);
+			learningGoals.push(item as NonNullable<GoalAdoptedProfileFields["learningGoals"]>[number]);
+		}
+		if (learningGoals.length > 0) fields.learningGoals = learningGoals;
+	}
+	return { ok: true, fields };
+}
+
+export type GoalAdoptedProfileSnapshotParse =
+	| { ok: true; adoptedProfile: GoalAdoptedProfile }
+	| { ok: false; error: string };
+
+/** Strict validator for an already created/edited goal profile snapshot (PUT, server calls, backups). */
+export function parseGoalAdoptedProfileSnapshot(raw: unknown): GoalAdoptedProfileSnapshotParse {
+	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+		return { ok: false, error: "Adopted profile must be an object." };
+	}
+	const envelope = raw as Record<string, unknown>;
+	for (const key of Object.keys(envelope)) {
+		if (key !== "confirmedAt" && key !== "fields") {
+			return { ok: false, error: `Unknown adopted profile key: ${key}.` };
+		}
+	}
+	const confirmedAtRaw = envelope.confirmedAt;
+	if (
+		typeof confirmedAtRaw !== "string" ||
+		!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(confirmedAtRaw) ||
+		Number.isNaN(Date.parse(confirmedAtRaw))
+	) {
+		return { ok: false, error: "confirmedAt must be a valid ISO-8601 UTC timestamp." };
+	}
+	const parsedFields = parseGoalAdoptedProfileFieldsStrict(envelope.fields);
+	if (!parsedFields.ok) return parsedFields;
+	return { ok: true, adoptedProfile: { confirmedAt: confirmedAtRaw, fields: parsedFields.fields } };
+}
 
 export type GoalProfileAdoptionParse =
 	| { ok: true; adoptedProfile?: GoalAdoptedProfile }

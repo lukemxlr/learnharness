@@ -56,6 +56,31 @@ function goalCatalogReadable(): FlashcardCatalog {
 	return readFlashcardCatalog();
 }
 
+/** Shared validation for explicit linked-ID arrays (direct goal create/update APIs). */
+export function assertValidGoalLinkIds(targets: {
+	linkedSessionIds?: readonly string[];
+	linkedExamSimIds?: readonly string[];
+	linkedCardIds?: readonly string[];
+}): void {
+	for (const raw of targets.linkedSessionIds ?? []) {
+		const id = cleanId(raw);
+		if (!stores.chatStore.getChat(id)) throw new GoalLinkError(404, "Session not found.");
+	}
+	for (const raw of targets.linkedExamSimIds ?? []) {
+		const id = cleanId(raw);
+		if (!stores.examSimStore.getSimulation(id)) throw new GoalLinkError(404, "Exercise not found.");
+	}
+	if (targets.linkedCardIds && targets.linkedCardIds.length > 0) {
+		const catalog = goalCatalogReadable();
+		if (!catalog.readable) throw new GoalLinkError(404, "Flashcards are not readable.");
+		const validIds = new Set(catalog.cards.map((card) => card.id));
+		for (const raw of targets.linkedCardIds) {
+			const id = cleanId(raw);
+			if (!validIds.has(id)) throw new GoalLinkError(404, "Card not found.");
+		}
+	}
+}
+
 function pruneOne(goal: LearningGoal, catalog: FlashcardCatalog): { goal: LearningGoal; changed: boolean } {
 	if (!Array.isArray(goal.linkedCardIds) || !catalog.readable) return { goal, changed: false };
 	const valid = new Set(catalog.cards.map((card) => card.id));
@@ -63,12 +88,10 @@ function pruneOne(goal: LearningGoal, catalog: FlashcardCatalog): { goal: Learni
 	if (next.length === goal.linkedCardIds.length && next.every((id, index) => id === goal.linkedCardIds![index])) {
 		return { goal, changed: false };
 	}
-	const cleaned: LearningGoal = { ...goal, linkedCardIds: next };
-	stores.goalsStore.saveGoal(cleaned);
-	return { goal: cleaned, changed: true };
+	return { goal: { ...goal, linkedCardIds: next }, changed: true };
 }
 
-/** Remove references to deleted/archived flashcards; malformed stores are left untouched. */
+/** Pure cleanup helper for explicit card-deletion paths; never called while reading goals. */
 export function pruneGoalDeadCardLinks(goal: LearningGoal, catalog: FlashcardCatalog = goalCatalogReadable()): LearningGoal {
 	return pruneOne(goal, catalog).goal;
 }
@@ -113,7 +136,7 @@ export function linkGoalContent(
 	const { key, normalizedKind } = resolveTarget(goal, kind, id, catalog);
 	const current = readIds(goal, key);
 	if (current.includes(id)) {
-		return { goal: pruneOne(goal, catalog).goal, kind: normalizedKind, id, added: false, target: key };
+		return { goal, kind: normalizedKind, id, added: false, target: key };
 	}
 	const updated = writeIds(goal, key, [id, ...current]);
 	stores.goalsStore.saveGoal(updated);
@@ -173,7 +196,7 @@ export function getGoalLinkedContent(goalId: string): GoalLinkedContent | null {
 	const rawGoal = stores.goalsStore.getGoal(goalId);
 	if (!rawGoal) return null;
 	const catalog = goalCatalogReadable();
-	const goal = pruneOne(rawGoal, catalog).goal;
+	const goal = rawGoal;
 	const linkedSessionIds = readIds(goal, "linkedSessionIds");
 	const linkedExamSimIds = readIds(goal, "linkedExamSimIds");
 	const linkedCardIds = readIds(goal, "linkedCardIds");
@@ -224,7 +247,16 @@ export function getGoalLinkedContent(goalId: string): GoalLinkedContent | null {
 		linked: {
 			sessions: linkedSessionIds.map((id) => sessionsById.get(id)).filter((item): item is GoalLinkSessionItem => Boolean(item)),
 			exercises: linkedExamSimIds.map((id) => exercisesById.get(id)).filter((item): item is GoalLinkExerciseItem => Boolean(item)),
-			cards: linkedCardIds.map((id) => cardsById.get(id)).filter((item): item is GoalLinkCardItem => Boolean(item)),
+			cards: linkedCardIds.map(
+				(id) =>
+					cardsById.get(id) ?? {
+						id,
+						question: id,
+						answer: "",
+						deckNames: [],
+						linked: true,
+					},
+			),
 		},
 		available: {
 			sessions: allSessions,

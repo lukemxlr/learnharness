@@ -51,7 +51,8 @@ import { isValidLibraryEntryId, syncGoalLibraryAccess, type GoalLibrarySyncMeta,
 import { inspectPdfBytes } from "./pdf-page-inspector.ts";
 import { resolveConfiguredRoleEngine } from "./role-engine.ts";
 import { effectiveSettings, stores } from "./stores.ts";
-import { pruneGoalDeadCardLinks, pruneGoalsDeadCardLinks } from "./goal-links.ts";
+import { assertValidGoalLinkIds } from "./goal-links.ts";
+import { parseGoalAdoptedProfileSnapshot } from "../core/goals/creation.ts";
 
 function deriveStateMap(now: Date, memory?: LearnerMemorySnapshot) {
 	if (memory) {
@@ -81,7 +82,7 @@ function deriveStateMap(now: Date, memory?: LearnerMemorySnapshot) {
 }
 
 export function listGoalsWithReadiness(now = new Date(), memory?: LearnerMemorySnapshot): GoalWithReadiness[] {
-	const goals = pruneGoalsDeadCardLinks(stores.goalsStore.listGoals());
+	const goals = stores.goalsStore.listGoals();
 	const { stateMap, canonicalIdMap, watchpoints, evidence } = deriveStateMap(now, memory);
 	const examSims = stores.examSimStore.listFullSimulations();
 	return goals.map((goal) => ({
@@ -102,7 +103,7 @@ export function listGoalsWithReadiness(now = new Date(), memory?: LearnerMemoryS
 export function getGoalWithReadiness(id: string, now = new Date(), memory?: LearnerMemorySnapshot): GoalWithReadiness | null {
 	const stored = stores.goalsStore.getGoal(id);
 	if (!stored) return null;
-	const goal = pruneGoalDeadCardLinks(stored);
+	const goal = stored;
 	const { stateMap, canonicalIdMap, watchpoints, evidence } = deriveStateMap(now, memory);
 	const examSims = stores.examSimStore.listFullSimulations();
 	return {
@@ -161,6 +162,17 @@ export function createGoal(input: {
 	const title = input.title.trim() || (input.kind === "exam" ? "Upcoming Exam" : "Learning Goal");
 	const subject = input.subject.trim() || "General";
 
+	const linkedSessionIds = dedupeIds(input.linkedSessionIds);
+	const linkedExamSimIds = dedupeIds(input.linkedExamSimIds);
+	const linkedCardIds = dedupeIds(input.linkedCardIds);
+	assertValidGoalLinkIds({ linkedSessionIds, linkedExamSimIds, linkedCardIds });
+	let adoptedProfile = input.adoptedProfile;
+	if (adoptedProfile !== undefined) {
+		const parsedProfile = parseGoalAdoptedProfileSnapshot(adoptedProfile);
+		if (!parsedProfile.ok) throw new Error(parsedProfile.error);
+		adoptedProfile = parsedProfile.adoptedProfile;
+	}
+
 	const manual = input.topics?.length
 		? buildManualStudyPlan({
 				title,
@@ -194,10 +206,10 @@ export function createGoal(input: {
 		nodes,
 		architectRounds: [],
 		advisoryPivots: [],
-		linkedSessionIds: dedupeIds(input.linkedSessionIds),
-		linkedExamSimIds: dedupeIds(input.linkedExamSimIds),
-		linkedCardIds: dedupeIds(input.linkedCardIds),
-		...(input.adoptedProfile ? { adoptedProfile: input.adoptedProfile } : {}),
+		linkedSessionIds,
+		linkedExamSimIds,
+		linkedCardIds,
+		...(adoptedProfile ? { adoptedProfile } : {}),
 		createdAt: nowIso,
 		updatedAt: nowIso,
 	};
@@ -345,10 +357,30 @@ export function updateGoal(
 		linkedSessionIds: string[];
 		linkedExamSimIds: string[];
 		linkedCardIds: string[];
+		adoptedProfile: GoalAdoptedProfile | null;
 	}>,
 ): LearningGoal | null {
 	const existing = stores.goalsStore.getGoal(id);
 	if (!existing) return null;
+
+	const linkedSessionIds = patch.linkedSessionIds !== undefined ? dedupeIds(patch.linkedSessionIds) : undefined;
+	const linkedExamSimIds = patch.linkedExamSimIds !== undefined ? dedupeIds(patch.linkedExamSimIds) : undefined;
+	const linkedCardIds = patch.linkedCardIds !== undefined ? dedupeIds(patch.linkedCardIds) : undefined;
+	assertValidGoalLinkIds({
+		...(linkedSessionIds !== undefined ? { linkedSessionIds } : {}),
+		...(linkedExamSimIds !== undefined ? { linkedExamSimIds } : {}),
+		...(linkedCardIds !== undefined ? { linkedCardIds } : {}),
+	});
+	let adoptedProfile: GoalAdoptedProfile | null | undefined;
+	if (patch.adoptedProfile !== undefined) {
+		if (patch.adoptedProfile === null) {
+			adoptedProfile = null;
+		} else {
+			const parsedProfile = parseGoalAdoptedProfileSnapshot(patch.adoptedProfile);
+			if (!parsedProfile.ok) throw new Error(parsedProfile.error);
+			adoptedProfile = parsedProfile.adoptedProfile;
+		}
+	}
 
 	const next: LearningGoal = {
 		...existing,
@@ -359,11 +391,13 @@ export function updateGoal(
 		...(patch.scopeContract !== undefined ? { scopeContract: patch.scopeContract } : {}),
 		...(patch.modules !== undefined ? { modules: patch.modules } : {}),
 		...(patch.libraryRefs !== undefined ? { libraryRefs: patch.libraryRefs, latestMaterialCoverage: undefined } : {}),
-		...(patch.linkedSessionIds !== undefined ? { linkedSessionIds: dedupeIds(patch.linkedSessionIds) } : {}),
-		...(patch.linkedExamSimIds !== undefined ? { linkedExamSimIds: dedupeIds(patch.linkedExamSimIds) } : {}),
-		...(patch.linkedCardIds !== undefined ? { linkedCardIds: dedupeIds(patch.linkedCardIds) } : {}),
+		...(linkedSessionIds !== undefined ? { linkedSessionIds } : {}),
+		...(linkedExamSimIds !== undefined ? { linkedExamSimIds } : {}),
+		...(linkedCardIds !== undefined ? { linkedCardIds } : {}),
+		...(adoptedProfile !== undefined ? { adoptedProfile: adoptedProfile ?? undefined } : {}),
 		updatedAt: new Date().toISOString(),
 	};
+	if (adoptedProfile === null) delete next.adoptedProfile;
 
 	if (patch.examDate === null) {
 		delete next.examDate;

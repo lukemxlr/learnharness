@@ -35,13 +35,13 @@ export interface FlashcardCatalog {
 }
 
 /**
- * Read-only catalog of existing flashcards for D01 goal links. A missing file is
- * an empty catalog; malformed data is reported as not readable so callers never
- * prune links based on a transient/corrupt read.
+ * Read-only catalog of existing flashcards for D01 goal links. A missing file or
+ * any skipped/unreadable proposition is reported as not fully readable so callers
+ * never prune links based on a transient/corrupt read.
  */
 export function readFlashcardCatalog(dataDir: string = PATHS.data): FlashcardCatalog {
 	const file = path.join(/* turbopackIgnore: true */ dataDir, "core-plugin-data", "flashcards", "flashcards.json");
-	if (!fs.existsSync(/* turbopackIgnore: true */ file)) return { readable: true, cards: [] };
+	if (!fs.existsSync(/* turbopackIgnore: true */ file)) return { readable: false, cards: [] };
 	try {
 		const raw = JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ file, "utf8")) as {
 			version?: number;
@@ -53,8 +53,12 @@ export function readFlashcardCatalog(dataDir: string = PATHS.data): FlashcardCat
 		}
 		const decks = Array.isArray(raw.decks) ? raw.decks : [];
 		const cards: FlashcardCatalogCard[] = [];
+		let complete = true;
 		for (const [key, value] of Object.entries(raw.propositions)) {
-			if (!value || typeof value !== "object" || Array.isArray(value)) continue;
+			if (!value || typeof value !== "object" || Array.isArray(value)) {
+				complete = false;
+				continue;
+			}
 			const proposition = value as Record<string, unknown>;
 			if (proposition.archived === true) continue;
 			const id = typeof proposition.id === "string" && proposition.id.trim() ? proposition.id.trim() : key;
@@ -89,7 +93,7 @@ export function readFlashcardCatalog(dataDir: string = PATHS.data): FlashcardCat
 			cards.push({ id, question, answer, deckNames });
 		}
 		cards.sort((a, b) => a.question.localeCompare(b.question) || a.id.localeCompare(b.id));
-		return { readable: true, cards };
+		return { readable: complete, cards };
 	} catch {
 		return { readable: false, cards: [] };
 	}
