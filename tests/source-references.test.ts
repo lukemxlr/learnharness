@@ -32,7 +32,8 @@ const excerpt = (overrides: Partial<SourceExcerpt> = {}): SourceExcerpt => ({
 	...overrides,
 });
 
-const meta = (overrides: Partial<SourceDocumentMetaOk> = {}): SourceDocumentMetaOk => ({
+type MetaFixture = SourceDocumentMetaOk & { unitKind: NonNullable<SourceDocumentMetaOk["unitKind"]>; unitsTotal: number };
+const meta = (overrides: Partial<MetaFixture> = {}): MetaFixture => ({
 	version: 1,
 	status: "ok",
 	sourceKind: "library_file",
@@ -166,6 +167,32 @@ describe("excerpt highlight resolution", () => {
 		assert.deepEqual(findExcerptHighlight(snapshot(), excerpt({ page: 9 })), { status: "not_found" });
 		assert.deepEqual(findExcerptHighlight(snapshot(), excerpt({ charEnd: 0, text: "" })), { status: "not_found" });
 	});
+
+	it("highlights a visual image excerpt without inventing a page number", () => {
+		const imageDoc = snapshot({
+			unitKind: "images",
+			unitsTotal: 1,
+			visual: true,
+			pages: [{ page: 1, text: "", classification: "image", visual: true }],
+		});
+		const imageExcerpt = excerpt({ unit: "image", page: undefined, charStart: 0, charEnd: 0, text: "", visual: true, mimeType: "image/png" });
+		assert.deepEqual(findExcerptHighlight(imageDoc, imageExcerpt), {
+			status: "exact",
+			start: 0,
+			end: 0,
+			text: "",
+			visual: true,
+		});
+		const visualPage = excerpt({ unit: "page", page: 3, charStart: 0, charEnd: 0, text: "", visual: true });
+		assert.deepEqual(findExcerptHighlight(snapshot({ pages: [{ page: 2, text: "Text" }, { page: 3, text: "", classification: "scanned_image", visual: true }] }), visualPage), {
+			status: "exact",
+			page: 3,
+			start: 0,
+			end: 0,
+			text: "",
+			visual: true,
+		});
+	});
 });
 
 describe("source reference evaluation", () => {
@@ -184,7 +211,7 @@ describe("source reference evaluation", () => {
 		assert.equal(result.match?.status, "exact");
 	});
 
-	it("reports a version change and refuses to open a foreign version", () => {
+	it("reports a version change, opens the current version locally without highlight, and keeps tutor actions off", () => {
 		const result = evaluateSourceReference({
 			excerpt: excerpt(),
 			meta: meta({ versionHash: "b".repeat(64) }),
@@ -193,9 +220,11 @@ describe("source reference evaluation", () => {
 		});
 		assert.equal(result.status, "version_changed");
 		assert.equal(result.readability, "version_changed");
-		assert.equal(result.canReadLocally, false);
+		assert.equal(result.canReadLocally, true);
 		assert.equal(result.canUseTutor, false);
 		assert.equal(result.match, null);
+		assert.match(result.message, /current version/i);
+		assert.match(result.message, /no highlight/i);
 	});
 
 	it("distinguishes revoked tutor access from unreadable files while local reading stays possible", () => {
@@ -253,6 +282,9 @@ describe("source reference evaluation", () => {
 		assert.equal(revoked.canUseTutor, false);
 		const changed = evaluateSourceMeta({ excerpt: excerpt(), meta: meta({ versionHash: "c".repeat(64) }), access: { mode: "all", allowedIds: [] } });
 		assert.equal(changed.status, "version_changed");
+		assert.equal(changed.canReadLocally, true);
+		assert.equal(changed.canUseTutor, false);
+		assert.match(changed.message, /current version/i);
 		const missing = evaluateSourceMeta({ excerpt: excerpt(), meta: null, access: { mode: "all", allowedIds: [] } });
 		assert.equal(missing.status, "unreadable");
 	});

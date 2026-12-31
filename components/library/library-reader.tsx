@@ -38,6 +38,7 @@ function sessionStatusText(status: string | undefined): string {
 		case "unread": return "Not yet read by the tutor in this session.";
 		case "revoked": return "Tutor access revoked — this file is not shared with this session.";
 		case "unreadable": return "Unreadable — the file is missing or cannot be read.";
+		case "error": return "This file could not be checked for this session. Local reading still works.";
 		default: return "Checking this session…";
 	}
 }
@@ -52,7 +53,7 @@ export function LibraryReaderPanel({ entry, entries, onClose }: {
 	const [detail, setDetail] = useState<ChatDetailLike | null>(null);
 	const [detailLoading, setDetailLoading] = useState(false);
 	const [chatError, setChatError] = useState("");
-	const { meta } = useSourceMeta("library_file", entry.id, true);
+	const { loading: metaLoading, meta, error: metaError } = useSourceMeta("library_file", entry.id, true);
 	const ancestors = useMemo(() => ancestorIdsFor(entry, entries), [entry, entries]);
 
 	useEffect(() => {
@@ -103,11 +104,13 @@ export function LibraryReaderPanel({ entry, entries, onClose }: {
 	const allowed = Boolean(meta?.status === "ok" && isLibrarySourceAllowed(access, meta.libraryAncestorIds ?? ancestors));
 	const status = !selectedChatId
 		? undefined
-		: detailLoading || !detail || !meta
+		: detailLoading || !detail || metaLoading
 			? undefined
-			: meta.status !== "ok"
-				? "unreadable"
-				: sourceAvailabilityStatus({ readable: true, allowed, hasReadExcerpt: receipts.length > 0 });
+			: metaError || !meta
+				? "error"
+				: meta.status !== "ok"
+					? "unreadable"
+					: sourceAvailabilityStatus({ readable: true, allowed, hasReadExcerpt: receipts.length > 0 });
 
 	const sessionPanel = (
 		<div className="space-y-2" data-testid="library-reader-session">

@@ -11,7 +11,7 @@ process.env.LH_DATA_DIR = tempDir;
 process.env.LH_AUTH_FILE = path.join(tempDir, "auth.json");
 
 const { createGoalMaterialTools } = await import("../src/server/goal-material-tools.ts");
-const { collectSourceExcerptsFromMessages, serializeSourceReference } = await import("../src/core/source-references.ts");
+const { collectSourceExcerptsFromMessages, evaluateSourceReference, serializeSourceReference } = await import("../src/core/source-references.ts");
 type SourceExcerpt = import("../src/core/source-references.ts").SourceExcerpt;
 type AgentTool = { execute: (id: string, input: Record<string, unknown>, signal?: AbortSignal) => Promise<{ content: unknown[]; details: unknown }> };
 
@@ -94,6 +94,58 @@ describe("D02: read_material_pages creates receipts only for the excerpt actuall
 		assert.equal(receipt.versionHash, createHash("sha256").update(bytes).digest("hex"));
 		assert.ok(!receipt.text.includes("TAIL-SECRET"));
 		assert.ok(textOf(result).includes(serializeSourceReference(receipt.id)));
+	});
+
+	it("records an image receipt without inventing a page number", async () => {
+		const png = Buffer.from(
+			"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=",
+			"base64",
+		);
+		const tools = createGoalMaterialTools([{
+			sourceKind: "library_file",
+			sourceId: "lib_f_imagereader01",
+			displayName: "library://notes/scan.png",
+			mimeType: "image/png",
+			bytes: png,
+		}], { supportsVision: true });
+		const result = await (tools.read_material_pages as AgentTool).execute("tc_read_image", { source: "lib_f_imagereader01" });
+		const details = result.details as { ok?: boolean; sourceExcerpts?: SourceExcerpt[] };
+		assert.equal(details.ok, true);
+		const receipt = details.sourceExcerpts?.[0];
+		assert.ok(receipt, "image read returns a receipt");
+		assert.equal(receipt.unit, "image");
+		assert.equal(receipt.visual, true);
+		assert.equal(receipt.page, undefined);
+		assert.equal("page" in receipt, false, "images have no page number");
+		assert.equal(receipt.text, "");
+		assert.ok(textOf(result).includes(serializeSourceReference(receipt.id)));
+
+		const versionHash = createHash("sha256").update(png).digest("hex");
+		const imageSnapshot = {
+			version: 1 as const,
+			status: "ok" as const,
+			sourceKind: "library_file" as const,
+			sourceId: "lib_f_imagereader01",
+			displayName: "library://notes/scan.png",
+			name: "scan.png",
+			mimeType: "image/png",
+			versionHash,
+			unitKind: "images" as const,
+			unitsTotal: 1,
+			visual: true,
+			text: "",
+			pages: [{ page: 1, text: "", classification: "image", visual: true }],
+			warnings: [],
+		};
+		const resolved = evaluateSourceReference({
+			excerpt: receipt,
+			meta: imageSnapshot,
+			snapshot: imageSnapshot,
+			access: { mode: "all", allowedIds: [] },
+		});
+		assert.equal(resolved.status, "ready");
+		assert.equal(resolved.match?.status, "exact");
+		assert.equal(resolved.match && "page" in resolved.match, false);
 	});
 
 	it("does not create receipts or links for search results or failed reads", async () => {

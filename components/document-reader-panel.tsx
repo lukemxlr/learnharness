@@ -7,6 +7,7 @@ import {
 	isLibrarySourceAllowed,
 	shortSourceName,
 	sourceAvailabilityStatus,
+	sourceExcerptPageLabel,
 	sourceNoteKey,
 	sourcePageLabel,
 	sourceRoleLabel,
@@ -17,7 +18,15 @@ import {
 	type SourceKind,
 } from "@/src/core";
 import { cn } from "@/lib/utils";
-import { copySourceText, useSourceSnapshot } from "./source-references";
+import {
+	copySourceText,
+	sourcePageImageUrl,
+	useFreshSourceAccess,
+	useSourceSnapshot,
+	type AccessRefreshResult,
+	type OpenSideQuestionArgs,
+	type SourceActionSource,
+} from "./source-references";
 
 export interface DocumentReaderPanelProps {
 	sourceKind: SourceKind;
@@ -30,11 +39,11 @@ export interface DocumentReaderPanelProps {
 	mode?: "session" | "library";
 	sessionPanel?: ReactNode;
 	onBackToStatement?: () => void;
-	onAskTutor?: (prompt: string) => void;
-	onAskSideQuestion?: (args: { text: string; messageId?: string }) => boolean;
+	onAskTutor?: (prompt: string, source: SourceActionSource) => void | boolean | Promise<void | boolean>;
+	onAskSideQuestion?: (args: OpenSideQuestionArgs) => boolean | Promise<boolean>;
 	onClose?: () => void;
 	onTitleChange?: (displayName: string) => void;
-	refreshAccess?: () => Promise<SessionLibraryAccess | undefined>;
+	refreshAccess?: () => Promise<AccessRefreshResult>;
 }
 
 function quoteLines(text: string): string {
@@ -78,13 +87,12 @@ export function DocumentReaderPanel({
 	onTitleChange,
 	refreshAccess,
 }: DocumentReaderPanelProps) {
-	const { loading, document } = useSourceSnapshot(sourceKind, sourceId);
-	useEffect(() => {
-		void refreshAccess?.().catch(() => undefined);
-	}, [refreshAccess]);
+	const { loading, document, error: documentError } = useSourceSnapshot(sourceKind, sourceId);
+	const accessState = useFreshSourceAccess(access, refreshAccess, `${sourceKind}:${sourceId}:${excerpt?.id ?? ""}`);
+	const effectiveAccess = accessState.effectiveAccess;
 	const unavailable: SourceDocumentUnavailable | null = document && document.status !== "ok"
 		? document
-		: document === null && !loading
+		: (document === null && !loading) || documentError
 			? { version: 1, status: "unreadable", sourceKind, sourceId, reason: "The document could not be loaded." }
 			: null;
 	const snapshot: SourceDocumentSnapshot | null = document && document.status === "ok" ? document : null;
@@ -93,14 +101,15 @@ export function DocumentReaderPanel({
 			excerpt,
 			meta: document,
 			snapshot,
-			access,
+			access: effectiveAccess,
 			sessionContext,
 		}) : null),
-		[excerpt, document, snapshot, access, sessionContext],
+		[excerpt, document, snapshot, effectiveAccess, sessionContext],
 	);
 	const readable = Boolean(snapshot);
-	const allowed = !sessionContext || sourceKind === "attachment" || isLibrarySourceAllowed(access, snapshot?.libraryAncestorIds);
-	const availability = loading
+	const allowed = !sessionContext || sourceKind === "attachment" || isLibrarySourceAllowed(effectiveAccess, snapshot?.libraryAncestorIds);
+	const statusLoading = loading || accessState.loading;
+	const availability = statusLoading
 		? "loading"
 		: excerpt
 			? resolution?.status ?? "ready"
@@ -114,11 +123,15 @@ export function DocumentReaderPanel({
 	useEffect(() => {
 		if (snapshot?.displayName) onTitleChange?.(snapshot.displayName);
 	}, [snapshot?.displayName, onTitleChange]);
-	const pageLabel = excerpt ? sourcePageLabel(excerpt.page) : null;
-	const notice = !loading && resolution && resolution.status !== "ready" ? resolution.message : null;
-	const showDocument = readable && (!excerpt || resolution?.readability === "ok");
+	const pageLabel = excerpt ? sourceExcerptPageLabel(excerpt) : null;
+	const notice = !statusLoading
+		? accessState.failed
+			? "Tutor access could not be checked for this session. You can still read locally."
+			: resolution && resolution.status !== "ready" ? resolution.message : null
+		: null;
+	const showDocument = readable && (!excerpt || resolution?.canReadLocally);
 	const highlight = resolution?.match?.status === "exact" ? resolution.match : null;
-	const canUseTutor = Boolean(onAskTutor || onAskSideQuestion) && !loading && readable
+	const canUseTutor = Boolean(onAskTutor || onAskSideQuestion) && !loading && !accessState.loading && !accessState.failed && readable
 		&& (excerpt ? Boolean(resolution?.canUseTutor) : Boolean(allowed));
 
 	const rootRef = useRef<HTMLDivElement>(null);
@@ -166,6 +179,8 @@ export function DocumentReaderPanel({
 
 	useEffect(() => {
 		setSelection("");
+		setSelectionFeedback("");
+		setActionPending(false);
 	}, [sourceKind, sourceId, excerpt?.id]);
 
 	useEffect(() => {
@@ -208,19 +223,47 @@ export function DocumentReaderPanel({
 		if (!selection) return;
 		if (await copySourceText(selection)) setSelectionFeedback("Copied");
 	};
-	const askTutorAboutSelection = () => {
-		if (!selection || !canUseTutor || !onAskTutor) return;
+	const [actionPending, setActionPending] = useState(false);
+	const actionVersionHash = excerpt?.versionHash ?? snapshot?.versionHash;
+	const actionSource: SourceActionSource = { sourceKind, sourceId, ...(actionVersionHash ? { versionHash: actionVersionHash } : {}) };
+	const askTutorAboutSelection = async () => {
+		if (!selection || !canUseTutor || !onAskTutor || actionPending) return;
 		const label = `${shortSourceName(displayName)}${pageLabel ? ` (${pageLabel})` : ""}`;
-		onAskTutor(`Explain this passage from ${label}:\n\n${quoteLines(selection)}`);
-		setSelectionFeedback("Added to your input");
+		setActionPending(true);
+		try {
+			const accepted = await onAskTutor(`Explain this passage from ${label}:\n\n${quoteLines(selection)}`, actionSource);
+			if (accepted === false) {
+				setSelectionFeedback("Tutor access is not available for this source.");
+				void accessState.recheck();
+			} else {
+				setSelectionFeedback("Added to your input");
+			}
+		} catch {
+			setSelectionFeedback("Tutor access could not be checked.");
+			void accessState.recheck();
+		} finally {
+			setActionPending(false);
+		}
 	};
-	const askSideAboutSelection = () => {
-		if (!selection || !canUseTutor || !onAskSideQuestion) return;
-		const opened = onAskSideQuestion({ text: selection, messageId: statementMessageId });
-		setSelectionFeedback(opened ? "Opened side question" : "Side questions are not available yet.");
+	const askSideAboutSelection = async () => {
+		if (!selection || !canUseTutor || !onAskSideQuestion || actionPending) return;
+		setActionPending(true);
+		try {
+			const opened = await onAskSideQuestion({ text: selection, messageId: statementMessageId, ...actionSource });
+			if (opened) setSelectionFeedback("Opened side question");
+			else {
+				setSelectionFeedback("Tutor access is not available for this source.");
+				void accessState.recheck();
+			}
+		} catch {
+			setSelectionFeedback("Tutor access could not be checked.");
+			void accessState.recheck();
+		} finally {
+			setActionPending(false);
+		}
 	};
 
-	const statusText = loading
+	const statusText = statusLoading
 		? "Loading document…"
 		: excerpt
 			? (resolution?.status === "ready" ? "Source verified" : resolution?.status === "revoked" ? "Tutor access revoked" : resolution?.status === "version_changed" ? "Version changed" : resolution?.status === "unreadable" ? "Unreadable" : resolution?.status === "ambiguous" ? "Passage ambiguous" : "Passage not found")
@@ -296,7 +339,7 @@ export function DocumentReaderPanel({
 					{excerpt.text ? (
 						<blockquote className="max-h-32 overflow-auto whitespace-pre-wrap border-l-2 border-muted-foreground/30 pl-2 text-xs">{excerpt.text}</blockquote>
 					) : (
-						<p className="text-xs text-muted-foreground">Visual source ({pageLabel ?? "no text excerpt"}).</p>
+						<p className="text-xs text-muted-foreground">Visual source ({pageLabel ?? "no page number"}).</p>
 					)}
 				</div>
 			) : null}
@@ -338,12 +381,12 @@ export function DocumentReaderPanel({
 								Add to notes
 							</button>
 							{canUseTutor && onAskTutor ? (
-								<button type="button" data-testid="source-selection-ask-tutor" onClick={askTutorAboutSelection} className="inline-flex min-h-8 items-center rounded px-2 py-1 font-medium hover:bg-accent">
+								<button type="button" data-testid="source-selection-ask-tutor" disabled={actionPending} onClick={() => void askTutorAboutSelection()} className="inline-flex min-h-8 items-center rounded px-2 py-1 font-medium hover:bg-accent disabled:opacity-50">
 									Ask tutor
 								</button>
 							) : null}
 							{canUseTutor && onAskSideQuestion ? (
-								<button type="button" data-testid="source-selection-side-question" onClick={askSideAboutSelection} className="inline-flex min-h-8 items-center gap-1 rounded px-2 py-1 hover:bg-accent">
+								<button type="button" data-testid="source-selection-side-question" disabled={actionPending} onClick={() => void askSideAboutSelection()} className="inline-flex min-h-8 items-center gap-1 rounded px-2 py-1 hover:bg-accent disabled:opacity-50">
 									<MessageCircleQuestionIcon aria-hidden="true" className="size-3.5" />Side question
 								</button>
 							) : null}
@@ -362,10 +405,10 @@ export function DocumentReaderPanel({
 							snapshot!.visual && !snapshot!.pages.some((page) => page.text) && snapshot!.contentUrl ? (
 								<div className="space-y-2">
 									{/* eslint-disable-next-line @next/next/no-img-element */}
-									<img src={snapshot!.contentUrl} alt={name} className="max-h-[60vh] w-auto max-w-full rounded border object-contain" />
+									<img data-testid="source-document-image" src={snapshot!.contentUrl} alt={name} className="max-h-[60vh] w-auto max-w-full rounded border object-contain" />
 									{highlight?.visual ? (
-										<p data-testid="source-highlight" data-visual="true" data-page={highlight.page} className="rounded border border-primary/40 bg-primary/10 px-2 py-1 text-xs">
-											{sourcePageLabel(highlight.page) ?? "Visual source"}
+										<p data-testid="source-highlight" data-visual="true" className="rounded border border-primary/40 bg-primary/10 px-2 py-1 text-xs">
+											{sourcePageLabel(highlight.page) ?? "Visual source (no page number)"}
 										</p>
 									) : null}
 								</div>
@@ -373,12 +416,29 @@ export function DocumentReaderPanel({
 								<div className="space-y-4">
 									{snapshot!.pages.map((page) => {
 										const isTarget = highlight?.page === page.page;
+										const visualTarget = isTarget && highlight?.visual === true;
+										const isVisualPage = snapshot!.mimeType === "application/pdf" && page.visual === true;
 										return (
 											<section key={page.page} data-testid="source-page" data-page={page.page} aria-label={`Page ${page.page}`} className="space-y-1">
 												<div className="flex items-center justify-between gap-2 border-b pb-1 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
 													<span>Page {page.page}</span>
 													{page.classification && page.classification !== "text" ? <span>{page.classification.replaceAll("_", " ")}</span> : null}
 												</div>
+												{isVisualPage ? (
+													<div
+														data-testid="source-page-image"
+														data-page={page.page}
+														className={cn("relative overflow-hidden rounded border", visualTarget && "border-primary ring-2 ring-primary/40")}
+													>
+														{/* eslint-disable-next-line @next/next/no-img-element */}
+														<img
+															src={sourcePageImageUrl(sourceKind, sourceId, page.page)}
+															alt={`${name} — Page ${page.page}`}
+															loading="lazy"
+															className="h-auto w-full object-contain"
+														/>
+													</div>
+												) : null}
 												{page.text ? (
 													<div className="whitespace-pre-wrap [overflow-wrap:anywhere]">
 														<HighlightedText
@@ -387,13 +447,14 @@ export function DocumentReaderPanel({
 															end={isTarget && highlight?.status === "exact" && !highlight.visual ? highlight.end : undefined}
 														/>
 													</div>
-												) : isTarget && highlight?.visual ? (
+												) : null}
+												{visualTarget ? (
 													<div data-testid="source-highlight" data-visual="true" data-page={page.page} className="rounded border border-primary/40 bg-primary/10 px-2 py-1 text-xs">
-														{pageLabel ?? `Page ${page.page}`} — visual source
+														Page {page.page} — highlighted visual source
 													</div>
-												) : (
+												) : !page.text && !isVisualPage ? (
 													<p className="text-xs italic text-muted-foreground">{page.visual ? "No text layer on this page." : "This page is empty."}</p>
-												)}
+												) : null}
 											</section>
 										);
 									})}

@@ -38,6 +38,7 @@ import {
 import { mdComponents } from "@/components/md-blocks";
 import { repairMathForDisplay, transformMathDelimiters } from "@/src/core";
 import { rehypeGluePunctuation } from "@/components/md-nobreak";
+import { rehypeSourceReferences } from "@/components/source-references";
 
 export type MessageProps = HTMLAttributes<HTMLDivElement> & {
   from: LhViewMessage["role"];
@@ -385,12 +386,13 @@ export const streamdownRehypePlugins = [
       ...sanitizeOptions,
       protocols: {
         ...sanitizeProtocols,
-        href: Array.from(new Set([...(sanitizeProtocols.href ?? []), "lh-source", "lh-citation"])),
+        href: Array.from(new Set([...(sanitizeProtocols.href ?? []), "lh-source"])),
       },
     }],
     harden: [hardenPlugin, { ...hardenOptions, allowedImagePrefixes: [] }],
   }),
   rehypeGluePunctuation,
+  rehypeSourceReferences,
 ] as NonNullable<StreamdownProps["rehypePlugins"]>;
 
 export const MessageResponse = memo(

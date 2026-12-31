@@ -77,8 +77,9 @@ export interface SourceDocumentMetaOk {
 	name: string;
 	mimeType: string;
 	versionHash: string;
-	unitKind: "pages" | "slides" | "sheets" | "chapters" | "lines" | "cells" | "images";
-	unitsTotal: number;
+	/** Document shape; meta-only probes may omit counts when extraction is deferred. */
+	unitKind?: "pages" | "slides" | "sheets" | "chapters" | "lines" | "cells" | "images";
+	unitsTotal?: number;
 	visual?: boolean;
 	libraryAncestorIds?: string[];
 	contentUrl?: string;
@@ -96,6 +97,8 @@ export interface SourceDocumentUnavailable {
 export type SourceDocumentMeta = SourceDocumentMetaOk | SourceDocumentUnavailable;
 
 export interface SourceDocumentSnapshot extends SourceDocumentMetaOk {
+	unitKind: NonNullable<SourceDocumentMetaOk["unitKind"]>;
+	unitsTotal: number;
 	text: string;
 	pages?: SourcePage[];
 	warnings: string[];
@@ -272,10 +275,17 @@ export function findExcerptHighlight(
 	document: Pick<SourceDocumentSnapshot, "text" | "pages" | "visual">,
 	excerpt: SourceExcerpt,
 ): ExcerptMatch {
-	if (excerpt.unit === "image" || excerpt.visual === true) {
-		const pageNo = excerpt.page ?? 1;
+	if (excerpt.unit === "image") {
+		const hasImage = document.visual === true || Boolean(document.pages?.some((candidate) => candidate.visual));
+		return hasImage
+			? { status: "exact", start: 0, end: 0, text: "", visual: true }
+			: { status: "not_found" };
+	}
+	if (excerpt.visual === true) {
+		const pageNo = excerpt.page;
+		if (pageNo === undefined) return { status: "not_found" };
 		const page = document.pages?.find((candidate) => candidate.page === pageNo);
-		if (page || document.visual) return { status: "exact", page: pageNo, start: 0, end: 0, text: "", visual: true };
+		if (page) return { status: "exact", page: pageNo, start: 0, end: 0, text: "", visual: true };
 		return { status: "not_found" };
 	}
 	if (excerpt.unit === "page") {
@@ -298,7 +308,7 @@ const MESSAGES: Record<SourceResolutionStatus, string> = {
 	ready: "Source passage verified.",
 	revoked: "Tutor access to this source was revoked for this session. You can still read it locally.",
 	unreadable: "This source cannot be read. The file is missing, unreadable, or no longer available.",
-	version_changed: "This file changed since the passage was read. No highlight is shown in the newer version.",
+	version_changed: "This file changed since the passage was read. You can open the current version, but no highlight is shown.",
 	ambiguous: "This passage occurs more than once here, so it is not highlighted.",
 	not_found: "This passage was not found in the current version, so it is not highlighted.",
 };
@@ -343,7 +353,7 @@ export function evaluateSourceMeta(input: {
 			readability: "version_changed",
 			match: null,
 			status: "version_changed",
-			canReadLocally: false,
+			canReadLocally: true,
 			canUseTutor: false,
 			message: MESSAGES.version_changed,
 		};
@@ -402,6 +412,11 @@ export function sourceRoleLabel(sourceKind: SourceKind): string {
 
 export function sourcePageLabel(page: number | undefined): string | null {
 	return page ? `Page ${page}` : null;
+}
+
+/** Images have no page, even if an older receipt still carries a synthetic page 1. */
+export function sourceExcerptPageLabel(excerpt: Pick<SourceExcerpt, "unit" | "page">): string | null {
+	return excerpt.unit === "image" ? null : sourcePageLabel(excerpt.page);
 }
 
 export function shortSourceName(displayName: string): string {

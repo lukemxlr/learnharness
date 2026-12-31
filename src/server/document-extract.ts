@@ -31,6 +31,8 @@ export interface ExtractedDocument {
 	unitsTotal: number;
 	/** Extraction stopped before all source content was represented. */
 	partial?: boolean;
+	/** The source itself could not be parsed/decrypted; it is not an empty document. */
+	unreadable?: boolean;
 	text: string;
 	outline: string[];
 	charsTotal: number;
@@ -158,6 +160,7 @@ function extractIpynbDocument(rawJson: string, filename: string): ExtractedDocum
 			format: "ipynb",
 			unitKind: "cells",
 			unitsTotal: 0,
+			unreadable: true,
 			text: "",
 			outline: [],
 			charsTotal: 0,

@@ -386,7 +386,7 @@ export function createGoalMaterialTools(
 						pagesRead: [1],
 						visualsInspected: 1,
 					});
-					const excerpt = excerptFor(loaded, { unit: "image", page: 1, charStart: 0, charEnd: 0, text: "", visual: true });
+					const excerpt = excerptFor(loaded, { unit: "image", charStart: 0, charEnd: 0, text: "", visual: true });
 					return {
 						content: [
 							{ type: "text", text: `Image material: ${loaded.displayName}\nSource link: ${serializeSourceReference(excerpt.id)}` } satisfies TextContent,

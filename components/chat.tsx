@@ -16,7 +16,14 @@ import { usePageSurfaceBoundary, SurfaceRegion } from "./plugin-surfaces";
 import { RightPanelRegion, RightPanelRevealButton } from "./right-panel";
 import { NATIVE_SIDE_PANEL, NATIVE_SIDE_PANEL_IDENTITY, rightPanelOrigin, type RightPanelState } from "./right-panel-state";
 import { DocumentReaderPanel } from "./document-reader-panel";
-import { SourceReferencesContext, type SourceReferencesContextValue, type SourceReaderRequest } from "./source-references";
+import {
+	SourceReferencesContext,
+	type OpenSideQuestionArgs,
+	type SourceActionSource,
+	type SourceReferencesContextValue,
+	type SourceReaderRequest,
+} from "./source-references";
+import { authorizeFreshSourceTutorAccess, createLibraryAccessRefreshRunner } from "./source-access";
 import { useDemoTranscriptRows, useRestoredDemoPanels } from "./demo-transcript";
 import { useNativeFloatingSideThread } from "./native-floating-side-thread";
 import { useSessionPlanOpening } from "./session-plan-opening";
@@ -2066,19 +2073,21 @@ export function Chat({
 	const libraryAccessRef = useRef(libraryAccess);
 	libraryAccessRef.current = libraryAccess;
 	useEffect(() => { setLibraryAccess(initialLibraryAccess); }, [initialLibraryAccess]);
-	const refreshLibraryAccess = useCallback(async () => {
-		try {
-			const response = await fetch(`/api/chats/${encodeURIComponent(chatId)}`, { cache: "no-store" });
-			if (!response.ok) return libraryAccessRef.current;
-			const payload = await response.json() as { settings?: { libraryAccess?: SessionLibraryAccess } };
-			const next = payload.settings?.libraryAccess;
+	const libraryAccessRunner = useMemo(() => createLibraryAccessRefreshRunner({
+		chatId,
+		onAccess: (next) => {
 			libraryAccessRef.current = next;
 			setLibraryAccess(next);
-			return next;
-		} catch {
-			return libraryAccessRef.current;
-		}
-	}, [chatId]);
+		},
+	}), [chatId]);
+	useEffect(() => () => libraryAccessRunner.cancel(), [libraryAccessRunner]);
+	const refreshLibraryAccess = useCallback(() => libraryAccessRunner.refresh(), [libraryAccessRunner]);
+	const checkFreshSourceTutorAccess = useCallback((source: SourceActionSource) => authorizeFreshSourceTutorAccess({
+		sourceKind: source.sourceKind,
+		sourceId: source.sourceId,
+		versionHash: source.versionHash,
+		refreshAccess: refreshLibraryAccess,
+	}), [refreshLibraryAccess]);
 	const sourceExcerpts = useMemo(() => collectSourceExcerptsFromMessages(nativeMessages as never[]), [nativeMessages]);
 	const sourceExcerptMap = useMemo(() => new Map(sourceExcerpts.map((item) => [item.id, item])), [sourceExcerpts]);
 	const [sourceReader, setSourceReader] = useState<SourceReaderRequest | null>(null);
@@ -2090,9 +2099,10 @@ export function Chat({
 	const sourceReaderRequestSerial = useRef(0);
 	const sourceReaderOpen = sourceReader !== null;
 
-	const appendComposerPrompt = useCallback((snippet: string) => {
+	const appendComposerPrompt = useCallback(async (snippet: string, source: SourceActionSource) => {
 		const trimmed = snippet.trim();
-		if (!trimmed) return;
+		if (!trimmed || !source) return false;
+		if (!(await checkFreshSourceTutorAccess(source))) return false;
 		const existing = textRef.current;
 		const next = existing.trim() ? `${existing.replace(/\s+$/, "")}\n\n${trimmed}` : trimmed;
 		applyText(next);
@@ -2101,7 +2111,8 @@ export function Chat({
 			const input = composerInputRef.current;
 			if (input && isInteractionScopeEligible(input, controller, "direct")) input.focus({ preventScroll: true });
 		});
-	}, [applyText, storedDraft, controller]);
+		return true;
+	}, [applyText, storedDraft, controller, checkFreshSourceTutorAccess]);
 
 	const openSourceReader = useCallback((request: SourceReaderRequest) => {
 		const receipt = request.excerptId ? sourceExcerptMap.get(request.excerptId) : undefined;
@@ -2123,9 +2134,14 @@ export function Chat({
 		if (entry) entry.panel.select(entry.id);
 	}, [sourceExcerptMap, refreshLibraryAccess]);
 
-	const openSourceSideQuestion = useCallback((args: { text: string; messageId?: string; anchor?: HTMLElement | null }) => {
+	const openSourceSideQuestion = useCallback(async (args: OpenSideQuestionArgs) => {
 		const text = args.text.trim();
-		if (!text) return false;
+		if (!text || !args.sourceKind || !args.sourceId) return false;
+		if (!(await checkFreshSourceTutorAccess({
+			sourceKind: args.sourceKind,
+			sourceId: args.sourceId,
+			versionHash: args.versionHash,
+		}))) return false;
 		const sourceMessageId = args.messageId ?? sideThread.currentSegmentId ?? undefined;
 		if (!sourceMessageId || !sideSegmentId(nativeMessages, sourceMessageId)) return false;
 		openSideThread({
@@ -2134,7 +2150,7 @@ export function Chat({
 			passage: { text: text.slice(0, 4000), sourceMessageId },
 		});
 		return true;
-	}, [nativeMessages, openSideThread, sideThread.currentSegmentId]);
+	}, [checkFreshSourceTutorAccess, nativeMessages, openSideThread, sideThread.currentSegmentId]);
 
 	const returnToSourceStatement = useCallback(() => {
 		const reader = sourceReaderRef.current;
