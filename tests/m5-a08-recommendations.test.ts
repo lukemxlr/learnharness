@@ -57,6 +57,7 @@ it("keeps the estimate, offers a short warm-up, and selects shared skills only o
 	}]);
 	const due = today();
 	for (const actions of Object.values(due)) {
+		assert.ok(Array.isArray(actions), "Each returned budget must have a recommendation list");
 		assert.equal(actions[0]?.kind, "blind_retest");
 		assert.match(actions[0]!.reason, /Tomorrow/);
 		assert.equal(actions.filter(a => a.competencyIds?.includes(cid)).length, 1);
