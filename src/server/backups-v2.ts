@@ -1403,16 +1403,16 @@ export function stageTransferSnapshot(dataDir: string, stage: string) {
 		if (file.path.startsWith("core-plugin-data/") && /\.(?:[cm]?js|[cm]?ts|jsx|tsx|wasm|node|exe|dll|cmd|bat|ps1|sh)$/i.test(file.path)) {
 			throw new Error("Executable plugin data cannot be transferred");
 		}
-		const digest = copyFileAndHashSha256(file.diskPath, path.join(stage, file.path));
+		const digest = copyFileAndHashSha256(file.diskPath, path.join(/* turbopackIgnore: true */ stage, file.path));
 		if (digest !== hashFileStreamedSha256(file.diskPath)) throw new BackupConflictError("File changed during transfer");
 	}
 	for (const entry of iterateLibraryArchiveDiskEntries(dataDir, false, false, size => {
 		if (size > resolveLibraryQuotaBytes()) throw new Error("Study Library exceeds its storage quota.");
 	})) {
 		if ("bytes" in entry) {
-			fs.mkdirSync(path.join(stage, "library"), { recursive: true });
-			fs.writeFileSync(path.join(stage, LIBRARY_ARCHIVE_CATALOG), entry.bytes, { flag: "wx" });
-		} else if (copyFileAndHashSha256(entry.diskPath, path.join(stage, "library", "files", entry.relPath)) !== entry.expectedSha256) {
+			fs.mkdirSync(path.join(/* turbopackIgnore: true */ stage, "library"), { recursive: true });
+			fs.writeFileSync(path.join(/* turbopackIgnore: true */ stage, LIBRARY_ARCHIVE_CATALOG), entry.bytes, { flag: "wx" });
+		} else if (copyFileAndHashSha256(entry.diskPath, path.join(/* turbopackIgnore: true */ stage, "library", "files", entry.relPath)) !== entry.expectedSha256) {
 			throw new BackupConflictError("Library file changed during transfer");
 		}
 	}
@@ -1455,7 +1455,7 @@ function listBackupSnapshotsInDir(dir: string): BackupSnapshotMeta[] {
 		if (!fs.existsSync(/* turbopackIgnore: true */ archivePath)) continue;
 		try {
 			const parsed = JSON.parse(
-				fs.readFileSync(/* turbopackIgnore: true */ path.join(dir, d.name), "utf8"),
+				fs.readFileSync(/* turbopackIgnore: true */ path.join(/* turbopackIgnore: true */ dir, d.name), "utf8"),
 			) as BackupSnapshotMeta;
 			if (parsed && parsed.id === id && typeof parsed.createdAt === "string") items.push(parsed);
 		} catch {
@@ -1474,8 +1474,8 @@ function pruneOldBackups(dir: string, keepId: string, automaticKeep?: number): v
 		// Never remove the newly published archive, even after a clock rollback.
 		for (const item of metas.filter(m => m.id !== keepId).slice(automaticKeep - 1)) {
 			if (!item.id.startsWith(item.reason + "_")) continue;
-			fs.rmSync(/* turbopackIgnore: true */ path.join(dir, item.id + ".tar.gz"), { force: true });
-			fs.rmSync(/* turbopackIgnore: true */ path.join(dir, item.id + ".meta.json"), { force: true });
+			fs.rmSync(/* turbopackIgnore: true */ path.join(/* turbopackIgnore: true */ dir, item.id + ".tar.gz"), { force: true });
+			fs.rmSync(/* turbopackIgnore: true */ path.join(/* turbopackIgnore: true */ dir, item.id + ".meta.json"), { force: true });
 		}
 		return;
 	}
@@ -1490,8 +1490,8 @@ function pruneOldBackups(dir: string, keepId: string, automaticKeep?: number): v
 		if (excess <= 0) break;
 		if (item.id === keepId) continue;
 		try {
-			fs.rmSync(/* turbopackIgnore: true */ path.join(dir, `${item.id}.tar.gz`), { force: true });
-			fs.rmSync(/* turbopackIgnore: true */ path.join(dir, `${item.id}.meta.json`), { force: true });
+			fs.rmSync(/* turbopackIgnore: true */ path.join(/* turbopackIgnore: true */ dir, `${item.id}.tar.gz`), { force: true });
+			fs.rmSync(/* turbopackIgnore: true */ path.join(/* turbopackIgnore: true */ dir, `${item.id}.meta.json`), { force: true });
 			excess--;
 		} catch {
 			/* best-effort prune */
@@ -1505,7 +1505,6 @@ function pruneOldBackups(dir: string, keepId: string, automaticKeep?: number): v
  * Excludes all secrets, WAL/SHM/journal sidecars, derived search indexes, and legacy v0.8 JSON dirs.
  */
 export function createBackupSnapshotV2(options: {
-	automaticKeep?: number;
 	dataDir?: string;
 	reason: BackupReason;
 	label?: string;
@@ -1747,8 +1746,8 @@ export function createBackupSnapshotV2(options: {
 			fs.rmSync(/* turbopackIgnore: true */ archivePath, { force: true });
 			throw err;
 		}
-		const automatic = options.reason === "scheduled" || options.reason === "pre-update";
-		pruneOldBackups(dir, id, automatic ? (options.automaticKeep ?? 7) : undefined);
+		// Defer automatic rotation until a replace preview has verified the full archive.
+		if (options.reason !== "scheduled" && options.reason !== "pre-update") pruneOldBackups(dir, id);
 		return meta;
 	} finally {
 		removeFileQuietly(tmpDbSnapshot);
@@ -1762,7 +1761,6 @@ export function createBackupSnapshotV2(options: {
  * so in-process multi-step writes finish cleanly before the consistent snapshot boundary.
  */
 export async function createBackupSnapshotV2Async(options: {
-	automaticKeep?: number;
 	dataDir?: string;
 	reason: BackupReason;
 	label?: string;
@@ -3892,8 +3890,8 @@ function prepareMergedFilesInStaging(opts: {
 				graphChanged = true;
 			}
 		}
-		if (graphChanged && !fs.existsSync(/* turbopackIgnore: true */ path.join(outGraphDir, "format.json"))) {
-			writeFileAtomicSync(path.join(outGraphDir, "format.json"), `${JSON.stringify({ version: 1 })}\n`, {
+		if (graphChanged && !fs.existsSync(/* turbopackIgnore: true */ path.join(/* turbopackIgnore: true */ outGraphDir, "format.json"))) {
+			writeFileAtomicSync(path.join(/* turbopackIgnore: true */ outGraphDir, "format.json"), `${JSON.stringify({ version: 1 })}\n`, {
 				exclusiveToken,
 			});
 		}
@@ -3962,7 +3960,7 @@ function prepareMergedFilesInStaging(opts: {
 
 	// 5. settings.json (preserve existing server settings; sanitize & create only if absent on server)
 	const incSettings = dataEntries.find((e) => e.path === "settings.json");
-	if (incSettings && !fs.existsSync(/* turbopackIgnore: true */ path.join(targetDir, "settings.json"))) {
+	if (incSettings && !fs.existsSync(/* turbopackIgnore: true */ path.join(/* turbopackIgnore: true */ targetDir, "settings.json"))) {
 		const rawSettingsText = readBoundedUtf8FileSync(incSettings.diskPath, MAX_PROFILE_JSON_BYTES, "settings.json");
 		let parsedSettingsJson: unknown = undefined;
 		let settingsJsonValid = false;
@@ -5108,7 +5106,27 @@ function isMissingArchiveOpenError(err: unknown, expectedArchivePath: string): b
 	return process.platform === "win32" ? actual.toLowerCase() === expected.toLowerCase() : actual === expected;
 }
 
-export async function restoreBackupSnapshotV2Async(options: {
+export async function restoreBackupSnapshotV2Async(options: SnapshotRestoreOptions) {
+	return restoreSnapshot(options);
+}
+
+export async function verifyAndRotateAutomaticBackup(dataDir: string, id: string, keep: number) {
+	if (!Number.isInteger(keep) || keep < 1 || keep > 100 || !/^(scheduled|pre-update)_/.test(id)) {
+		throw new Error("Invalid automatic backup");
+	}
+	let verified = false;
+	try {
+		await restoreSnapshot({ dataDir, id, mode: "replace", dryRun: true }, () => {
+			verified = true;
+			pruneOldBackups(backupsDirFor(dataDir), id, keep);
+		});
+	} catch (error) {
+		if (!verified) await deleteBackupSnapshotV2(id, dataDir).catch(() => false);
+		throw error;
+	}
+}
+
+interface SnapshotRestoreOptions {
 	id: string;
 	mode?: BackupRestoreMode;
 	dryRun?: boolean;
@@ -5117,7 +5135,9 @@ export async function restoreBackupSnapshotV2Async(options: {
 	onAfterDbSwapForTest?: () => void;
 	onBeforeCommitForTest?: () => void;
 	postCommitReload?: () => Promise<void>;
-}): Promise<BackupImportPreview> {
+}
+
+async function restoreSnapshot(options: SnapshotRestoreOptions, onVerified?: () => void): Promise<BackupImportPreview> {
 	const dataDir = path.resolve(/* turbopackIgnore: true */ options.dataDir ?? PATHS.data);
 	const isDryRun = options.dryRun ?? false;
 	if (!isValidBackupId(options.id)) {
@@ -5192,7 +5212,7 @@ export async function restoreBackupSnapshotV2Async(options: {
 						);
 					}
 				};
-				return restoreFromArchiveSourceV2Async({
+				const preview = await restoreFromArchiveSourceV2Async({
 					source: selected.archivePath,
 					targetDir: dataDir,
 					mode: options.mode ?? "replace",
@@ -5211,6 +5231,12 @@ export async function restoreBackupSnapshotV2Async(options: {
 					}
 					throw err;
 				});
+				if (onVerified) {
+					assertProfileWritable(dataDir);
+					verifySelectedBackupUnchanged();
+					onVerified();
+				}
+				return preview;
 			},
 			dataDir,
 		);

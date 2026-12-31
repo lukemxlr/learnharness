@@ -5,7 +5,7 @@ import type { BackupPlan, BackupFrequency } from "../core/contracts/backups.ts";
 import { writeFileAtomicSync } from "../store/atomic-write.ts";
 import { assertProfileWritable } from "../store/sqlite/profile-lock.ts";
 import { BACKUPS_SUBDIR } from "./backup-recovery-v2.ts";
-import { createBackupSnapshotV2Async } from "./backups-v2.ts";
+import { createBackupSnapshotV2Async, verifyAndRotateAutomaticBackup } from "./backups-v2.ts";
 
 // Profile-local policy lives beside the archives, outside the restored payload.
 const file = (dir: string) => path.join(/* turbopackIgnore: true */ dir, BACKUPS_SUBDIR, "schedule.json");
@@ -92,6 +92,7 @@ export function saveBackupPlan(raw: unknown, dir = PATHS.data, now = new Date())
 			keep,
 			includeLibrary,
 			last: previous.last,
+			error: previous.error,
 			updateError: previous.updateError,
 			next:
 				frequency === previous.frequency && fs.existsSync(/* turbopackIgnore: true */ file(dir))
@@ -116,9 +117,9 @@ export function runBackupPlan(trigger: "timer" | "retry" | "pre-update", dir = P
 				dataDir: dir,
 				now,
 				reason: update ? "pre-update" : "scheduled",
-				automaticKeep: plan.keep,
 				includeLibrary: plan.includeLibrary,
 			});
+			await verifyAndRotateAutomaticBackup(dir, result.id, plan.keep);
 			if (update) delete plan.updateError;
 			else {
 				plan.last = result.createdAt;

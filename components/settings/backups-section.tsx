@@ -51,7 +51,7 @@ export function BackupsAndMigrationSection() {
 	const [busy, setBusy] = useState<string | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const [notice, setNotice] = useState<string | null>(null);
-	const [includeLibrary, setIncludeLibrary] = useState(false);
+	const [includeLibrary, setIncludeLibrary] = useState(true);
 
 	// File restore state
 	const fileInputRef = useRef<HTMLInputElement | null>(null);

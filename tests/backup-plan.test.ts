@@ -62,7 +62,6 @@ test("C07 skips first day, catches up once, preserves manual/safety copies and l
 		createBackupSnapshotV2Async({
 			dataDir: dir,
 			reason: "scheduled",
-			automaticKeep: 1,
 			onAfterDbSnapshotForTest() {
 				throw new Error("cancelled");
 			},
@@ -70,6 +69,23 @@ test("C07 skips first day, catches up once, preserves manual/safety copies and l
 		/cancelled/,
 	);
 	assert.deepEqual(ids(), expected);
+	// Export accepts larger files than the restore settings parser. Never rotate on such an archive.
+	const settings = join(dir, "settings.json");
+	const original = fs.existsSync(settings) ? fs.readFileSync(settings) : null;
+	try {
+		fs.writeFileSync(settings, JSON.stringify({ version: 1, pad: "x".repeat(16 * 1024 * 1024) }));
+		await assert.rejects(runBackupPlan("pre-update", dir), /settings.json/);
+		assert.ok(backupPlan(dir).updateError);
+		await assert.rejects(runBackupPlan("retry", dir), /settings.json/);
+		const failure = backupPlan(dir).error;
+		assert.ok(failure);
+		await saveBackupPlan({ frequency: "off", keep: 2, includeLibrary: true }, dir);
+		assert.equal(backupPlan(dir).error, failure);
+		assert.deepEqual(ids(), expected);
+	} finally {
+		if (original) fs.writeFileSync(settings, original);
+		else fs.unlinkSync(settings);
+	}
 	const preview = await restoreBackupSnapshotV2Async({ id: update.id, dataDir: dir, mode: "replace", dryRun: true });
 	assert.ok(preview.dryRun);
 	assert.deepEqual(ids(), expected);

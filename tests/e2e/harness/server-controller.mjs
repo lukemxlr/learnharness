@@ -405,7 +405,7 @@ export class ServerController {
 		const child = spawn(this.node26Bin, [serverJs], {
 			cwd: this.standaloneDir,
 			env,
-			stdio: windows ? ["ignore", "pipe", "pipe", "ipc"] : ["ignore", "pipe", "pipe"],
+			stdio: windows || options.ipc ? ["ignore", "pipe", "pipe", "ipc"] : ["ignore", "pipe", "pipe"],
 		});
 		this.process = child;
 		child.stdout.on("data", (d) => this._appendLog(`[stdout] ${d.toString("utf8").trimEnd()}`));

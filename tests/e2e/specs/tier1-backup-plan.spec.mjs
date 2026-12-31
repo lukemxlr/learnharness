@@ -12,15 +12,17 @@ test("C07: scheduled archive, missed startup, retention and update backup IPC", 
 		const inventory = async () => await (await page.request.get(url + "/api/backups")).json();
 		await page.goto(url + "/settings?target=general.backup-plan");
 		const plan = page.getByTestId("row-backup-plan");
-		await expect(plan.getByLabel("Schedule", { exact: true })).toHaveValue("daily");
+		const frequency = plan.getByRole("combobox", { name: "Schedule" });
+		await expect(frequency).toHaveValue("daily");
 		await expect(plan.getByLabel("Keep automatic archives")).toHaveValue("7");
 		await expect(plan.getByRole("checkbox")).not.toBeChecked();
-		await plan.getByLabel("Schedule", { exact: true }).selectOption("weekly");
+		await expect(page.getByTestId("row-backups").getByRole("checkbox", { name: /Include Study Library/ })).toBeChecked();
+		await frequency.selectOption("weekly");
 		await plan.getByLabel("Keep automatic archives").fill("2");
 		await plan.getByRole("button", { name: "Save schedule" }).click();
 		await expect.poll(async () => (await inventory()).plan.frequency).toBe("weekly");
 		await plan.getByRole("button", { name: "Run saved plan now" }).click();
-		await expect.poll(async () => (await inventory()).backups.length).toBe(1);
+		await expect.poll(async () => (await inventory()).plan.last).toBeTruthy();
 		const first = (await inventory()).backups[0];
 		expect(first.includesLibrary).toBe(false);
 		expect(first.reason).toBe("scheduled");
@@ -30,9 +32,9 @@ test("C07: scheduled archive, missed startup, retention and update backup IPC", 
 		const saved = JSON.parse(readFileSync(path, "utf8"));
 		writeFileSync(path, JSON.stringify({ ...saved, next: "2000-01-01T00:00:00.000Z" }));
 		await stack.ctrl.restart();
-		await expect.poll(async () => (await inventory()).backups.length).toBe(2);
-		expect(Date.parse((await inventory()).plan.next)).toBeGreaterThan(Date.now());
-		await stack.ctrl.restart();
+		await expect.poll(async () => Date.parse((await inventory()).plan.next)).toBeGreaterThan(Date.now());
+		expect((await inventory()).backups).toHaveLength(2);
+		await stack.ctrl.restart({ ipc: true });
 		expect((await inventory()).backups).toHaveLength(2);
 		const child = stack.ctrl.process;
 		const reply = new Promise((resolve) => {
