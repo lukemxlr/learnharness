@@ -83,6 +83,13 @@ export function useCommunityCatalog() {
 function Screenshots({ row }: { row: CommunityCatalogEntry }) {
 	const [show, setShow] = useState(false);
 	if (!row.screenshots.length) return <p>Screenshots unavailable.</p>;
+	if (typeof window !== "undefined" && window.lh?.isRemoteMode) {
+		// The remote renderer permits only same-origin images. Keep that policy intact.
+		return <div className="flex flex-wrap gap-3">{row.screenshots.map((url, i) =>
+			<a key={i} href={url} target="_blank" rel="noopener noreferrer" className="py-3 underline">
+				Open screenshot {i + 1} in browser
+			</a>)}</div>;
+	}
 	return <div>
 		<Button type="button" variant="outline" aria-expanded={show} onClick={() => setShow(!show)}>
 			{show ? "Hide screenshots" : "Load external screenshots"}

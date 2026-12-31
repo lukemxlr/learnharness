@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
 import { rightPanelLayouts } from "../components/right-panel-layout";
-import type { DesktopUIPreferences } from "../components/ui-preferences";
+import { uiPreference, type DesktopUIPreferences } from "../components/ui-preferences";
 import { RIGHT_PANEL_LAYOUT_KEY as key } from "../electron/right-panel-layout-codec.cjs";
 
 const require = createRequire(import.meta.url);
@@ -50,6 +50,22 @@ function start(profile: string, origin: string) {
 	return { read, write, event, document, reads, writes };
 }
 const tick = () => new Promise(resolve => setImmediate(resolve));
+
+test("C10 desktop favorites survive a port change, preserve layouts and reject invalid values", async t => {
+	const { profile } = scratch(t);
+	const first = start(profile, "http://127.0.0.1:41421");
+	const favoriteKey = "lh.plugin-favorites.v1";
+	const favoriteIds = JSON.stringify(["core/flashcards", "owner/geometry/geometry"]);
+	first.write(first.event, key, raw);
+	await uiPreference(first.document, favoriteKey).write(favoriteIds);
+	const next = start(profile, "http://127.0.0.1:41422");
+	assert.equal(await uiPreference(next.document, favoriteKey).read(), favoriteIds);
+	assert.equal(next.read(next.event, key), first.read(first.event, key));
+	for (const invalid of ["{}", "[1]", '["../file"]', JSON.stringify(["x".repeat(300)])]) {
+		assert.throws(() => next.write(next.event, favoriteKey, invalid));
+	}
+	assert.equal(next.read(next.event, favoriteKey), favoriteIds);
+});
 
 test("trusted host preferences restore from the same profile at a different origin; a fresh profile is empty", async t => {
 	const { profile, file } = scratch(t);

@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { Star } from "lucide-react";
+import { uiPreference } from "@/components/ui-preferences";
 
 const key = "lh.plugin-favorites.v1";
 
@@ -9,16 +10,22 @@ export function usePluginFavorites() {
 	const [items, setItems] = useState<string[]>([]);
 	const [temporary, setTemporary] = useState(false);
 	useEffect(() => {
-		try {
-			const stored: unknown = JSON.parse(localStorage.getItem(key) ?? "[]");
-			if (Array.isArray(stored)) setItems(stored.filter(id => typeof id === "string"));
-		} catch { setTemporary(true); }
+		let active = true;
+		async function restore() {
+			try {
+				const raw = await uiPreference(document, key).read();
+				const stored: unknown = JSON.parse(raw ?? "[]");
+				if (active && Array.isArray(stored)) setItems(stored.filter(id => typeof id === "string"));
+			} catch { if (active) setTemporary(true); }
+		}
+		void restore();
+		return () => { active = false; };
 	}, []);
-	function toggle(id: string) {
+	async function toggle(id: string) {
 		const next = items.includes(id) ? items.filter(item => item !== id) : [...items, id];
 		setItems(next);
 		try {
-			localStorage.setItem(key, JSON.stringify(next));
+			await uiPreference(document, key).write(JSON.stringify(next));
 			setTemporary(false);
 		} catch { setTemporary(true); }
 	}

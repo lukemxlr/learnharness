@@ -7,6 +7,15 @@ const { RIGHT_PANEL_LAYOUT_KEY, readViews, writeViews } = require("./right-panel
 
 const MAX_FILE_BYTES = 1024 * 1024;
 const codecs = new Map([
+	["lh.plugin-favorites.v1", raw => {
+		if (typeof raw !== "string" || raw.length > 128 * 1024) throw new Error("Invalid plugin favorites.");
+		const ids = JSON.parse(raw);
+		const valid = /^(?:core|community|[a-zA-Z0-9][a-zA-Z0-9-]{0,38}\/[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,99})\/[a-z0-9]+(?:-[a-z0-9]+)*$/;
+		if (!Array.isArray(ids) || ids.length > 1024 || !ids.every(id => typeof id === "string" && id.length <= 256 && valid.test(id))) {
+			throw new Error("Invalid plugin favorites.");
+		}
+		return JSON.stringify([...new Set(ids)]);
+	}],
 	[RIGHT_PANEL_LAYOUT_KEY, raw => {
 		const views = typeof raw === "string" && readViews(raw);
 		if (!views) throw new Error("Invalid UI preference value.");

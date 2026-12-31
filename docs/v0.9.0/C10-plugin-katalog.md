@@ -21,7 +21,9 @@ Der Feed bleibt bei `schemaVersion: 1`. Ein Eintrag kann zusätzlich folgende Li
 | `declaredAccess` | Bis zu 16 Angaben des Autors mit jeweils maximal 160 Zeichen |
 | `screenshots` | Bis zu sechs HTTPS-Bildadressen mit jeweils maximal 512 Zeichen. PNG, JPEG oder WebP unter `learnharness.ai/screenshots/` oder `raw.githubusercontent.com/<owner>/<repo>/` des angegebenen Repositorys |
 
-Erst „Load external screenshots“ fordert Bilder im Browser an. Der Bildanbieter erhält dabei die Verbindungsdaten. Der Versionsverlauf stammt aus den veröffentlichten Releases im Feed. Die Angaben zum Zugriff sind Selbstauskünfte. Plugins laufen als vertrauenswürdiger lokaler Code mit weitreichendem Datei- und Netzwerkzugriff. Die Plugin-API und die Paketprüfung bleiben unverändert.
+Erst „Load external screenshots“ fordert Bilder im Browser an. Die Desktop-App im Remote-Modus öffnet einzelne Screenshots per Link im Standardbrowser. Der Bildanbieter erhält dabei die Verbindungsdaten. Der Versionsverlauf stammt aus den veröffentlichten Releases im Feed. Die Angaben zum Zugriff sind Selbstauskünfte. Plugins laufen als vertrauenswürdiger lokaler Code mit weitreichendem Datei- und Netzwerkzugriff. Die Plugin-API und die Paketprüfung bleiben unverändert.
+
+Die lokale Desktop-App speichert Favoriten in den App-Einstellungen, sodass sie bei einem Wechsel des lokalen Ports erhalten bleiben. Browser und Remote-Modus verwenden den lokalen Speicher der jeweiligen Serveradresse.
 
 ## Prüfungen
 

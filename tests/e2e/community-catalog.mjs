@@ -155,6 +155,13 @@ for (const [engine, options] of [[chromium, { viewport: { width: 1366, height: 9
 		await press(button("Browse catalog"));
 		await expect(search).toBeVisible();
 		assert.equal(calls, 5);
+		await page.evaluate(() => { window.lh = { isRemoteMode: true }; });
+		await search.fill("Taylor");
+		await press(panel.locator("summary"));
+		const remote = panel.getByRole("link", { name: "Open screenshot 1 in browser" });
+		await expect(remote).toHaveAttribute("href", screenshot);
+		await expect(remote).toHaveAttribute("target", "_blank");
+		await expect(panel.locator("img")).toHaveCount(0);
 		assert.deepEqual(external, []);
 		console.log(engine.name(), page.viewportSize(), "touch", !!options.hasTouch, "OK");
 	} finally { await browser.close(); }
