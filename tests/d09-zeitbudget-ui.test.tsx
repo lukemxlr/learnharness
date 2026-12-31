@@ -432,6 +432,14 @@ it("retries a failed skip with the currently selected custom budget", async () =
 		assert.equal(pending[0]?.url.searchParams.get("budget"), "38");
 		await settle(dom.win, pending, 38);
 		assert.equal(heroTitle(doc), snapshotFor(38).recommendationsByBudget["38"]![0]?.title);
+		assert.ok(doc.querySelector('[data-testid="dashboard-skip-error"]'), "refreshing suggestions cannot acknowledge an unrelated failed skip");
+		await act(async () => click(dom.win, doc.querySelector('[data-testid="budget-25"]')));
+		const kept = heroTitle(doc);
+		await act(async () => click(dom.win, doc.querySelector('[data-testid="dashboard-skip-error"] button')));
+		assert.equal(pending[0]?.url.searchParams.get("budget"), "25");
+		await settle(dom.win, pending);
+		assert.notEqual(heroTitle(doc), kept);
+		assert.equal(doc.querySelector('[data-testid="dashboard-skip-error"]'), null);
 	} finally {
 		globalThis.fetch = originalFetch;
 	}

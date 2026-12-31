@@ -132,10 +132,13 @@ export function DashboardPage({
 			const data = await res.json() as DashboardSnapshot;
 			if (id !== requestId.current) return;
 			setSnapshot(data);
-			if (pending) setSkippedIds(pending);
 			setRefreshError(null);
-			setSkipError(null);
-			setFailedSkipIds(null);
+			// A snapshot refresh alone cannot resolve a failed skip or reset.
+			if (pending) {
+				setSkippedIds(pending);
+				setSkipError(null);
+				setFailedSkipIds(null);
+			}
 		} catch {
 			if (id !== requestId.current) return;
 			if (pending) {
