@@ -207,7 +207,8 @@ describe("D10 DailyGoal dashboard component", () => {
 		const fetchOk = globalThis.fetch;
 		globalThis.fetch = async () => new Response(null, { status: 503 });
 		await act(async () => { handlers.get("goals-changed")?.("{}"); });
-		assert.ok(byTest("daily-goal-error"));
+		assert.equal(byTest("daily-goal-error").closest("details:not([open])") === null, true, "plan error visible without expanding");
+		assert.equal(button("Retry").closest("details:not([open])") === null, true, "retry visible without expanding");
 		globalThis.fetch = fetchOk;
 		await click(button("Retry"));
 		assert.equal(document.querySelector('[data-testid="daily-goal-error"]'), null);
@@ -396,6 +397,7 @@ describe("D10 DailyGoal dashboard component", () => {
 
 		assert.equal(mock.posts.length, 1);
 		const error = byTest("daily-goal-error");
+		assert.equal(error.closest("details:not([open])") === null, true, "dashboard error visible without expanding");
 		assert.equal(error.getAttribute("role"), "alert");
 		assert.match(error.textContent ?? "", /saved.*could not be loaded/i);
 		assert.match(byTest("daily-goal-summary").textContent ?? "", /30 of 60 min/, "stale data is not presented silently");

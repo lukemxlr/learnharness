@@ -368,10 +368,9 @@ export function DailyGoal({ goalId }: { goalId?: string } = {}) {
 	);
 
 	if (goalId) {
-		return (
+		return <>{refreshAlert}
 			<details className="text-sm text-muted-foreground">
 				<summary className="min-h-11 cursor-pointer py-3">Learning time for this plan · {totalMinutes} min</summary>
-				{refreshAlert}
 				<label className="flex items-center gap-2">Day
 					<input type="date" className="min-h-11 rounded-lg border px-2" value={day.selected}
 						onChange={event => selectDay(event.target.value)} />
@@ -380,7 +379,7 @@ export function DailyGoal({ goalId }: { goalId?: string } = {}) {
 					<li className="py-1 break-words" key={entry.id}>{entryLabel(entry)} · {entry.dayMinutes} min</li>
 				))}</ul>
 			</details>
-		);
+		</>;
 	}
 
 	const goalTitles = new Map(snapshot.goals.map((option) => [option.id, option.title]));
@@ -388,7 +387,7 @@ export function DailyGoal({ goalId }: { goalId?: string } = {}) {
 	const goalOptionLabel = (option: DailyGoalSnapshot["goals"][number]) => option.archived ? `${option.title} (archived)` : option.title;
 	const busyNow = busy !== null;
 
-	return (
+	return <>{refreshAlert}
 		<details data-testid="daily-goal" className="rounded-xl border border-border/70 bg-card/70 px-4 space-y-4 open:pb-4 [overflow-wrap:anywhere]">
 			<summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">
 				Daily goal · {day.selected !== day.today && day.selected + " · "}
@@ -558,8 +557,6 @@ export function DailyGoal({ goalId }: { goalId?: string } = {}) {
 					Add correction
 				</Button>
 			</div>
-
-			{refreshAlert}
 
 			{actionError && (
 				<p role="alert" className="text-xs text-muted-foreground">{actionError}</p>
@@ -867,5 +864,5 @@ export function DailyGoal({ goalId }: { goalId?: string } = {}) {
 				<span className="sr-only" role="status">Refreshing learning time…</span>
 			)}
 		</details>
-	);
+	</>;
 }
