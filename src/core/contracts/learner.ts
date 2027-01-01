@@ -243,6 +243,7 @@ export type SessionIntent =
 
 /** Optional learning metadata carried on a ChatRecord when launched from Exams, Memory, or Dashboard. */
 export interface SessionLearningContext {
+	priorKnowledgeCheck?: boolean;
 	contextExclusions?: string[];
 	goalId?: string;
 	roadmapNodeId?: string;

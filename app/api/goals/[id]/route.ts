@@ -137,8 +137,17 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
 		}
 	}
 
+	let selfAssessment: Parameters<typeof updateGoal>[1]["selfAssessment"];
+	if (body.selfAssessment !== undefined) {
+		const { nodeId, level } = (body.selfAssessment ?? {}) as Record<string, unknown>;
+		if (typeof nodeId !== "string" || (level !== null && level !== "new" && level !== "unsure" && level !== "confident")) {
+			return Response.json({ error: "Invalid self-assessment" }, { status: 400 });
+		}
+		selfAssessment = { nodeId, level };
+	}
 	try {
 		const updated = updateGoal(id, {
+			selfAssessment,
 			...(typeof body.title === "string" ? { title: body.title } : {}),
 			...(typeof body.subject === "string" ? { subject: body.subject } : {}),
 			...(typeof body.description === "string" ? { description: body.description } : {}),

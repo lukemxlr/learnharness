@@ -298,7 +298,7 @@ export function ExamWorkspace({
 		[data.goal.nodes, selectedNodeId],
 	);
 
-	async function launchSession(nodeId: string | undefined, mode: TopicLaunchMode, opts?: { fresh?: boolean }) {
+	async function launchSession(nodeId: string | undefined, mode: TopicLaunchMode, opts?: { fresh?: boolean; priorKnowledgeCheck?: boolean }) {
 		setLaunchingNodeId(nodeId ?? "__next");
 		setBanner(null);
 		setBannerRetry(null);
@@ -306,7 +306,7 @@ export function ExamWorkspace({
 			const res = await fetch(`/api/goals/${encodeURIComponent(data.goal.id)}/sessions`, {
 				method: "POST",
 				headers: { "content-type": "application/json" },
-				body: JSON.stringify({ ...(nodeId ? { nodeId } : {}), mode, ...(opts?.fresh ? { fresh: true } : {}) }),
+				body: JSON.stringify({ nodeId, mode, fresh: opts?.fresh, priorKnowledgeCheck: opts?.priorKnowledgeCheck }),
 			});
 			const payload = (await res.json().catch(() => ({}))) as { chatId?: string; openingPrompt?: string; resumed?: boolean; error?: string };
 			if (!res.ok || !payload.chatId) {
@@ -1037,6 +1037,11 @@ export function ExamWorkspace({
 						{/* TAB 2: READINESS & GAPS */}
 						{tab === "preparation" && (
 							<ReadinessPanel
+								diagnosis={{
+									evidence, sessions, cardRecall: data.cardRecall, onSaved: setData,
+									onPlan: () => selectTab("plan"),
+									onCheck: id => void launchSession(id, "blind_retest", { priorKnowledgeCheck: true }),
+								}}
 								goal={data.goal}
 								readiness={data.readiness}
 								nodes={data.goal.nodes}

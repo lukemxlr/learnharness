@@ -8,6 +8,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
 		nodeId?: unknown;
 		mode?: unknown;
 		fresh?: unknown;
+		priorKnowledgeCheck?: unknown;
 		title?: unknown;
 		openingPrompt?: unknown;
 		competencyIds?: unknown;
@@ -21,6 +22,12 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
 			? body.mode
 			: "teach";
 	try {
+		if (body.priorKnowledgeCheck === true) {
+			if (mode !== "blind_retest" || typeof body.nodeId !== "string") {
+				return Response.json({ error: "Select a topic for the check" }, { status: 400 });
+			}
+			return Response.json(launchGoalSession(id, { nodeId: body.nodeId, mode, priorKnowledgeCheck: true }), { status: 201 });
+		}
 		const launched = launchGoalSession(id, {
 			...(typeof body.nodeId === "string" && body.nodeId.trim() ? { nodeId: body.nodeId.trim() } : {}),
 			mode,

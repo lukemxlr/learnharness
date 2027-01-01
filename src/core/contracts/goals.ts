@@ -247,6 +247,7 @@ export interface AdvisoryPivot {
 }
 
 export interface LearningGoal {
+	selfAssessments?: { nodeId: string; level: "new" | "unsure" | "confident"; at: string }[];
 	id: string;
 	kind: GoalKind;
 	title: string;
@@ -336,6 +337,7 @@ export interface ExamReadinessBreakdown {
 }
 
 export interface GoalWithReadiness {
+	cardRecall?: { question: string; rating: number; at: string }[];
 	goal: LearningGoal;
 	readiness: ExamReadinessBreakdown;
 	resumableTopicIds?: string[];

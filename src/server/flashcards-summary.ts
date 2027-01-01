@@ -23,6 +23,7 @@ interface Card {
 }
 
 export interface FlashcardCatalogCard {
+	recall?: { question: string; rating: number; at: string }[];
 	id: string;
 	question: string;
 	answer: string;
@@ -90,7 +91,13 @@ export function readFlashcardCatalog(dataDir: string = PATHS.data): FlashcardCat
 						.filter(Boolean),
 				),
 			];
-			cards.push({ id, question, answer, deckNames });
+			const recall = rawCues.flatMap(cue => {
+				if (!cue || cue.deleted || typeof cue.question !== "string" ||
+					![1, 2, 3, 4].includes(cue.latestRating) || !Number.isFinite(cue.lastReviewedAt) ||
+					Math.abs(cue.lastReviewedAt) > 8.64e15) return [];
+				return [{ question: cue.question, rating: cue.latestRating, at: new Date(cue.lastReviewedAt).toISOString() }];
+			});
+			cards.push({ id, question, answer, deckNames, ...(recall.length ? { recall } : {}) });
 		}
 		cards.sort((a, b) => a.question.localeCompare(b.question) || a.id.localeCompare(b.id));
 		return { readable: complete, cards };
