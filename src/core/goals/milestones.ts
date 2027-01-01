@@ -20,16 +20,31 @@ export function parseMilestones(goal: LearningGoal | null, value: unknown): Mile
 	});
 }
 
+function topicKey(title: string) {
+	return title.trim().toLowerCase().replace(/\s+/g, " ");
+}
+
 export function milestoneProgress(goal: LearningGoal, evidence: EvidenceEntry[], settings?: LearnerMemorySettings,
 	canonicalIdMap?: ReadonlyMap<string, string>) {
 	const canonical = (id: string) => resolveCanonicalCompetencyId(id, canonicalIdMap);
+	const merged = new Set(canonicalIdMap?.values());
 	const gap = resolveLearnerSettings(settings).consolidationMinGapHours;
 	const rows = (goal.milestones ?? []).map(row => {
 		const node = goal.nodes.find(n => n.id === row.nodeId);
 		const competencies = new Set(node?.competencyIds.map(canonical));
-		const history = evidence.filter(e => node && e.goalId === goal.id &&
-			(!e.roadmapNodeId || e.roadmapNodeId === node.id) &&
-			e.competencyIds.some(id => competencies.has(canonical(id))));
+		const history = evidence.filter(e => {
+			if (!node || e.goalId !== goal.id || (e.roadmapNodeId && e.roadmapNodeId !== node.id)) return false;
+			// A merge identifies a skill, not the topic that earned the proof.
+			// Older plans could reuse positional IDs when replacing a topic.
+			return e.competencyIds.some(id => {
+				const skill = canonical(id);
+				if (!competencies.has(skill)) return false;
+				if (!e.roadmapNodeId || (merged.has(skill) && /^node_[1-9]\d*$/.test(node.id))) {
+					return topicKey(e.topic) === topicKey(node.title);
+				}
+				return true;
+			});
+		});
 		const setback = history.filter(isSetbackEvidence).reduce((last,e)=>Math.max(last, Date.parse(e.at)), -Infinity);
 		const proofs = history.filter(e=>Date.parse(e.at) > setback)
 			.filter(row.proof === "recall" ? isIndependentRecallProof : isIndependentUnassistedProof);

@@ -315,8 +315,17 @@ it("E02 preserves an independent proof after a competency merge without creditin
 	const target=goal.nodes[1]!;
 	assert.ok(await mergeCompetencies(node.competencyIds,target.competencyIds[0]!));
 	assert.equal(check().percent,100);
+	const {evidence,canonicalCompetencyIds}=getLearnerMemorySnapshot();
+	const canonical=new Map(Object.entries(canonicalCompetencyIds ?? {}));
+	const current=getGoalWithReadiness(goal.id)!.goal;
+	const proof=evidence.find(e=>e.chatId===chatId)!;
+	const unscoped={...proof,roadmapNodeId:undefined};
+	const recycled={...current,nodes:[{...current.nodes[1]!,id:node.id}]};
+	assert.equal(milestoneProgress(recycled,[proof],undefined,canonical).percent,0);
+	assert.equal(milestoneProgress(current,[unscoped],undefined,canonical).percent,100);
 	await PUT(request({milestones:[{nodeId:target.id,proof:"application",weight:1}]}),{params});
 	assert.equal(check().percent,0);
+	assert.equal(milestoneProgress(getGoalWithReadiness(goal.id)!.goal,[unscoped],undefined,canonical).percent,0);
 });
 
 it("E02 never transfers a milestone to a regenerated positional topic", async () => {
