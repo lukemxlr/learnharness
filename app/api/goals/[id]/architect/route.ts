@@ -1,4 +1,4 @@
-import { ModelsNotConfiguredError, ProviderKeyMissingError, type EffectiveModelSpec } from "@/src/core";
+import { isCoachPreferences, ModelsNotConfiguredError, ProviderKeyMissingError, type EffectiveModelSpec } from "@/src/core";
 import { GoalLinkError, attachMaterialToGoal, getGoalWithReadiness, parseSettingsBody, runGoalArchitect, validateChatSettings } from "@/src/server";
 
 export const dynamic = "force-dynamic";
@@ -88,9 +88,21 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
 			});
 		}
 
+		if (body.action === "coach_preferences") {
+			if (!isCoachPreferences(body.preferences)) return Response.json({ error: "Invalid coach preferences" }, { status: 400 });
+			const { mode, topics } = body.preferences;
+			await runGoalArchitect(id, { type: "coach_preferences", preferences: { mode, topics } });
+			return Response.json(getGoalWithReadiness(id));
+		}
+		if (body.action === "undo_draft" || body.action === "discard_draft") {
+			if (typeof body.revision !== "string") return Response.json({ error: "Missing plan revision" }, { status: 400 });
+			await runGoalArchitect(id, { type: body.action, revision: body.revision });
+			return Response.json(getGoalWithReadiness(id));
+		}
 		if (body.action === "apply_draft") {
 			await runGoalArchitect(id, {
 				type: "apply_draft",
+				revision: typeof body.revision === "string" ? body.revision : undefined,
 				...(body.draft && typeof body.draft === "object" ? { draft: body.draft as never } : {}),
 			});
 			return Response.json(getGoalWithReadiness(id));
@@ -111,6 +123,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
 			return Response.json(err.envelope, { status: 503 });
 		}
 		const message = err instanceof Error ? err.message : "Could not run Study Plan setup";
+		if (message === "Plan changed. Reload before continuing.") return Response.json({ error: message }, { status: 409 });
 		return Response.json({ error: message }, { status: message === "Goal not found." ? 404 : 500 });
 	}
 }

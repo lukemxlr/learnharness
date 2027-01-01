@@ -433,6 +433,7 @@ export function updateGoal(
 		updatedAt: new Date().toISOString(),
 	};
 	if (adoptedProfile === null) delete next.adoptedProfile;
+	delete next.coachUndo;
 
 	if (patch.examDate === null) {
 		delete next.examDate;
@@ -920,7 +921,10 @@ type GoalArchitectAction =
 		model?: ResolvedModelSpec;
 		engine?: PiEngine;
 	}
-	| { type: "apply_draft"; draft?: ScopeCoachDraftPlan };
+	| { type: "coach_preferences"; preferences: NonNullable<LearningGoal["coachPreferences"]> }
+	| { type: "undo_draft"; revision: string }
+	| { type: "discard_draft"; revision: string }
+	| { type: "apply_draft"; draft?: ScopeCoachDraftPlan; revision?: string };
 
 type GoalArchitectResult = {
 	goal: LearningGoal;
@@ -962,9 +966,33 @@ async function runGoalArchitectAction(goalId: string, action: GoalArchitectActio
 	const goal = editableGoal(goalId);
 	const nowIso = new Date().toISOString();
 
+	if (action.type === "coach_preferences" || action.type === "undo_draft" || action.type === "discard_draft") {
+		return enqueueSqliteGoalWork(() => {
+			const fresh = editableGoal(goalId);
+			const updatedAt = new Date(Math.max(Date.now(), Date.parse(fresh.updatedAt) + 1)).toISOString();
+			let updated: LearningGoal;
+			if (action.type === "coach_preferences") {
+				updated = { ...fresh, coachPreferences: action.preferences, updatedAt };
+			} else {
+				if (fresh.updatedAt !== action.revision) throw new Error("Plan changed. Reload before continuing.");
+				if (action.type === "undo_draft") {
+					if (fresh.coachUndo?.appliedAt !== fresh.updatedAt) throw new Error("Plan changed. Reload before continuing.");
+					updated = { ...fresh, ...fresh.coachUndo.previous, coachUndo: undefined, updatedAt };
+				} else {
+					updated = { ...fresh, draftPlan: undefined, updatedAt };
+				}
+			}
+			stores.goalsStore.saveGoal(updated);
+			emitAppDbEvent("goals-changed", { goalId });
+			return { goal: updated };
+		});
+	}
+
 	if (action.type === "apply_draft") {
 		return enqueueSqliteGoalWork(() => {
 			const fresh = editableGoal(goalId);
+			if (action.revision !== undefined && action.revision !== fresh.updatedAt) throw new Error("Plan changed. Reload before continuing.");
+			const appliedAt = new Date(Math.max(Date.now(), Date.parse(fresh.updatedAt) + 1)).toISOString();
 			const draft = action.draft ?? fresh.draftPlan;
 			if (!draft || draft.nodes.length === 0) {
 				throw new Error("No study plan draft to save yet.");
@@ -978,7 +1006,8 @@ async function runGoalArchitectAction(goalId: string, action: GoalArchitectActio
 				modules: draft.modules,
 				nodes: linkedNodes,
 				draftPlan: undefined,
-				updatedAt: nowIso,
+				coachUndo: { appliedAt, previous: { modules: fresh.modules, nodes: fresh.nodes, scopeContract: fresh.scopeContract } },
+				updatedAt: appliedAt,
 			};
 			stores.goalsStore.saveGoal(updated);
 			emitAppDbEvent("goals-changed", { goalId });

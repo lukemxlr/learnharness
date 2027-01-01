@@ -247,6 +247,8 @@ export interface AdvisoryPivot {
 }
 
 export interface LearningGoal {
+	coachPreferences?: import("../goals/coach.ts").CoachPreferences;
+	coachUndo?: { appliedAt: string; previous: ScopeCoachDraftPlan };
 	selfAssessments?: { nodeId: string; level: "new" | "unsure" | "confident"; at: string }[];
 	id: string;
 	kind: GoalKind;

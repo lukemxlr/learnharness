@@ -23,6 +23,7 @@ import {
 	XIcon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { PlanComparison } from "./plan-coach";
 import { Composer } from "@/components/composer";
 import { DictationBar, finishDictation, joinDictation, useDictation } from "@/components/dictation";
 import { ModelControl } from "@/components/model-picker";
@@ -684,6 +685,28 @@ export function ScopeArchitectPanel({
 		updateDraft(normalizeDraftForClosedBook(draft, checked), true);
 	}
 
+	async function discardDraft() {
+		const revision = draftRevisionRef.current;
+		setBusy("discard_draft");
+		setStatusMessage(null);
+		try {
+			const res = await fetch(`/api/goals/${encodeURIComponent(goal.id)}/architect`, {
+				method: "POST", headers: { "content-type": "application/json" },
+				body: JSON.stringify({ action: "discard_draft", revision: goal.updatedAt }),
+			});
+			const data = await res.json();
+			if (!res.ok) throw new Error(data.error ?? "Could not discard draft.");
+			if (draftRevisionRef.current === revision) {
+				updateDraft(null, false);
+				setIncomingCoachDraft(null);
+				setLastRemovedNode(null);
+				setMobilePane("chat");
+			}
+			onUpdated(data);
+		} catch (e) { setStatusMessage(e instanceof Error ? e.message : "Could not discard draft."); }
+		finally { setBusy(null); }
+	}
+
 	async function saveDraftPlan() {
 		const currentDraft = draftRef.current;
 		if (!currentDraft || currentDraft.nodes.length === 0) return;
@@ -696,7 +719,7 @@ export function ScopeArchitectPanel({
 			const res = await fetch(`/api/goals/${encodeURIComponent(goal.id)}/architect`, {
 				method: "POST",
 				headers: { "content-type": "application/json" },
-				body: JSON.stringify({ action: "apply_draft", draft: normalizedDraft }),
+				body: JSON.stringify({ action: "apply_draft", draft: normalizedDraft, revision: goal.updatedAt }),
 			});
 			const data = (await res.json().catch(() => ({}))) as GoalWithReadiness & { error?: string };
 			if (!res.ok) {
@@ -1389,6 +1412,10 @@ export function ScopeArchitectPanel({
 
 						{/* Independently Scrollable Draft Body (zero overlap with footer!) */}
 						<div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-4">
+							<details>
+								<summary className="cursor-pointer py-2 text-sm font-medium">Compare with current plan</summary>
+								<PlanComparison goal={goal} draft={normalizeDraftForClosedBook(draft, closedBookDraft)} />
+							</details>
 							{draft.scopeContract.summary && (
 								<p className="text-xs text-muted-foreground leading-relaxed">
 									{draft.scopeContract.summary}
@@ -1710,7 +1737,8 @@ export function ScopeArchitectPanel({
 						</div>
 
 						{/* Clean, Non-Overlapping Footer CTA */}
-						<div className="shrink-0 border-t border-border/60 bg-card px-4 py-3 flex items-center gap-2">
+						<div className="shrink-0 border-t border-border/60 bg-card px-4 py-3 flex flex-wrap items-center gap-2">
+							<Button type="button" variant="outline" disabled={busy !== null} onClick={() => void discardDraft()}>Discard draft</Button>
 							<Button
 								type="button"
 								size="sm"

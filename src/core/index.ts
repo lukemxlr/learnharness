@@ -136,6 +136,7 @@ export * from "./daily-goal.ts";
 export * from "./weekly-plan.ts";
 export * from "./goals/dag.ts";
 export * as goalSourceRules from "./goals/source-rules.ts";
+export * from "./goals/coach.ts";
 export type { SourceRule, Evidence as GoalSourceEvidence } from "./goals/source-rules.ts";
 export * from "./goals/readiness.ts";
 export * from "./goals/creation.ts";

@@ -6,6 +6,12 @@ export const classifications = {
 	included: "Prüfungsstoff", foundation: "Grundlage", excluded: "Ausgeschlossen",
 	unclear: "Relevanz unklar", method: "Verfahren / Fachbegriff", notation: "Schreibweise",
 };
+export interface PassageSearch {
+	hits: { term: string; quote: string; sourceId: string; versionHash: string; name: string; href: string; page?: number; start: number }[];
+	gaps: string[];
+	unreadable: string[];
+}
+
 export interface Evidence {
 	topic: string;
 	kind: keyof typeof classifications;

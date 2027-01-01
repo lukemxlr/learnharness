@@ -35,6 +35,31 @@ function put(id: string, body: unknown) {
 	return PUT(new Request("http://localhost/api/goals/" + id, { method: "PUT", body: JSON.stringify(body) }), { params: Promise.resolve({ id }) });
 }
 
+it("returns only literal passages from the selected goal files, with explicit gaps and no provider", async () => {
+	const { POST } = await import("../app/api/goals/[id]/sources/route.ts");
+	const goal = makeGoal();
+	const query = (ids: string[], terms: string[]) => POST(new Request("http://localhost/api/goals/" + goal.id + "/sources", {
+		method: "POST", body: JSON.stringify({ ids, terms }),
+	}), { params: Promise.resolve({ id: goal.id }) });
+	const [a, b] = libraryRefs.map(r => r.id) as [string, string];
+	assert.equal((await query([], ["Alpha"])).status, 400);
+	assert.equal((await query([a, "foreign"], ["Alpha"])).status, 403);
+	const response = await query([a], ["Alpha", "Beta", "Hauptstadt von Frankreich"]);
+	assert.equal(response.status, 200);
+	const result = await response.json();
+	assert.deepEqual(result.gaps, ["Beta", "Hauptstadt von Frankreich"]);
+	assert.equal(result.hits.length, 1);
+	assert.equal(result.hits[0].quote, quotes[0]);
+	assert.equal(result.hits[0].sourceId, a);
+	assert.ok(result.hits[0].versionHash);
+	assert.doesNotMatch(JSON.stringify(result), /Paris|Nur Verfahren Beta|Skript.md/);
+	const pending = query([a, b], ["Beta"]);
+	const { updateGoal } = await import("../src/server/index.ts");
+	updateGoal(goal.id, { libraryRefs: [libraryRefs[0]!] });
+	assert.equal((await pending).status, 403);
+	assert.equal((await query([b], ["Beta"])).status, 403);
+});
+
 it("requires a choice and real passages before saving a goal-specific method", async () => {
 	const goal = makeGoal();
 	const other = makeGoal();

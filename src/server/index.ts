@@ -84,6 +84,7 @@ export * from "./daily-goal.ts";
 export * from "./weekly-plan.ts";
 export * from "./goals.ts";
 export { goalSources, validateSourceRules } from "./goal-source-rules.ts";
+export { searchSelectedPassages } from "./selected-passages.ts";
 export * from "./goal-links.ts";
 export * from "./flashcards-summary.ts";
 export * from "./dashboard.ts";

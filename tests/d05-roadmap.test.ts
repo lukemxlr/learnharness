@@ -80,6 +80,53 @@ it("rejects invalid prerequisite edits atomically and preserves topic identities
 	assert.equal((await put({status: "active"})).status, 200);
 });
 
+it("offers only requested tips in quiet mode and respects each goal's chosen topics", async () => {
+	const { coachHints } = await import("../src/core/goals/coach.ts");
+	const goal = server.createGoal({kind: "learning_goal", title: "Advice", subject: "Tips", topics: ["One"]});
+	const data = server.getGoalWithReadiness(goal.id)!;
+	data.readiness.dueCounts.blindRetest = 2;
+	assert.ok(coachHints(data, false).some(h => h.topic === "review"));
+	data.goal.coachPreferences = {mode: "quiet", topics: ["review"]};
+	assert.deepEqual(coachHints(data, false), []);
+	assert.deepEqual(coachHints(data, true).map(h => h.topic), ["review"]);
+	data.goal.coachPreferences = {mode: "active", topics: ["goals"]};
+	assert.deepEqual(coachHints(data, false).map(h => h.topic), ["goals"]);
+});
+
+it("keeps coach preferences local to a goal and rejects stale undo without rolling back evidence", async () => {
+	const { POST } = await import("../app/api/goals/[id]/architect/route.ts");
+	const goal = server.createGoal({kind: "learning_goal", title: "Coach", subject: "Coach", topics: ["One", "Two"]});
+	const act = (body: object) => POST(new Request("http://localhost/api/goals/" + goal.id + "/architect", {
+		method: "POST", body: JSON.stringify(body),
+	}), {params: Promise.resolve({id: goal.id})});
+	const read = () => server.getGoalWithReadiness(goal.id)!.goal;
+	const preferences = {mode: "quiet", topics: ["review"]};
+	assert.equal((await act({action: "coach_preferences", preferences})).status, 200);
+	assert.deepEqual(read().coachPreferences, preferences);
+	assert.equal((await act({action: "coach_preferences", preferences: {mode: "auto", topics: []}})).status, 400);
+	const draft = { modules: goal.modules, nodes: [goal.nodes[0]!], scopeContract: goal.scopeContract };
+	const before = server.getLearnerMemorySnapshot().evidence;
+	server.stores.goalsStore.saveGoal({...read(), draftPlan: draft});
+	const send = (action: string, revision = read().updatedAt) => act({ action, revision });
+	assert.equal((await send("discard_draft")).status, 200);
+	assert.deepEqual(read().nodes, goal.nodes);
+	assert.equal(read().draftPlan, undefined);
+	const apply = () => act({action: "apply_draft", draft, revision: read().updatedAt});
+	assert.equal((await apply()).status, 200);
+	assert.equal(read().nodes.length, 1);
+	assert.equal((await send("undo_draft")).status, 200);
+	assert.deepEqual(read().nodes, goal.nodes);
+	assert.equal((await send("undo_draft")).status, 409);
+	assert.equal((await apply()).status, 200);
+	const old = read().updatedAt;
+	server.updateGoal(goal.id, { nodes: [{...read().nodes[0]!, title: "Edited"}] });
+	assert.equal((await act({action: "apply_draft", draft, revision: old})).status, 409);
+	assert.equal((await send("undo_draft", old)).status, 409);
+	assert.equal((await send("undo_draft")).status, 409);
+	assert.equal(read().nodes[0]?.title, "Edited");
+	assert.deepEqual(server.getLearnerMemorySnapshot().evidence, before);
+});
+
 it("rejects cyclic manual drafts without silently removing edges", async () => {
 	const goal = server.createGoal({kind: "learning_goal", title: "Graph", subject: "Math", topics: ["X", "Y"]});
 	const nodes = goal.nodes.map((node, i) => ({...node, prerequisites: [goal.nodes[1-i]!.id]}));

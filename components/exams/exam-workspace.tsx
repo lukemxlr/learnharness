@@ -57,6 +57,8 @@ import { needsReview, recommendedActionForTopic, RoadmapStructure, type TopicLau
 import { NodeInspector } from "./node-inspector";
 import { ReadinessPanel } from "./readiness-panel";
 import { GoalSourceRules } from "./goal-source-rules";
+import { SelectedPassages } from "./selected-passages";
+import { PlanCoach } from "./plan-coach";
 import { ScopeArchitectPanel } from "./scope-architect-panel";
 import { GoalContentLinks } from "./goal-content-links";
 import { GoalAdoptedProfilePanel } from "./goal-adopted-profile";
@@ -864,7 +866,10 @@ export function ExamWorkspace({
 						)}
 
 						{/* TAB 1: HYBRID STUDY PLAN */}
+						{!archived && tab === "plan" && <PlanCoach key={data.goal.id} data={data} onUpdated={setData} open={() => selectTab("setup")} />}
 						{!archived && tab === "plan" && <DailyGoal key={data.goal.id} goalId={data.goal.id} />}
+						{!archived && tab === "plan" && !!(data.goal.materials.length || data.goal.libraryRefs?.length) &&
+							<SelectedPassages key={data.goal.id + data.goal.updatedAt} goalId={data.goal.id} />}
 						{!archived && tab === "plan" && <Link className="inline-flex min-h-11 items-center underline underline-offset-4" href="/exams/week">Weekly plan across all goals</Link>}
 						{tab === "plan" && (
 							<div className="space-y-4">
