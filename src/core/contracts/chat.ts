@@ -77,6 +77,7 @@ export interface ChatSettings {
 	libraryAccess?: SessionLibraryAccess;
 	/** Goal-sync metadata for libraryAccess (kept separate so libraryAccess stays strict `{ mode, allowedIds }`). */
 	goalLibrarySync?: GoalLibrarySyncMeta;
+	sourceRevokedAt?: number;
 }
 
 

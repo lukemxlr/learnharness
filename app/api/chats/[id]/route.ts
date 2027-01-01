@@ -24,9 +24,13 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
 			...(narrowed ? { userRestricted: true } : {}),
 		};
 	}
+	const previous = chat.settings?.libraryAccess;
+	const revoked = rawAccess.mode === "off" || (rawAccess.mode === "selected" &&
+		(previous?.mode === "all" || previous?.allowedIds.some(sourceId => !rawAccess.allowedIds.includes(sourceId))));
 	stores.chatStore.saveSettings(id, {
 		...chat.settings,
 		libraryAccess: rawAccess,
+		...(revoked ? { sourceRevokedAt: Date.now() } : {}),
 		...(goalLibrarySync ? { goalLibrarySync } : {}),
 	});
 	return Response.json({ libraryAccess: rawAccess });

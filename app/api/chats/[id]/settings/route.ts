@@ -50,6 +50,7 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
 			...parsed.settings,
 			...(existingSettings?.practice ? { practice: existingSettings.practice } : {}),
 			...(libraryAccess ? { libraryAccess } : {}),
+			...(existingSettings?.sourceRevokedAt ? { sourceRevokedAt: existingSettings.sourceRevokedAt } : {}),
 			...(goalLibrarySync ? { goalLibrarySync } : {}),
 		},
 		effectiveSettings().models.strong,

@@ -1,6 +1,7 @@
 import type { CompactionDetails } from "../core/compaction.ts";
 import type { ChatRecord, SideChatThread } from "../core/contracts.ts";
 import type { LhMessage } from "../core/native-messages.ts";
+import { stores } from "./stores.ts";
 import { canSendSource } from "./source-documents.ts";
 
 // A helper can repeat a quote in any subsequent answer, including streamed suffixes.
@@ -23,6 +24,23 @@ export function sideSafeHistory(record: ChatRecord, messages = record.messages):
 
 export function projectSideHistory(record: ChatRecord, messages = record.messages) {
 	const excludedSideMarkerIds: string[] = [];
+	const goalId = record.learningContext?.goalId;
+	const cutoff = Math.max(record.settings?.sourceRevokedAt ?? 0,
+		goalId ? stores.goalsStore.getGoal(goalId)?.sourceRevokedAt ?? 0 : 0);
+	// Pre-revocation replies and summaries may repeat passages without a receipt.
+	// Keep the durable transcript and tool pairing intact, project only for inference.
+	if (cutoff) messages = messages.map((message): LhMessage => {
+		if (message.timestamp > cutoff || message.role === "user") return message;
+		if (message.role === "custom") {
+			return ["compaction", "side-question", "subagent-steer"].includes(message.customType)
+				? { ...message, content: "", details: {} } : message;
+		}
+		const placeholder = { type: "text" as const, text: "[Earlier material withheld after access changed]" };
+		if (message.role === "toolResult") return { ...message, content: [placeholder], details: {} };
+		if (message.role !== "assistant") return message;
+		return { ...message, content: [placeholder, ...message.content.flatMap(block =>
+			block.type === "toolCall" ? [{ ...block, arguments: {} }] : [])] };
+	});
 	const blocked = new Set(record.sideChats?.filter(thread => !canSendSideThread(thread, record)).map(thread => thread.id));
 	if (!blocked.size) return { messages, excludedSideMarkerIds };
 	const safe = messages.map(message => {
