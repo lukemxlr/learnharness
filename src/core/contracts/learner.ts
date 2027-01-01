@@ -99,6 +99,7 @@ export interface EvidenceEntry {
 	competencyIds: string[];
 	questionMode?: EvidenceQuestionMode;
 	isBlindRetest?: boolean;
+	priorKnowledgeCheck?: boolean;
 	isContrastDrill?: boolean;
 	/** Diagnostic warm-up / untaught prediction checks (probe/predict) never cause setbacks or watchpoints. */
 	isDiagnostic?: boolean;

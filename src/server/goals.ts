@@ -1336,6 +1336,7 @@ export function launchGoalSession(
 		const strong = preferences?.models?.strong;
 		stores.chatStore.saveSettings(chat.id, {
 			...(strong?.model ? { model: { provider: strong.model.provider, id: strong.model.id }, thinkingLevel: strong.thinkingLevel } : {}),
+			...(options.priorKnowledgeCheck ? { practice: { ...defaultPractice, count: 1 } } : {}),
 			...(options.mode === "practice" ? { practice: { ...defaults,
 				formats: hasMaterial ? defaults.formats : defaults.formats.filter(f => f !== "Material-based"),
 				source: hasMaterial ? "Similar" as const : "Mixed" as const } } : {}),

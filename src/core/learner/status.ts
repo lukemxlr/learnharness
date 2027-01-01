@@ -91,11 +91,12 @@ export function isIndependentUnassistedProof(entry: EvidenceEntry): boolean {
 	const { assessment, isManualOverride } = effectiveAssessmentOf(entry);
 	// Manual overrides NEVER count as independent spaced R0 proofs (Addendum v1.1).
 	if (isManualOverride || assessment.gradingMethod === "manual") return false;
-	// Pure multiple-choice quizzes and free-recall explanations alone cannot establish consolidated mastery.
+	// Legacy practice also uses "recall" for unspecified modes. Only the topic check distinguishes recall here.
 	if (
 		entry.sourceKind === "quiz" ||
 		entry.questionMode === "multiple_choice" ||
 		entry.sourceKind === "explain" ||
+		(entry.priorKnowledgeCheck && entry.questionMode === "recall") ||
 		entry.questionMode === "free_recall"
 	) {
 		return false;

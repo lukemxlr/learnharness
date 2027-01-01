@@ -685,6 +685,7 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 					competencyIds: compIds,
 					...(assisted ? { independence: "assisted" as const } : uncertain ? { independence: "uncertain" as const } : {}),
 					questionMode,
+					...(ctx?.priorKnowledgeCheck ? { priorKnowledgeCheck: true } : {}),
 					...(ctx?.sessionIntent === "blind_retest" ? { isBlindRetest: true } : {}),
 					...(ctx?.sessionIntent === "contrast_drill" ? { isContrastDrill: true } : {}),
 					promptSummary: (latestProblem?.statement || topic).slice(0, 280),

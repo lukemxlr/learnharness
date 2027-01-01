@@ -5,6 +5,8 @@ import * as path from "node:path";
 import { after, beforeEach, it } from "node:test";
 import type { EvidenceEntry, LearningGoal, RoadmapNode } from "../src/core";
 import type { LhMessage } from "../src/core/native-messages.ts";
+import { deriveCompetencyState, isIndependentUnassistedProof } from "../src/core/learner/status.ts";
+import { practiceProgress } from "../src/core/practice-progress.ts";
 
 const TEST_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), "lh-d07-"));
 process.env.LH_DATA_DIR = TEST_ROOT;
@@ -57,18 +59,69 @@ const launch = (nodeId: string) => POST(new Request("http://localhost", {
 	method: "POST", body: JSON.stringify({ mode: "blind_retest", priorKnowledgeCheck: true, nodeId }),
 }), { params });
 
-function finish(chatId: string, rung: "R0" | "R2", timestamp: number) {
+function finish(chatId: string, rung: "R0" | "R2", timestamp: number, mode: string | null = "composition") {
 	const call = (name: string, args: object) => [
 		{ id: name, role: "assistant", stopReason: "toolUse", timestamp, content: [{ type: "toolCall", id: name, name, arguments: args }] },
 		{ id: name + "-ack", role: "toolResult", toolCallId: name, toolName: name, isError: false, details: {}, content: [], timestamp },
 	];
 	stores.chatStore.saveMessages(chatId, [
-		...call("problem", { statement: "Identify the ion", modelSolution: "Na+", mode: "composition" }),
+		...call("problem", { statement: "Identify the ion", modelSolution: "Na+", ...(mode ? { mode } : {}) }),
 		{ id: "answer", role: "custom", customType: "practice-thinking", details: { problemCallId: "problem", text: "Na+" }, timestamp },
 		...call("conclude", { outcome: "solved", rung, verdict: "Correct" }),
 	] as unknown as LhMessage[]);
 	recordTurnEvidence(stores.chatStore.getChat(chatId)!);
 }
+
+it("keeps spaced R0 recall checks separate from independent application", async () => {
+	const skill = stores.learnerStore.listCompetencies().find(c => c.id === node.competencyIds[0]);
+	assert.ok(skill);
+	const states = [];
+	for (const date of ["2026-01-01", "2026-03-01"]) {
+		const { chatId } = await (await launch(node.id)).json();
+		finish(chatId, "R0", Date.parse(date), "recall");
+		const entries = stores.learnerStore.readEvidence().filter(e => e.goalId === goal.id);
+		assert.equal(entries.find(e => e.chatId === chatId)?.questionMode, "recall");
+		const state = deriveCompetencyState(skill, entries, []);
+		assert.equal(state.totalEvidenceCount, states.length + 1);
+		states.push(state);
+	}
+	assert.deepEqual(states.map(s => s.independentProofCount), [0, 0]);
+	for (const state of states) {
+		assert.notEqual(state.masteryStatus, "provisional_independent");
+		assert.notEqual(state.masteryStatus, "consolidated");
+	}
+});
+
+it("preserves ordinary practice evidence when legacy problems omit the demand mode", async () => {
+	const regular = await POST(new Request("http://localhost", {
+		method: "POST", body: JSON.stringify({ mode: "practice", nodeId: node.id }),
+	}), { params });
+	const { chatId } = await regular.json();
+	finish(chatId, "R0", Date.parse("2026-04-01"), null);
+	const entry = stores.learnerStore.readEvidence().find(e => e.chatId === chatId);
+	assert.ok(entry);
+	assert.equal(isIndependentUnassistedProof(entry), true);
+});
+
+it("finishes each topic check after one problem and preserves regular practice goals", async () => {
+	function progress(chatId: string) {
+		const chat = stores.chatStore.getChat(chatId)!;
+		const { completed, goal } = practiceProgress(chat.messages, chat.settings?.practice);
+		return [completed, goal];
+	}
+	for (const date of ["2026-01-01", "2026-03-01"]) {
+		const { chatId } = await (await launch(node.id)).json();
+		assert.deepEqual(progress(chatId), [0, 1]);
+		finish(chatId, "R0", Date.parse(date));
+		assert.deepEqual(progress(chatId), [1, 1]);
+	}
+	const regular = await POST(new Request("http://localhost", {
+		method: "POST", body: JSON.stringify({ mode: "practice", nodeId: node.id }),
+	}), { params });
+	const { chatId } = await regular.json();
+	finish(chatId, "R0", Date.parse("2026-04-01"));
+	assert.deepEqual(progress(chatId), [1, 5]);
+});
 
 async function twoChecks() {
 	const first = await (await launch(node.id)).json();
@@ -86,7 +139,10 @@ it("starts distinct short application checks and records real help conditions", 
 	assert.equal(stores.chatStore.getChat(first.chatId)?.learningContext?.priorKnowledgeCheck, true);
 	const entries = stores.learnerStore.readEvidence();
 	assert.equal(entries.find(e => e.chatId === first.chatId)?.independence, "assisted");
-	assert.equal(entries.find(e => e.chatId === second.chatId)?.questionMode, "composition");
+	const application = entries.find(e => e.chatId === second.chatId);
+	assert.ok(application);
+	assert.equal(application.questionMode, "composition");
+	assert.equal(isIndependentUnassistedProof(application), true);
 });
 
 async function linkCard() {
