@@ -257,6 +257,7 @@ export function createSideChatService(deps: SideChatDeps): SideChatService {
 			});
 		}
 		if (!target) return Response.json({ error: "A teaching segment or threadId is required" }, { status: 400 });
+		const cutoff = sourceCutoff(record);
 		if (input.quoteCitations) {
 			if (input.quoteCitations.length !== input.quotes.length) return Response.json({ error: "Quote sources do not match the passages" }, { status: 400 });
 			for (const [index, link] of input.quoteCitations.entries()) {
@@ -265,6 +266,9 @@ export function createSideChatService(deps: SideChatDeps): SideChatService {
 				const source = citation && record.messages.find((message) => message.id === citation.messageId && message.role === "assistant");
 				if (citations.length !== 1 || citations[0]!.source !== link || !citation || citation.chatId !== chatId || citation.text.trim() !== input.quotes[index] || !source || sideSegmentId(record.messages, source.id) !== target.anchor.messageId) {
 					return Response.json({ error: "The quoted source is not in this teaching segment" }, { status: 400 });
+				}
+				if (cutoff && source.timestamp <= cutoff) {
+					return Response.json({ error: "The quoted source is no longer shared with this session." }, { status: 403 });
 				}
 			}
 		}
@@ -301,7 +305,6 @@ export function createSideChatService(deps: SideChatDeps): SideChatService {
 		if (!canSendSideThread(modelThread, record)) {
 			return Response.json({ error: "The document changed or is no longer shared with this session." }, { status: 403 });
 		}
-		const cutoff = sourceCutoff(record);
 		modelThread = sideThreadForModel(modelThread, record, cutoff);
 		const lesson = sideSafeHistory(record, projectNativePoseMessages(record));
 		const native = engine.model.provider === ANTIGRAVITY_PROVIDER;

@@ -291,6 +291,19 @@ for (const existingNative of [false, true]) {
 	});
 }
 
+test("native side rejects a fresh citation of a revoked lesson before dispatch", async () => {
+	const { serializeCitation } = await import("../src/core/citations.ts");
+	const { id, anchor } = newSideChat();
+	chatStore.saveSettings(id, { sourceRevokedAt: Date.now() });
+	const next = fixture(selected, "Should not run");
+	const quote = anchor.blockText;
+	const link = serializeCitation({ version: 1, chatId: id, messageId: anchor.messageId, text: quote, start: 0, end: quote.length, prefix: "", suffix: "" });
+	const response = await sideService(selected, next.run).ask(id, { anchor, text: "Why?", quotes: [quote], quoteCitations: [link] });
+	assert.equal(response.status, 403);
+	assert.equal(next.requests().length, 0);
+	assert.equal(chatStore.getChat(id)!.sideChats?.length ?? 0, 0);
+});
+
 for (const existingThread of [false, true]) {
 	test("native side excludes revoked lesson, follow-up=" + existingThread, async () => {
 		const { id, anchor } = newSideChat();
