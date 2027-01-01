@@ -23,10 +23,14 @@ export interface WeekView {
 
 export function planWeek(settings: WeekSettings, goals: WeekGoal[], today: string, target: number | null, learned: number) {
 	const first = allocateWeek(settings, goals, today, target, learned, false);
-	if (!first.missing) return first;
-	// Keep the earliest schedule unless packing smaller slots first frees more time.
+	if (!first.plan.missing) return first.plan;
+	// The first deadline with a different shortfall decides. Keep the earliest schedule on ties.
 	const packed = allocateWeek(settings, goals, today, target, learned, true);
-	return packed.missing < first.missing ? packed : first;
+	for (const [i, shortfall] of first.shortfalls.entries()) {
+		const alternative = packed.shortfalls[i]!;
+		if (shortfall !== alternative) return alternative < shortfall ? packed.plan : first.plan;
+	}
+	return first.plan;
 }
 
 function allocateWeek(settings: WeekSettings, goals: WeekGoal[], today: string, target: number | null, learned: number, bestFit: boolean) {
@@ -52,6 +56,7 @@ function allocateWeek(settings: WeekSettings, goals: WeekGoal[], today: string, 
 		if (names.length > 1) conflicts.push(names.join(", ") + " share a deadline on " + date + ".");
 	}
 	const units: WeekUnit[] = [];
+	const shortfalls: number[] = [];
 	let missing = 0;
 	function place(goalId: string, deadline: string | undefined, kind: WeekUnit["kind"], minutes: number) {
 		if (!minutes) return;
@@ -70,6 +75,7 @@ function allocateWeek(settings: WeekSettings, goals: WeekGoal[], today: string, 
 	for (let start = 0; start < queue.length;) {
 		let end = start + 1;
 		while (end < queue.length && queue[end]!.deadline === queue[start]!.deadline) end++;
+		const before = missing;
 		const group = queue.slice(start, end);
 		start = end;
 		for (const { goal, deadline, left } of group) {
@@ -92,8 +98,9 @@ function allocateWeek(settings: WeekSettings, goals: WeekGoal[], today: string, 
 				}
 			}
 		}
+		shortfalls.push(missing - before);
 	}
 	const deadlineConflicts = [...conflicts];
 	if (missing) conflicts.push(missing + " min do not fit before the deadlines or within the week.");
-	return { days, units, conflicts, deadlineConflicts, missing };
+	return { plan: { days, units, conflicts, deadlineConflicts, missing }, shortfalls };
 }

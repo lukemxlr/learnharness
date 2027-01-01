@@ -52,3 +52,16 @@ test("leave the only long slot for a practice exam", () => {
 	assert.equal(result.units.find(u => u.kind === "study")?.date, "2027-01-05");
 	assert.deepEqual(result.conflicts, []);
 });
+
+test("a later exam cannot displace a feasible earlier practice exam to save five minutes overall", () => {
+	const settings = {
+		availability: [30, 20, 0, 0, 0, 0, 0], daysOff: [], unit: 10, review: 15, mock: 20, deadlines: [],
+	};
+	const early = { id: "A", title: "A", minutes: 10, examDate: "2027-01-06" };
+	const later = { id: "B", title: "B", minutes: 10, examDate: "2027-01-07" };
+	const alone = planWeek(settings, [early], "2027-01-04", null, 0);
+	assert.equal(alone.missing, 0);
+	const combined = planWeek(settings, [later, early], "2027-01-04", null, 0);
+	assert.deepEqual(combined.units.filter(u => u.goalId === early.id), alone.units);
+	assert.equal(combined.missing, 45);
+});
