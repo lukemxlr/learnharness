@@ -320,6 +320,8 @@ export function compactionCutIndex(messages: readonly LhMessage[], keepRecentTok
 /** The compaction marker's details (UI payload — never model-visible;
  * the model sees content, the header + summary). */
 export interface CompactionDetails {
+	/** Side marker IDs withheld from this summary and its prior summary. */
+	excludedSideMarkerIds?: string[];
 	/** Record id of the first KEPT message: the projection renders the
 	 * summary, then everything from this message onward. */
 	firstKeptMessageId: string;
