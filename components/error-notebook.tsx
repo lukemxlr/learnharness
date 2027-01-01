@@ -77,7 +77,8 @@ export function ErrorNotebook({initial,origins,suggestion}:{
 			try {
 				const causes = [...new Set([...draft.causes,custom.trim()].filter(Boolean))];
 				const res = await fetch("/api/progress/errors",{method:"POST",headers:{"Content-Type":"application/json"},
-					body:JSON.stringify({...draft,id:draft.id ?? randomUuid(),causes,fileIds:draft.files.map(f=>f.id),files:undefined})});
+					body:JSON.stringify({...draft,task:draft.task.trim() || draft.files[0]?.labelSnapshot,
+						id:draft.id ?? randomUuid(),causes,fileIds:draft.files.map(f=>f.id),files:undefined})});
 				const note=await res.json();
 				if(!res.ok) throw new Error(note.error);
 				setNotes([note,...notes.filter(n=>n.id!==note.id)]);
@@ -87,7 +88,7 @@ export function ErrorNotebook({initial,origins,suggestion}:{
 		}}>
 			<fieldset disabled={busy || uploading} className="min-w-0 space-y-3">
 				<label className="block">Task or quick note
-					<textarea required maxLength={30000} className="mt-1 block w-full rounded-lg border p-2" value={draft.task} onChange={e=>setDraft({...draft,task:e.target.value})}/>
+					<textarea required={!draft.files.length} maxLength={30000} className="mt-1 block w-full rounded-lg border p-2" value={draft.task} onChange={e=>setDraft({...draft,task:e.target.value})}/>
 				</label>
 				<details open={details} onToggle={e=>setDetails(e.currentTarget.open)}>
 					<summary className="cursor-pointer py-3">Causes, correction and files</summary>
@@ -100,9 +101,8 @@ export function ErrorNotebook({initial,origins,suggestion}:{
 					<input aria-label="Custom cause" placeholder="Custom cause" maxLength={120} className="min-h-11 w-full rounded-lg border px-2" value={custom} onChange={e=>setCustom(e.target.value)}/>
 					<button type="button" className="min-h-11 underline" disabled={!custom.trim()} onClick={()=>{setDraft({...draft, causes:[...new Set([...draft.causes,custom.trim()])]});setCustom("");}}>Add cause</button>
 					<label className="block">Correction<textarea maxLength={30000} className="mb-3 block w-full rounded-lg border p-2" value={draft.correction} onChange={e=>setDraft({...draft,correction:e.target.value})}/></label>
-					<ExamMaterialPicker errorNote refs={draft.files} setRefs={files=>setDraft(prev=>({
-						...prev,files,task:prev.task || files[0]?.labelSnapshot || "",
-					}))} disabled={uploading || busy} attachments={[]} setAttachments={()=>{}} onUploading={setUploading}/>
+					<ExamMaterialPicker errorNote refs={draft.files} setRefs={files=>setDraft(prev=>({...prev,files}))}
+						disabled={uploading || busy} attachments={[]} setAttachments={()=>{}} onUploading={setUploading}/>
 				</details>
 				<button className="mr-3 min-h-11 rounded-lg bg-primary px-4 text-primary-foreground">{draft.id ? "Save changes" : "Save error"}</button>
 				<button type="button" className="min-h-11 underline" onClick={reset}>Clear</button>
@@ -126,7 +126,7 @@ export function ErrorNotebook({initial,origins,suggestion}:{
 					</label>)}
 				</fieldset>}
 				<div className="flex flex-wrap gap-4 [&>button]:min-h-11 [&>button]:underline">
-					<button disabled={busy || uploading} onClick={()=>{setDraft(n);setCustom("");setDetails(true);document.querySelector<HTMLTextAreaElement>("form textarea")?.focus();}}>Edit error</button>
+					<button disabled={busy || uploading} onClick={()=>{setDraft({...n,task:taskText(n)});setCustom("");setDetails(true);document.querySelector<HTMLTextAreaElement>("form textarea")?.focus();}}>Edit error</button>
 					<button onClick={()=>setRetry(retry===n.id ? "" : n.id)}>Retry original</button>
 					<button disabled={busy || (!taskText(n) && !selected.length)} onClick={()=>void similar(n)}>Similar exercise with tutor</button>
 				</div>

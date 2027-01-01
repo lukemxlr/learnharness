@@ -7,7 +7,8 @@ import { Milestones } from "@/components/milestones";
 
 export default function Overview() {
 	const {summary, heatmapDays} = getProgressActivity({rangeDays: 7});
-	const {evidence, watchpoints} = getLearnerMemorySnapshot();
+	const {evidence, watchpoints, canonicalCompetencyIds} = getLearnerMemorySnapshot();
+	const canonical = new Map(Object.entries(canonicalCompetencyIds ?? {}));
 	const history = [...evidence].sort((a,b) => b.at.localeCompare(a.at));
 	const proofs = history.filter(e => isIndependentUnassistedProof(e) || isIndependentRecallProof(e));
 	return <>
@@ -24,7 +25,7 @@ export default function Overview() {
 			<h2 className="text-xl font-semibold">Weighted milestones</h2>
 			{stores.goalsStore.listGoals().map(goal => <Milestones key={goal.id + goal.updatedAt} id={goal.id} title={goal.title}
 				readOnly={goal.status === "archived"} topics={goal.nodes.map(({id,title})=>({id,title}))}
-				recalculated={goal.milestoneHistory?.at(-1)?.at} progress={milestoneProgress(goal,evidence,effectiveSettings().learner)} />)}
+				recalculated={goal.milestoneHistory?.at(-1)?.at} progress={milestoneProgress(goal,evidence,effectiveSettings().learner,canonical)} />)}
 			<Link className="inline-flex min-h-11 items-center underline" href="/exams">Manage learning goals</Link>
 		</section>
 		<Link href="/progress/errors" className="block rounded-xl border p-4">{watchpoints.filter(w=>w.status === "active").length} active weak spots →</Link>

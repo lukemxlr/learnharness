@@ -1,6 +1,6 @@
 import type { LearningGoal } from "../contracts/goals.ts";
 import type { EvidenceEntry, LearnerMemorySettings } from "../contracts/learner.ts";
-import { countSpacedIndependentProofs, isIndependentRecallProof, isIndependentUnassistedProof, isSetbackEvidence, resolveLearnerSettings } from "../learner/status.ts";
+import { countSpacedIndependentProofs, isIndependentRecallProof, isIndependentUnassistedProof, isSetbackEvidence, resolveCanonicalCompetencyId, resolveLearnerSettings } from "../learner/status.ts";
 
 export type Milestone = { nodeId: string; proof: "recall" | "application" | "confirmation"; weight: number };
 
@@ -20,13 +20,16 @@ export function parseMilestones(goal: LearningGoal | null, value: unknown): Mile
 	});
 }
 
-export function milestoneProgress(goal: LearningGoal, evidence: EvidenceEntry[], settings?: LearnerMemorySettings) {
+export function milestoneProgress(goal: LearningGoal, evidence: EvidenceEntry[], settings?: LearnerMemorySettings,
+	canonicalIdMap?: ReadonlyMap<string, string>) {
+	const canonical = (id: string) => resolveCanonicalCompetencyId(id, canonicalIdMap);
 	const gap = resolveLearnerSettings(settings).consolidationMinGapHours;
 	const rows = (goal.milestones ?? []).map(row => {
 		const node = goal.nodes.find(n => n.id === row.nodeId);
+		const competencies = new Set(node?.competencyIds.map(canonical));
 		const history = evidence.filter(e => node && e.goalId === goal.id &&
 			(!e.roadmapNodeId || e.roadmapNodeId === node.id) &&
-			e.competencyIds.some(id => node.competencyIds.includes(id)));
+			e.competencyIds.some(id => competencies.has(canonical(id))));
 		const setback = history.filter(isSetbackEvidence).reduce((last,e)=>Math.max(last, Date.parse(e.at)), -Infinity);
 		const proofs = history.filter(e=>Date.parse(e.at) > setback)
 			.filter(row.proof === "recall" ? isIndependentRecallProof : isIndependentUnassistedProof);

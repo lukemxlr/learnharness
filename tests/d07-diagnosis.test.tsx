@@ -299,6 +299,26 @@ it("E02 weights only valid goal proofs and retains previous criteria on recalcul
 	assert.equal(check().percent,100);
 });
 
+it("E02 preserves an independent proof after a competency merge without crediting a different topic", async () => {
+	const {mergeCompetencies,getLearnerMemorySnapshot}=await import("../src/server/learner-memory.ts");
+	const {milestoneProgress}=await import("../src/core/goals/milestones.ts");
+	const {chatId}=await (await launch(node.id)).json();
+	finish(chatId,"R0",Date.parse("2026-03-01"));
+	const save=await PUT(request({milestones:[{nodeId:node.id,proof:"application",weight:1}]}),{params});
+	assert.equal(save.status,200);
+	const check=()=>{
+		const {evidence,canonicalCompetencyIds}=getLearnerMemorySnapshot();
+		return milestoneProgress(getGoalWithReadiness(goal.id)!.goal,evidence,
+			undefined,new Map(Object.entries(canonicalCompetencyIds ?? {})));
+	};
+	assert.equal(check().percent,100);
+	const target=goal.nodes[1]!;
+	assert.ok(await mergeCompetencies(node.competencyIds,target.competencyIds[0]!));
+	assert.equal(check().percent,100);
+	await PUT(request({milestones:[{nodeId:target.id,proof:"application",weight:1}]}),{params});
+	assert.equal(check().percent,0);
+});
+
 it("E02 never transfers a milestone to a regenerated positional topic", async () => {
 	const {updateGoal,runGoalArchitect}=await import("../src/server/goals.ts");
 	const {milestoneProgress}=await import("../src/core/goals/milestones.ts");
