@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { randomUuid, type LibraryRef, type ErrorNote as Note } from "@/src/core";
+import { randomUuid, type errorRecovery, type LibraryRef, type ErrorNote as Note } from "@/src/core";
 import { ExamMaterialPicker } from "./library/exam-material-picker";
 import { stashOpeningPrompt } from "./opening-prompt";
 import { uploadAttachmentFile } from "./attachment-staging";
@@ -17,8 +17,22 @@ function taskText(note:Note) {
 	return note.files.some(file=>file.labelSnapshot===note.task) ? "" : note.task;
 }
 
+type Recovery = ReturnType<typeof errorRecovery>;
+
+export function RecoveryStatus({recovery}:{recovery:Recovery}) {
+	if (!recovery) return null;
+	const {proofs,gapHours}=recovery;
+	return <div className="mt-2 border-l-2 border-primary pl-3 text-sm">
+		<p className="font-medium">{proofs.length === 2 ? "Overcome" :
+			proofs.length ? "Solved independently · confirmation pending" : "Still open"}</p>
+		{proofs.length === 1 && <p>Confirm with another independent solution at least {gapHours} hours after the first.</p>}
+		<div className="flex flex-wrap gap-x-4">{proofs.map(({id,at},index)=>
+			<EvidenceLink key={id} id={id}>{index ? "Confirmed" : "First solution"} · {at.slice(0,10)}</EvidenceLink>)}</div>
+	</div>;
+}
+
 export function ErrorNotebook({initial,origins,suggestion}:{
-	initial:Note[]; origins:{id:string;label:string;technical:string|null}[];
+	initial:Note[]; origins:{id:string;label:string;technical:string|null;recovery?:Recovery}[];
 	suggestion?:{evidenceId:string;task:string;correction:string;technical:string|null};
 }) {
 	const router = useRouter();
@@ -115,6 +129,7 @@ export function ErrorNotebook({initial,origins,suggestion}:{
 			return <article key={n.id} className="space-y-2 break-words rounded-xl border p-4">
 				{origin && <EvidenceLink id={origin.id}>{origin.label} · Technical classification · {origin.technical || "None"}</EvidenceLink>}
 				<p className="whitespace-pre-wrap font-medium">{n.task}</p>
+				<RecoveryStatus recovery={origin?.recovery}/>
 				<p>{n.causes.join(" · ")}</p>
 				{n.files.map(f=><a key={f.id} className="block py-2 underline" target="_blank" rel="noreferrer" href={"/api/library/"+encodeURIComponent(f.id)+"/content?preview=1"}>{f.labelSnapshot}</a>)}
 				{n.files.length>0 && <fieldset disabled={busy}>

@@ -347,6 +347,32 @@ it("E02 never transfers a milestone to a regenerated positional topic", async ()
 	assert.equal(check(next).percent,0);
 });
 
+it("E04 confirms only spaced independent successes for the same skill and reopens after a setback", async () => {
+	const {errorRecovery}=await import("../src/core/learner/status.ts");
+	const {chatId}=await (await launch(node.id)).json();
+	finish(chatId,"R0",Date.parse("2026-03-01"));
+	const first=stores.learnerStore.readEvidence().find(e=>e.chatId===chatId)!;
+	const later=(id:string,hours:number):EvidenceEntry=>({...first,id,at:new Date(Date.parse(first.at)+hours*3600000).toISOString()});
+	const second=later("second",24);
+	const other=goal.nodes[1]!.competencyIds;
+	const origin={competencyIds:[...first.competencyIds,...other],createdAt:"2026-02-28",status:"dismissed" as const};
+	const check=(entries:EvidenceEntry[],gap=24)=>errorRecovery(origin,entries,gap)?.proofs.map(p=>p.id);
+	assert.deepEqual(check([]),[]);
+	assert.deepEqual(check([first,later("early",23),{...second,independence:"assisted"}]),[first.id]);
+	assert.deepEqual(check([first,{...second,competencyIds:other}]),[first.id]);
+	assert.deepEqual(check([second,first],48),[first.id]);
+	assert.deepEqual(check([second,first]),[first.id,"second"]);
+	const miss={...later("miss",25),original:{...first.original,outcome:"incorrect" as const}};
+	assert.deepEqual(check([first,second,miss]),[]);
+	assert.deepEqual(check([first,second,miss,later("retry",26)]),["retry"]);
+	const {adjustEvidenceEntry}=await import("../src/server/learner-memory.ts");
+	await adjustEvidenceEntry(first.id,{action:"exclude",reasonCategory:"other"});
+	const excluded=stores.learnerStore.readEvidence().find(e=>e.id===first.id)!;
+	assert.deepEqual(check([excluded,second]),["second"]);
+	assert.equal(errorRecovery(excluded,[second],24),undefined);
+	assert.equal(errorRecovery({...origin,competencyIds:[]},[first],24),undefined);
+});
+
 it("E03 links two causes to one original without changing its assessment", async () => {
 	const {chatId} = await (await launch(node.id)).json();
 	finish(chatId,"R2",Date.parse("2026-02-05"));
@@ -366,4 +392,35 @@ it("E03 links two causes to one original without changing its assessment", async
 	assert.equal((await post({...data,updatedAt:saved[0].updatedAt, correction:"Check charge twice."})).status,200);
 	assert.equal((await (await GET()).json()).length,1);
 	assert.deepEqual(stores.learnerStore.readEvidence().find(e=>e.id===entry.id),entry);
+});
+
+it("E04 renders dated proof links on a saved error and recomputes after exclusion and restore", async () => {
+	const {renderToStaticMarkup}=await import("react-dom/server");
+	const {AppRouterContext}=await import("next/dist/shared/lib/app-router-context.shared-runtime.js");
+	const {default:ErrorsPage}=await import("../app/progress/errors/page.tsx");
+	const {saveErrorNote}=await import("../src/server/error-notes.ts");
+	const {adjustEvidenceEntry}=await import("../src/server/learner-memory.ts");
+	const router={bfcacheId:"fixture",back(){},forward(){},refresh(){},hmrRefresh(){},push(){},replace(){},async prefetch(){}};
+	const render=async()=>renderToStaticMarkup(<AppRouterContext.Provider value={router}>
+		{await ErrorsPage({searchParams:Promise.resolve({})})}
+	</AppRouterContext.Provider>).split("Recovery example")[1]!.split("</article>")[0]!;
+	async function attempt(day:string,rung:"R0"|"R2") {
+		const {chatId}=await (await launch(node.id)).json();
+		finish(chatId,rung,Date.parse(day));
+		return stores.learnerStore.readEvidence().find(e=>e.chatId===chatId)!;
+	}
+	const original=await attempt("2026-03-01","R2");
+	saveErrorNote({id:crypto.randomUUID(),task:"Recovery example",evidenceId:original.id});
+	assert.match(await render(),/Still open/);
+	const first=await attempt("2026-03-02","R0");
+	assert.match(await render(),/confirmation pending/);
+	const second=await attempt("2026-03-03","R0");
+	const html=await render();
+	assert.match(html,/Overcome/);
+	assert.ok(html.includes("#evidence-"+first.id) && html.includes("#evidence-"+second.id));
+	assert.match(html,/2026-03-03/);
+	await adjustEvidenceEntry(second.id,{action:"exclude",reasonCategory:"other"});
+	assert.match(await render(),/confirmation pending/);
+	await adjustEvidenceEntry(second.id,{action:"restore",reasonCategory:"other"});
+	assert.match(await render(),/Overcome/);
 });

@@ -1,5 +1,36 @@
 import { test, expect } from "@playwright/test";
-import { bootStack, loginBrowser } from "../helpers/e2e-session.mjs";
+import { bootStack, loginBrowser, prepareStack } from "../helpers/e2e-session.mjs";
+import fs from "node:fs";
+import path from "node:path";
+
+test("E04 derives confirmation from legacy evidence independently of tracking",async ({page})=>{
+	const stack=await prepareStack({seedProfile:false});
+	try {
+		const dir=path.join(stack.ctrl.dataDir,"learner");
+		fs.mkdirSync(dir,{recursive:true});
+		const createdAt="2026-02-01T10:00:00Z";
+		const rows=["Hidden","Pending","Confirmed"].map((title,i)=>({
+			id:"wp"+i,subject:"Math",topic:title,title,pattern:"Fractions",competencyIds:["c"+i],
+			status:i?"resolved":"dismissed",createdAt,updatedAt:createdAt,evidenceIds:[],source:"manual",missClass:"execution",
+		}));
+		fs.writeFileSync(path.join(dir,"watchpoints.json"),JSON.stringify(rows));
+		const proofs=rows.flatMap((row,i)=>Array.from({length:i},(_,j)=>({
+			id:row.id+j,dedupeKey:row.id+j,subject:row.subject,topic:row.topic,competencyIds:row.competencyIds,
+			at:"2026-02-0"+(j+2)+"T10:00:00Z",sourceKind:"practice",questionMode:"composition",
+			promptSummary:"Reduce a fraction",adjustments:[],
+			original:{outcome:"solved",rung:"R0",missClass:null,verdict:"Correct",gradingMethod:"ai_assessment"},
+		})));
+		fs.writeFileSync(path.join(dir,"evidence.jsonl"),proofs.map(e=>JSON.stringify(e)).join("\n")+"\n");
+		await stack.ctrl.start();
+		await loginBrowser(page,stack.baseUrl);
+		await page.goto(stack.baseUrl+"/progress/errors");
+		const card=name=>page.locator("article").filter({has:page.getByRole("heading",{name,exact:true})});
+		await expect(card("Hidden")).toContainText("Still open");
+		await expect(card("Pending")).toContainText("confirmation pending");
+		await expect(card("Confirmed")).toContainText("Overcome");
+		await expect(card("Confirmed").getByRole("link",{name:/Confirmed/})).toHaveAttribute("href",/entry=wp21#evidence-wp21/);
+	} finally { await stack.cleanup(); }
+});
 
 test("E01–E03 progress, filtered learning time, requirements and error notes", async ({page}) => {
 	test.setTimeout(240000);

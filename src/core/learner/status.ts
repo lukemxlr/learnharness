@@ -180,6 +180,44 @@ export function independentProofGapMs(hours: number): number {
 	return Math.max(1, hours) * HOUR_MS;
 }
 
+/** Display only. A technical resolution or dismissal is never itself a proof. */
+export function errorRecovery(
+	origin: Pick<Watchpoint,"createdAt"|"competencyIds"> | EvidenceEntry,
+	history: readonly EvidenceEntry[],
+	gapHours: number,
+	canonical?: ReadonlyMap<string,string>,
+) {
+	if ("at" in origin && isEvidenceExcluded(origin)) return;
+	const start = Date.parse("at" in origin ? origin.at : origin.createdAt);
+	if (!Number.isFinite(start) || !origin.competencyIds.length) return;
+	const resolve = (id:string) => resolveCanonicalCompetencyId(id,canonical);
+	const skills = new Set(origin.competencyIds.map(resolve));
+	const gap = independentProofGapMs(gapHours);
+	const first = new Map<string,EvidenceEntry>();
+	let pair: EvidenceEntry[] = [];
+	const attempts = history.filter(e => Date.parse(e.at) > start && e.competencyIds.some(id=>skills.has(resolve(id))))
+		.sort((a,b)=>Date.parse(a.at)-Date.parse(b.at));
+	for (const entry of attempts) {
+		if (isSetbackEvidence(entry)) {
+			first.clear();
+			pair = [];
+			continue;
+		}
+		if (pair.length) continue;
+		for (const id of entry.competencyIds.map(resolve)) {
+			if (!skills.has(id) || !isIndependentUnassistedProof(evidenceForCompetency(entry,id,canonical))) continue;
+			const previous = first.get(id);
+			if (!previous) first.set(id,entry);
+			else if (Date.parse(entry.at)-Date.parse(previous.at) >= gap) {
+				pair = [previous,entry];
+				break;
+			}
+		}
+	}
+	const proofs = pair.length ? pair : [...first.values()].slice(0,1);
+	return {gapHours, proofs:proofs.map(({id,at})=>({id,at}))};
+}
+
 /** Count spaced independent proofs where consecutive counted proofs are separated by >= minGapHours. */
 export function countSpacedIndependentProofs(
 	proofs: readonly EvidenceEntry[],
