@@ -356,6 +356,7 @@ export function PlanDiagram({
 		selectedId: string | null;
 		recommendedId?: string | null;
 		onSelect: (id: string) => void;
+		color?: (id: string) => string;
 	};
 }) {
 	// Pad only the full-extent render — the plan window's override viewBox is
@@ -489,6 +490,7 @@ export function PlanDiagram({
 							width={w}
 							height={h}
 							className={monochrome ? MONO_BOX : BOX[status]}
+							style={nodeSelection?.color && { stroke: nodeSelection.color(n.id) }}
 							strokeWidth={nodeSelection?.selectedId === n.id ? 3 : STROKE_W}
 						/>
 						{glow && (

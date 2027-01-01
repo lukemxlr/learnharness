@@ -28,7 +28,7 @@ import type { ChatRecord } from "../core/contracts/chat.ts";
 import type { DailyGoalEntry } from "../core/contracts/daily-goal.ts";
 import type { LearnerMemorySnapshot, LearnerObservation, SessionIntent, SessionLearningContext } from "../core/contracts/learner.ts";
 import { withAppTransaction, emitAppDbEvent } from "../store/sqlite/db.ts";
-import { sanitizeRoadmapNodes } from "../core/goals/dag.ts";
+import { validateRoadmapDag } from "../core/goals/dag.ts";
 import { computeExamReadiness } from "../core/goals/readiness.ts";
 import { buildSessionOpeningPrompt } from "../core/language.ts";
 import { buildCanonicalCompetencyMap, deriveAllCompetencyStates } from "../core/learner/status.ts";
@@ -182,9 +182,10 @@ export function createGoal(input: {
 				permittedAids: input.permittedAids,
 			})
 		: null;
-	const explicitNodes = input.nodes !== undefined ? sanitizeRoadmapNodes(input.nodes) : null;
+	if (input.nodes) assertValidRoadmap(input.nodes);
+	if (input.modules) assertUniqueChapters(input.modules);
 	const modules = input.modules !== undefined ? input.modules : (manual?.modules ?? []);
-	const nodes = explicitNodes ?? manual?.nodes ?? [];
+	const nodes = input.nodes ?? manual?.nodes ?? [];
 
 	const goal: LearningGoal = {
 		id,
@@ -343,6 +344,17 @@ function seedLegacyGoalSyncBaseline(goal: LearningGoal, previousGoalIds: string[
 	}
 }
 
+function assertUniqueChapters(modules: RoadmapModule[]) {
+	if (new Set(modules.map(m => m.id)).size !== modules.length) throw new Error("Duplicate chapter ID.");
+}
+
+function assertValidRoadmap(nodes: RoadmapNode[]) {
+	const dag = validateRoadmapDag(nodes);
+	if (new Set(nodes.map(n => n.id)).size !== nodes.length) throw new Error("Duplicate topic ID.");
+	if (!dag.valid) throw new Error("These prerequisites would create a cycle.");
+	if (dag.danglingPrerequisites.length) throw new Error("A prerequisite is missing from this plan.");
+}
+
 export function updateGoal(
 	id: string,
 	patch: Partial<{
@@ -363,6 +375,11 @@ export function updateGoal(
 ): LearningGoal | null {
 	const existing = stores.goalsStore.getGoal(id);
 	if (!existing) return null;
+
+	if (existing.status === "archived" && (patch.status !== "active" || Object.keys(patch).length !== 1)) {
+		throw new Error("Restore this archived plan before making changes.");
+	}
+	if (patch.modules) assertUniqueChapters(patch.modules);
 
 	const linkedSessionIds = patch.linkedSessionIds !== undefined ? dedupeIds(patch.linkedSessionIds) : undefined;
 	const linkedExamSimIds = patch.linkedExamSimIds !== undefined ? dedupeIds(patch.linkedExamSimIds) : undefined;
@@ -410,7 +427,8 @@ export function updateGoal(
 	}
 
 	if (patch.nodes !== undefined) {
-		next.nodes = linkCompetenciesForNodes(next, sanitizeRoadmapNodes(patch.nodes));
+		assertValidRoadmap(patch.nodes);
+		next.nodes = linkCompetenciesForNodes(next, patch.nodes);
 	}
 
 	if (patch.libraryRefs !== undefined) {
@@ -884,21 +902,27 @@ export function runGoalArchitect(goalId: string, action: GoalArchitectAction): P
 	return pending;
 }
 
-async function runGoalArchitectAction(goalId: string, action: GoalArchitectAction): Promise<GoalArchitectResult> {
+function editableGoal(goalId: string): LearningGoal {
 	const goal = stores.goalsStore.getGoal(goalId);
 	if (!goal) throw new Error("Goal not found.");
+	if (goal.status === "archived") throw new Error("Restore this archived plan first.");
+	return goal;
+}
+
+async function runGoalArchitectAction(goalId: string, action: GoalArchitectAction): Promise<GoalArchitectResult> {
+	const goal = editableGoal(goalId);
 	const nowIso = new Date().toISOString();
 
 	if (action.type === "apply_draft") {
 		return enqueueSqliteGoalWork(() => {
-			const fresh = stores.goalsStore.getGoal(goalId);
-			if (!fresh) throw new Error("Goal not found.");
+			const fresh = editableGoal(goalId);
 			const draft = action.draft ?? fresh.draftPlan;
 			if (!draft || draft.nodes.length === 0) {
 				throw new Error("No study plan draft to save yet.");
 			}
-			const sanitizedNodes = sanitizeRoadmapNodes(draft.nodes);
-			const reconciledNodes = reconcileNodesPreservingProgress(fresh.nodes, sanitizedNodes);
+			assertValidRoadmap(draft.nodes);
+			assertUniqueChapters(draft.modules);
+			const reconciledNodes = reconcileNodesPreservingProgress(fresh.nodes, draft.nodes);
 			const linkedNodes = linkCompetenciesForNodes(fresh, reconciledNodes);
 			const updated: LearningGoal = {
 				...fresh,
@@ -917,8 +941,7 @@ async function runGoalArchitectAction(goalId: string, action: GoalArchitectActio
 
 	if (action.type === "submit_answers") {
 		return enqueueSqliteGoalWork(() => {
-			const fresh = stores.goalsStore.getGoal(goalId);
-			if (!fresh) throw new Error("Goal not found.");
+			const fresh = editableGoal(goalId);
 			const rounds = fresh.architectRounds.map((r) => {
 				if (r.round !== action.round) return r;
 				return {
@@ -945,8 +968,7 @@ async function runGoalArchitectAction(goalId: string, action: GoalArchitectActio
 
 	if (action.type === "generate_manual") {
 		return enqueueSqliteGoalWork(() => {
-			const fresh = stores.goalsStore.getGoal(goalId);
-			if (!fresh) throw new Error("Goal not found.");
+			const fresh = editableGoal(goalId);
 			const plan = buildManualStudyPlan({
 				title: fresh.title,
 				topics: action.topics,
@@ -1037,8 +1059,7 @@ async function runGoalArchitectAction(goalId: string, action: GoalArchitectActio
 				: {}),
 		};
 		return enqueueSqliteGoalWork(() => {
-			const fresh = stores.goalsStore.getGoal(goalId);
-			if (!fresh) throw new Error("Goal not found.");
+			const fresh = editableGoal(goalId);
 			const nextMessages = [
 				...(fresh.coachMessages ?? []),
 				...(userMsg ? [userMsg] : []),
@@ -1075,8 +1096,7 @@ async function runGoalArchitectAction(goalId: string, action: GoalArchitectActio
 		});
 		if (!res.readyToGenerate && res.questions.length > 0) {
 			return enqueueSqliteGoalWork(() => {
-				const fresh = stores.goalsStore.getGoal(goalId);
-				if (!fresh) throw new Error("Goal not found.");
+				const fresh = editableGoal(goalId);
 				const nextRound = fresh.architectRounds.length + 1;
 				const updated: LearningGoal = {
 					...fresh,
@@ -1113,8 +1133,7 @@ async function runGoalArchitectAction(goalId: string, action: GoalArchitectActio
 		existingCompetencies,
 	});
 	return enqueueSqliteGoalWork(() => {
-		const fresh = stores.goalsStore.getGoal(goalId);
-		if (!fresh) throw new Error("Goal not found.");
+		const fresh = editableGoal(goalId);
 		const reconciledNodes = reconcileNodesPreservingProgress(fresh.nodes, plan.nodes);
 		const linkedNodes = linkCompetenciesForNodes(fresh, reconciledNodes);
 		const updated: LearningGoal = {
@@ -1203,8 +1222,7 @@ export function launchGoalSession(
 	},
 ): { chatId: string; title: string; openingPrompt: string; resumed?: true } {
 	return withAppTransaction(() => {
-		const goal = stores.goalsStore.getGoal(goalId);
-		if (!goal) throw new Error("Goal not found.");
+		const goal = editableGoal(goalId);
 		const node = options.nodeId ? goal.nodes.find((n) => n.id === options.nodeId) : undefined;
 		const kind = options.mode === "teach" ? undefined : ("practice" as const);
 		const intent: SessionIntent = options.mode;

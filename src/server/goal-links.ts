@@ -123,13 +123,19 @@ function resolveTarget(
 	throw new GoalLinkError(404, `Exercise not found.`);
 }
 
+function editableLinkGoal(goalId: string): LearningGoal {
+	const goal = stores.goalsStore.getGoal(goalId);
+	if (!goal) throw new GoalLinkError(404, "Goal not found.");
+	if (goal.status === "archived") throw new GoalLinkError(400, "Restore this archived plan first.");
+	return goal;
+}
+
 export function linkGoalContent(
 	goalId: string,
 	kindInput: unknown,
 	contentIdInput: unknown,
 ): { goal: LearningGoal; kind: GoalLinkKind; id: string; added: boolean; target: LinkArrayKey } {
-	const goal = stores.goalsStore.getGoal(goalId);
-	if (!goal) throw new GoalLinkError(404, "Goal not found.");
+	const goal = editableLinkGoal(goalId);
 	const kind = normalizeKind(kindInput);
 	const id = cleanId(contentIdInput);
 	const catalog = goalCatalogReadable();
@@ -149,8 +155,7 @@ export function unlinkGoalContent(
 	kindInput: unknown,
 	contentIdInput: unknown,
 ): { goal: LearningGoal; kind: GoalLinkKind; id: string; removed: boolean } {
-	const goal = stores.goalsStore.getGoal(goalId);
-	if (!goal) throw new GoalLinkError(404, "Goal not found.");
+	const goal = editableLinkGoal(goalId);
 	const kind = normalizeKind(kindInput);
 	const id = cleanId(contentIdInput);
 	const keys: LinkArrayKey[] =

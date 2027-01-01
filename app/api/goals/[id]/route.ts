@@ -1,4 +1,4 @@
-import { deleteGoal, getGoalWithReadiness, GoalLinkError, updateGoal } from "@/src/server";
+import { deleteGoal, getGoalWithReadiness, GoalLinkError, stores, updateGoal } from "@/src/server";
 import type { GoalAdoptedProfile, GoalStatus, RoadmapModule, RoadmapNode, ScopeContract } from "@/src/core";
 import { parseGoalAdoptedProfileSnapshot, parseGoalProfileAdoption, parseLibraryRefArray } from "@/src/core";
 
@@ -61,6 +61,7 @@ function validateNodes(raw: unknown): RoadmapNode[] | null {
 		if (!item || typeof item !== "object" || Array.isArray(item)) return null;
 		const n = item as Record<string, unknown>;
 		if (typeof n.id !== "string" || !n.id.trim() || typeof n.title !== "string" || !n.title.trim()) return null;
+		if (n.prerequisites !== undefined && !isStringArray(n.prerequisites)) return null;
 		out.push({
 			id: n.id.trim(),
 			moduleId: typeof n.moduleId === "string" && n.moduleId.trim() ? n.moduleId.trim() : "core",
@@ -163,6 +164,9 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
 
 export async function DELETE(_req: Request, { params }: { params: Promise<{ id: string }> }) {
 	const { id } = await params;
+	if (stores.goalsStore.getGoal(id)?.status === "archived") {
+		return Response.json({ error: "Restore this archived plan first." }, { status: 400 });
+	}
 	if (!deleteGoal(id)) return Response.json({ error: "Goal not found" }, { status: 404 });
 	return Response.json({ ok: true });
 }
