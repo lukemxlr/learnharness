@@ -26,6 +26,7 @@ import {
 } from "../core/contracts/goals.ts";
 import type { ChatRecord } from "../core/contracts/chat.ts";
 import type { DailyGoalEntry } from "../core/contracts/daily-goal.ts";
+import { readWeek, saveWeek } from "../store/sqlite/weekly-plan.ts";
 import type { LearnerMemorySnapshot, LearnerObservation, SessionIntent, SessionLearningContext } from "../core/contracts/learner.ts";
 import { withAppTransaction, emitAppDbEvent } from "../store/sqlite/db.ts";
 import { sanitizeRoadmapNodes } from "../core/goals/dag.ts";
@@ -444,6 +445,12 @@ export function deleteGoal(id: string): boolean {
 	return withAppTransaction((db) => {
 		const existing = stores.goalsStore.getGoal(id);
 		if (!stores.goalsStore.deleteGoal(id)) return false;
+		const week = readWeek(db);
+		if (week && (week.units.some(u => u.goalId === id) || week.settings.deadlines.some(d => d.goalId === id))) {
+			week.units = week.units.filter(u => u.goalId !== id);
+			week.settings.deadlines = week.settings.deadlines.filter(d => d.goalId !== id);
+			saveWeek(db, week, week.updatedAt);
+		}
 
 		const deletedNodeIds = new Set((existing?.nodes ?? []).map((node) => node.id));
 		// Roadmap node ids (node_1, node_2, ...) are only per-goal unique:

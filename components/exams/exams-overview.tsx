@@ -788,6 +788,7 @@ export function ExamsOverview({
 			<main className="flex-1 overflow-y-auto px-5 py-5 sm:px-6 sm:py-6">
 				<div className="mx-auto max-w-5xl space-y-6">
 					<FeatureHint id="study-plans" />
+					<Link className="inline-flex min-h-11 items-center underline underline-offset-4" href="/exams/week">Weekly plan across all goals</Link>
 					{quickExamOpen && <FeatureHint id="practice-exams" />}
 					{error && (
 						<div

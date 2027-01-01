@@ -132,6 +132,7 @@ export * from "./learner/tutor-context.ts";
 export * from "./language.ts";
 export * from "./activity/index-model.ts";
 export * from "./daily-goal.ts";
+export * from "./weekly-plan.ts";
 export * from "./goals/dag.ts";
 export * from "./goals/readiness.ts";
 export * from "./goals/creation.ts";
