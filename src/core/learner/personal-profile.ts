@@ -5,6 +5,7 @@
  * and shared with a tutor only through the explicit context policy.
  */
 
+import { validDefaults, type Defaults } from "../lesson-controls.ts";
 export const PERSONAL_PROFILE_VERSION = 1 as const;
 export const PERSONAL_PROFILE_DAILY_GOAL_MIN = 5;
 export const PERSONAL_PROFILE_DAILY_GOAL_MAX = 480;
@@ -86,6 +87,7 @@ export interface PersonalProfileSubject {
 }
 
 export interface PersonalProfilePreferences {
+	lessonStyles?: Defaults;
 	explanationDepth?: ExplanationDepth;
 	terminologyLevel?: TerminologyLevel;
 	hintStyle?: HintStyle;
@@ -222,6 +224,7 @@ export function isPersonalProfileEmpty(profile: PersonalLearningProfile): boolea
 	if (profile.subjects.length > 0) return false;
 	const p = profile.preferences;
 	if (
+		p.lessonStyles ||
 		p.explanationDepth ||
 		p.terminologyLevel ||
 		p.hintStyle ||
@@ -323,6 +326,7 @@ export function sanitizePersonalProfile(raw: unknown): PersonalLearningProfile {
 	const preferences: PersonalProfilePreferences = {};
 	if (obj.preferences && typeof obj.preferences === "object" && !Array.isArray(obj.preferences)) {
 		const rawPref = obj.preferences as Record<string, unknown>;
+		if (validDefaults(rawPref.lessonStyles)) preferences.lessonStyles = rawPref.lessonStyles;
 		if (typeof rawPref.explanationDepth === "string" && EXPLANATION_DEPTH_SET.has(rawPref.explanationDepth)) {
 			preferences.explanationDepth = rawPref.explanationDepth as ExplanationDepth;
 		}
@@ -490,6 +494,10 @@ export function parsePersonalProfileBody(raw: unknown): ParsePersonalProfileResu
 			return { ok: true, value: val as T };
 		};
 
+		if (rawPref.lessonStyles !== undefined) {
+			if (!validDefaults(rawPref.lessonStyles)) return { ok: false, error: "Invalid lesson styles." };
+			preferences.lessonStyles = rawPref.lessonStyles;
+		}
 		const depth = checkEnum<ExplanationDepth>(rawPref.explanationDepth, EXPLANATION_DEPTH_SET, "preferences.explanationDepth");
 		if (!depth.ok) return depth;
 		if (depth.value) preferences.explanationDepth = depth.value;

@@ -10,6 +10,7 @@ import {
 	Trash2Icon,
 	XIcon,
 } from "lucide-react";
+import { StyleSelect } from "../lesson-controls";
 import { HostDialog } from "@/components/host-dialog";
 import { Button } from "@/components/ui/button";
 import {
@@ -706,6 +707,7 @@ function ChoiceChips<T extends string>({
 }
 
 export function PreferencesStep({
+	subjects = [],
 	value,
 	dailyGoalInput,
 	onDailyGoalInputChange,
@@ -713,6 +715,7 @@ export function PreferencesStep({
 	onClearSection,
 	disabled = false,
 }: {
+	subjects?: PersonalProfileSubject[];
 	value: PersonalProfilePreferences;
 	dailyGoalInput: string;
 	onDailyGoalInputChange: (raw: string) => void;
@@ -725,6 +728,7 @@ export function PreferencesStep({
 	const goalError = goalValidation.ok ? null : goalValidation.error;
 
 	const hasAny =
+		Boolean(value.lessonStyles) ||
 		Boolean(value.explanationDepth) ||
 		Boolean(value.terminologyLevel) ||
 		Boolean(value.hintStyle) ||
@@ -736,6 +740,7 @@ export function PreferencesStep({
 
 	function patch(partial: Partial<PersonalProfilePreferences>) {
 		const next: PersonalProfilePreferences = { ...value, ...partial };
+		if (!next.lessonStyles?.general && !next.lessonStyles?.subjects.length) delete next.lessonStyles;
 		if (!next.explanationDepth) delete next.explanationDepth;
 		if (!next.terminologyLevel) delete next.terminologyLevel;
 		if (!next.hintStyle) delete next.hintStyle;
@@ -790,6 +795,22 @@ export function PreferencesStep({
 			</div>
 
 			<div className="space-y-4">
+				<fieldset disabled={disabled} className="flex flex-col items-start gap-2 text-sm">
+					<legend className="mb-1 font-medium">Teaching style for new lessons</legend>
+					<p className="text-xs text-muted-foreground">The tutor uses the selected method even when profile sharing is off. Subject defaults take priority.</p>
+					<StyleSelect label="General lesson style" value={value.lessonStyles?.general ?? "adaptive"}
+						onChange={general => patch({ lessonStyles: { general, subjects: value.lessonStyles?.subjects ?? [] } })} />
+					{[...new Map([...subjects.map(s => s.name), ...(value.lessonStyles?.subjects ?? []).map(s => s.subject)]
+						.filter(name => name.trim()).map(name => [name.trim().toLowerCase(), name.trim()])).entries()].map(([key, name]) => {
+						const defaults = value.lessonStyles?.subjects ?? [];
+						const current = defaults.find(s => s.subject.trim().toLowerCase() === key);
+						return <StyleSelect key={key} label={name} value={current?.style} inherit onChange={style => {
+							const next = defaults.filter(s => s !== current);
+							if (style) next.push({ subject: name, style });
+							patch({ lessonStyles: { ...value.lessonStyles, subjects: next } });
+						}} />;
+					})}
+				</fieldset>
 				<ChoiceChips<ExplanationDepth>
 					label="Explanation depth"
 					options={EXPLANATION_DEPTHS}
@@ -1075,6 +1096,7 @@ export function PersonalProfileWizardDialog({
 				)}
 				{step === 2 && (
 					<PreferencesStep
+						subjects={draft.subjects}
 						value={draft.preferences}
 						dailyGoalInput={dailyGoalInput}
 						onDailyGoalInputChange={setDailyGoalInput}

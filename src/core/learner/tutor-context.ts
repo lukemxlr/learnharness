@@ -59,7 +59,7 @@ export function profileFields(profile: PersonalLearningProfile): TutorField[] {
 	for (const s of profile.subjects) {
 		for (const [k, v] of Object.entries(s)) if (k !== "id") add("subjects." + s.id + "." + k, k, v, s.name + " · ");
 	}
-	for (const [k, v] of Object.entries(profile.preferences)) add("preferences." + k, k, v);
+	for (const [k, v] of Object.entries(profile.preferences)) if (k !== "lessonStyles") add("preferences." + k, k, v);
 	return fields;
 }
 

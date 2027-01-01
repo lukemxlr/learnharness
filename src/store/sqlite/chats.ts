@@ -1,3 +1,5 @@
+import { defaultStyle } from "../../core/lesson-controls.ts";
+import { readPersonalProfile } from "./personal-profile.ts";
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import {
@@ -212,16 +214,21 @@ export function createSqliteChatStore(dataDir?: string): ChatStore {
 		const normalizedTitle = title.trim() || "Untitled session";
 		const dbKind = kind === "practice" ? "practice" : "teach";
 		const initialPhase = phaseAt3Lh([]);
-
+		let settings: ChatSettings | undefined;
 		withAppTransaction((db) => {
+			if (!kind) {
+				const style = defaultStyle(readPersonalProfile(db).preferences.lessonStyles, learningContext?.subject);
+				// Absence always means adaptive, including chats predating style controls.
+				if (style !== "adaptive") settings = { lesson: { style } };
+			}
 			db.prepare(
 				`INSERT INTO chats (
 					id, version, title, kind, auto_title_pending,
 					created_at, updated_at, modified_at,
 					message_count, phase, pending_question, pending_problem,
 					goal_id, roadmap_node_id, subject, topic,
-					learning_context_json
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, 0, ?, ?, ?, ?, ?)`,
+					learning_context_json, settings_json
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, 0, ?, ?, ?, ?, ?, ?)`,
 			).run(
 				id,
 				CURRENT_CHAT_VERSION,
@@ -237,6 +244,7 @@ export function createSqliteChatStore(dataDir?: string): ChatStore {
 				learningContext?.subject ?? null,
 				learningContext?.topic ?? null,
 				learningContext ? JSON.stringify(learningContext) : null,
+				settings ? JSON.stringify(settings) : null,
 			);
 			db.prepare("INSERT INTO chat_messages (chat_id, messages_json) VALUES (?, '[]')").run(id);
 		}, dataDir);
@@ -244,6 +252,7 @@ export function createSqliteChatStore(dataDir?: string): ChatStore {
 		emitAppDbEvent("chats-changed", {}, dataDir);
 
 		const created: PersistedChatRecord = {
+			...(settings ? { settings } : {}),
 			id,
 			title: normalizedTitle,
 			...(autoTitlePending ? { autoTitlePending: true as const } : {}),
@@ -436,7 +445,9 @@ export function createSqliteChatStore(dataDir?: string): ChatStore {
 
 	function saveSettings(id: string, settings: ChatSettings): void {
 		withAppTransaction((db) => {
-			requireChatRow(db, id);
+			const row = requireChatRow(db, id);
+			const lesson = parseOptionalJson<ChatSettings>(row.settings_json)?.lesson;
+			if (lesson && !settings.lesson) settings = { ...settings, lesson };
 			const now = new Date().toISOString();
 			db.prepare("UPDATE chats SET version = ?, settings_json = ?, modified_at = ? WHERE id = ?").run(
 				CURRENT_CHAT_VERSION,

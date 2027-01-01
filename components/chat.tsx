@@ -112,6 +112,7 @@ import type { PluginQuestionDraft } from "./session-core";
 import { SessionFind } from "@/components/session-find";
 import { SessionMessageNavigation, scrollSessionTarget } from "@/components/session-navigation";
 import type { LessonEditor } from "./lesson-editor";
+import { LessonControls } from "./lesson-controls";
 import { lessonSections, readingPoint } from "./lesson-sections";
 import { pluginSelectionButtons, SelectionToolbar } from "@/components/selection-toolbar";
 import { createCiteAction, type CitationEditTarget } from "@/components/citation-actions";
@@ -2004,6 +2005,7 @@ export function Chat({
 	const segment = sideThread.state && nativeMessages.find(message => message.id === sideThread.state?.segmentId);
 	const segmentText = segment?.role === "assistant" ? segment.content.find(block => block.type === "text")?.text.trim().slice(0, 240) : undefined;
 	const notes = pluginSnapshot.plugins.find(plugin => plugin.info.id === "session-notes" && plugin.info.enabled && plugin.phase === "active");
+	const openNotes = notes?.actions.find(action => action.id === "open-notes");
 	const review = notes?.selectionActions?.find(entry => entry.action.id === "review-side-answer");
 	const reviewAnswer = review && pluginManager && surfaceTarget ? (citation: import("@/src/core").TutorCitation, answer: string) => {
 		const boundary = findSurfaceBoundary(surfaceTarget);
@@ -3644,6 +3646,16 @@ export function Chat({
 					showSolution={!!progress?.solution}
 					adjustment={progress?.adjustment}
 					preparationStatus={<>
+						{kind !== "practice" && <LessonControls key={chatId} chatId={chatId}
+							disabled={busy || compacting || !!pending || pluginOwnsDock || dictation.active || reconciliation !== "ready"}
+							cardEditor={<FlashcardLink from="session" id={chatId} />}
+							onNotes={openNotes && pluginManager ? () => { void pluginManager.runAction("session-notes", openNotes, captureActionContext); } : undefined}
+							onPrompt={prompt => {
+								const next = [textRef.current, prompt].filter(Boolean).join("\n\n");
+								applyText(next);
+								storedDraft?.save(next);
+								composerInputRef.current?.focus();
+							}} />}
 						{preparationError && <p role="alert" className="px-4 py-2 text-sm text-destructive">{preparationError}</p>}
 					</>}
 					pluginQuestion={pendingPlugin}
