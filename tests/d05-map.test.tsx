@@ -67,9 +67,15 @@ it("shows an optional prerequisite-first path, zooms and folds a large map", asy
 it("edits prerequisites without a graph and prevents cycles before saving", async () => {
 	const { NodeInspector } = await import("../components/exams/node-inspector.tsx");
 	const saved: RoadmapNode[] = [];
+	const launches: unknown[] = [];
 	const click = await mount(<NodeInspector node={nodes[1]!} allNodes={nodes} modules={modules} meta={undefined}
 		competencies={[]} watchpoints={[]} launching={false} saving={false} onClose={() => {}}
-		onLaunch={() => {}} onSaveNode={async node => {saved.push(node);}} onDeleteNode={async () => {}} />);
+		onLaunch={(mode, opts) => launches.push({mode, ...opts})} onSaveNode={async node => {saved.push(node);}} onDeleteNode={async () => {}} />);
+	await click("Explain why Topic 1 needs Topic 0");
+	assert.deepEqual(launches, [{
+		mode: "teach", fresh: true,
+		openingPrompt: 'How does "Topic 1" use "Topic 0"? Show a concrete example. If the prerequisite is unnecessary or uncertain, say so.',
+	}]);
 	await click("Edit prerequisites");
 	await click("Add Topic 99");
 	assert.match(document.querySelector('[role="alert"]')!.textContent!, /cycle/);
@@ -85,7 +91,7 @@ it("keeps archived topic history readable without edit or launch actions", async
 		competencies={[]} watchpoints={[]} launching={false} saving={false} onClose={() => {}}
 		onLaunch={() => {}} onSaveNode={async () => {}} onDeleteNode={async () => {}} />);
 	assert.match(document.body.textContent!, /Topic 0/);
-	assert.doesNotMatch(document.body.textContent!, /Edit|Learn Topic|Practice/);
+	assert.doesNotMatch(document.body.textContent!, /Edit|Learn Topic|Practice|Explain/);
 });
 
 it("keeps the archived list navigable without study actions", async () => {

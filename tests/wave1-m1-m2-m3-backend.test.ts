@@ -127,6 +127,32 @@ it("resumes the same topic lesson without replaying its opening prompt", async (
 	assert.notEqual(launchGoalSession(goal.id, { nodeId, mode: "teach" }).chatId, first.chatId);
 });
 
+it("persists distinct identities and edges when a title match claims another draft ID", async () => {
+	const { createGoal, getGoalWithReadiness, runGoalArchitect } = await import("../src/server/goals.ts");
+	for (const type of ["apply_draft", "generate_plan"] as const) {
+		const goal = createGoal({kind: "learning_goal", title: type, subject: type, topics: ["Prior"]});
+		const prior = goal.nodes[0]!;
+		const draft = {
+			modules: goal.modules, scopeContract: goal.scopeContract,
+			nodes: [
+				{...prior, title: "  PRIOR  ", id: "replacement", competencyIds: []},
+				{...prior, title: "New", prerequisites: ["replacement"], competencyIds: []},
+				{...prior, title: "Last", id: "last", prerequisites: [prior.id], competencyIds: []},
+			],
+		};
+		await runGoalArchitect(goal.id, type === "apply_draft" ? {type, draft} : {
+			type, engine: scriptedToolEngine([{name: "submit_study_plan", arguments: draft}]),
+		});
+		const nodes = getGoalWithReadiness(goal.id)!.goal.nodes;
+		assert.equal(new Set(nodes.map(n => n.id)).size, 3);
+		assert.equal(nodes[0]!.id, prior.id);
+		assert.deepEqual(nodes[0]!.competencyIds, prior.competencyIds);
+		assert.equal(new Set(nodes.flatMap(n => n.competencyIds)).size, 3);
+		assert.deepEqual(nodes.map(n => n.prerequisites), [[], [prior.id], [nodes[1]!.id]]);
+		assert.equal(validateRoadmapDag(nodes).valid, true);
+	}
+});
+
 it("does not recreate a plan deleted during a coach reply", async () => {
 	const { createGoal, deleteGoal, getGoalWithReadiness, runGoalArchitect } = await import("../src/server/goals.ts");
 	const goal = createGoal({ kind: "learning_goal", title: "Coach race", subject: "Physics" });

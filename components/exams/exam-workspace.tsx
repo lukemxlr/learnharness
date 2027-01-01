@@ -301,7 +301,7 @@ export function ExamWorkspace({
 		[data.goal.nodes, selectedNodeId],
 	);
 
-	async function launchSession(nodeId: string | undefined, mode: TopicLaunchMode, opts?: { fresh?: boolean }) {
+	async function launchSession(nodeId: string | undefined, mode: TopicLaunchMode, opts?: { fresh?: boolean; openingPrompt?: string }) {
 		setLaunchingNodeId(nodeId ?? "__next");
 		setBanner(null);
 		setBannerRetry(null);
@@ -309,7 +309,7 @@ export function ExamWorkspace({
 			const res = await fetch(`/api/goals/${encodeURIComponent(data.goal.id)}/sessions`, {
 				method: "POST",
 				headers: { "content-type": "application/json" },
-				body: JSON.stringify({ ...(nodeId ? { nodeId } : {}), mode, ...(opts?.fresh ? { fresh: true } : {}) }),
+				body: JSON.stringify({ ...(nodeId ? { nodeId } : {}), mode, fresh: opts?.fresh, openingPrompt: opts?.openingPrompt }),
 			});
 			const payload = (await res.json().catch(() => ({}))) as { chatId?: string; openingPrompt?: string; resumed?: boolean; error?: string };
 			if (!res.ok || !payload.chatId) {

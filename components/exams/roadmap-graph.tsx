@@ -59,7 +59,7 @@ export function RoadmapGraph({ nodes: topics, metaByNodeId, selectedNodeId, reco
 				<output>{zoom}%</output>
 				<Button variant="outline" className="size-11" aria-label="Zoom in" disabled={zoom >= 200} onClick={() => setZoom(zoom + 25)}>+</Button>
 			</div>
-			<p className="px-4 text-xs text-muted-foreground">Arrows point from a prerequisite to the topic that uses it.
+			<p className="px-4 text-xs text-muted-foreground">Arrows point from a prerequisite to the topic that uses it. Select a topic to see its prerequisites.
 				{path && " Steps follow prerequisites across the whole plan. Your chapter order stays the same."}</p>
 			{chapters.size > 1 && <details className="px-4 text-sm">
 				<summary className="cursor-pointer py-3">Visible chapters ({chapters.size - hidden.length}/{chapters.size})</summary>

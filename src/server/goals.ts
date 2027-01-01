@@ -52,7 +52,7 @@ import { isValidLibraryEntryId, syncGoalLibraryAccess, type GoalLibrarySyncMeta,
 import { inspectPdfBytes } from "./pdf-page-inspector.ts";
 import { resolveConfiguredRoleEngine } from "./role-engine.ts";
 import { effectiveSettings, stores } from "./stores.ts";
-import { assertValidGoalLinkIds } from "./goal-links.ts";
+import { assertGoalNotArchived, assertValidGoalLinkIds } from "./goal-links.ts";
 import { parseGoalAdoptedProfileSnapshot } from "../core/goals/creation.ts";
 
 function deriveStateMap(now: Date, memory?: LearnerMemorySnapshot) {
@@ -238,8 +238,9 @@ function normalizeTopicKey(title: string): string {
 export function reconcileNodesPreservingProgress(
 	existingNodes: readonly RoadmapNode[],
 	incomingNodes: readonly RoadmapNode[],
+	positionalIds = false,
 ): RoadmapNode[] {
-	if (existingNodes.length === 0) return [...incomingNodes];
+	assertValidRoadmap(incomingNodes);
 	const byId = new Map(existingNodes.map((n) => [n.id, n]));
 	const byTitle = new Map<string, RoadmapNode>();
 	for (const node of existingNodes) {
@@ -251,7 +252,7 @@ export function reconcileNodesPreservingProgress(
 
 	const merged = incomingNodes.map((incoming) => {
 		let match: RoadmapNode | undefined;
-		const idMatch = byId.get(incoming.id);
+		const idMatch = positionalIds ? undefined : byId.get(incoming.id);
 		if (idMatch && !claimedExistingIds.has(idMatch.id)) {
 			match = idMatch;
 		} else {
@@ -260,7 +261,13 @@ export function reconcileNodesPreservingProgress(
 				match = titleMatch;
 			}
 		}
-		if (!match) return incoming;
+		if (!match) {
+			if (!byId.has(incoming.id)) return incoming;
+			// A positional ID or a title match already occupies this saved identity.
+			const id = `node_${randomUUID()}`;
+			idRemap.set(incoming.id, id);
+			return { ...incoming, id };
+		}
 		claimedExistingIds.add(match.id);
 		if (incoming.id !== match.id) {
 			idRemap.set(incoming.id, match.id);
@@ -275,17 +282,12 @@ export function reconcileNodesPreservingProgress(
 		};
 	});
 
-	if (idRemap.size === 0) return merged;
-	return merged.map((node) => ({
+	const result = merged.map(node => ({
 		...node,
-		prerequisites: Array.from(
-			new Set(
-				node.prerequisites
-					.map((prereq) => idRemap.get(prereq) ?? prereq)
-					.filter((prereq) => prereq !== node.id),
-			),
-		),
+		prerequisites: node.prerequisites.map(id => idRemap.get(id) ?? id),
 	}));
+	assertValidRoadmap(result);
+	return result;
 }
 
 function linkCompetenciesForNodes(goal: LearningGoal, nodes: RoadmapNode[]): RoadmapNode[] {
@@ -348,7 +350,7 @@ function assertUniqueChapters(modules: RoadmapModule[]) {
 	if (new Set(modules.map(m => m.id)).size !== modules.length) throw new Error("Duplicate chapter ID.");
 }
 
-function assertValidRoadmap(nodes: RoadmapNode[]) {
+function assertValidRoadmap(nodes: readonly RoadmapNode[]) {
 	const dag = validateRoadmapDag(nodes);
 	if (new Set(nodes.map(n => n.id)).size !== nodes.length) throw new Error("Duplicate topic ID.");
 	if (!dag.valid) throw new Error("These prerequisites would create a cycle.");
@@ -725,6 +727,7 @@ export async function attachMaterialToGoal(goalId: string, attachmentId: string)
 	return withLongRunningProfileOperation("goal-attach-material", async () => {
 	const goal = stores.goalsStore.getGoal(goalId);
 	if (!goal) return null;
+	assertGoalNotArchived(goal);
 	const loaded = readAttachmentBytes(attachmentId);
 	if (!loaded) throw new Error("Uploaded file could not be found.");
 
@@ -811,6 +814,7 @@ export async function attachMaterialToGoal(goalId: string, attachmentId: string)
 	return enqueueSqliteGoalWork(() => {
 		const fresh = stores.goalsStore.getGoal(goalId);
 		if (!fresh) return null;
+		assertGoalNotArchived(fresh);
 		const materials = [
 			...fresh.materials.filter((m) => m.attachmentId !== attachmentId),
 			coverage,
@@ -905,7 +909,7 @@ export function runGoalArchitect(goalId: string, action: GoalArchitectAction): P
 function editableGoal(goalId: string): LearningGoal {
 	const goal = stores.goalsStore.getGoal(goalId);
 	if (!goal) throw new Error("Goal not found.");
-	if (goal.status === "archived") throw new Error("Restore this archived plan first.");
+	assertGoalNotArchived(goal);
 	return goal;
 }
 
@@ -920,7 +924,6 @@ async function runGoalArchitectAction(goalId: string, action: GoalArchitectActio
 			if (!draft || draft.nodes.length === 0) {
 				throw new Error("No study plan draft to save yet.");
 			}
-			assertValidRoadmap(draft.nodes);
 			assertUniqueChapters(draft.modules);
 			const reconciledNodes = reconcileNodesPreservingProgress(fresh.nodes, draft.nodes);
 			const linkedNodes = linkCompetenciesForNodes(fresh, reconciledNodes);
@@ -975,7 +978,7 @@ async function runGoalArchitectAction(goalId: string, action: GoalArchitectActio
 				excludedTopics: action.excludedTopics,
 				permittedAids: action.permittedAids,
 			});
-			const reconciledNodes = reconcileNodesPreservingProgress(fresh.nodes, plan.nodes);
+			const reconciledNodes = reconcileNodesPreservingProgress(fresh.nodes, plan.nodes, true);
 			const linkedNodes = linkCompetenciesForNodes(fresh, reconciledNodes);
 			const updated: LearningGoal = {
 				...fresh,

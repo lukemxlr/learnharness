@@ -123,11 +123,15 @@ function resolveTarget(
 	throw new GoalLinkError(404, `Exercise not found.`);
 }
 
-function editableLinkGoal(goalId: string): LearningGoal {
+export function editableLinkGoal(goalId: string): LearningGoal {
 	const goal = stores.goalsStore.getGoal(goalId);
 	if (!goal) throw new GoalLinkError(404, "Goal not found.");
-	if (goal.status === "archived") throw new GoalLinkError(400, "Restore this archived plan first.");
+	assertGoalNotArchived(goal);
 	return goal;
+}
+
+export function assertGoalNotArchived(goal: LearningGoal) {
+	if (goal.status === "archived") throw new GoalLinkError(400, "Restore this archived plan first.");
 }
 
 export function linkGoalContent(

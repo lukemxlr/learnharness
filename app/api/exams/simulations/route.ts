@@ -4,7 +4,7 @@ import {
 	parseLibraryRefArray,
 	type ExamSimSourceMode,
 } from "@/src/core";
-import { createMockExamSimulation, listExamSimulations } from "@/src/server";
+import { GoalLinkError, createMockExamSimulation, listExamSimulations } from "@/src/server";
 
 export const dynamic = "force-dynamic";
 
@@ -45,6 +45,7 @@ export async function POST(req: Request) {
 		});
 		return Response.json({ simulation }, { status: 201 });
 	} catch (err) {
+		if (err instanceof GoalLinkError) return Response.json({ error: err.message }, { status: err.status });
 		if (err instanceof ModelsNotConfiguredError || err instanceof ProviderKeyMissingError) {
 			return Response.json(err.envelope, { status: 503 });
 		}

@@ -82,7 +82,7 @@ export function NodeInspector({
 	saving: boolean;
 	onClose: () => void;
 	onSelectNode?: (nodeId: string) => void;
-	onLaunch: (mode: TopicLaunchMode, opts?: { fresh?: boolean }) => void;
+	onLaunch: (mode: TopicLaunchMode, opts?: { fresh?: boolean; openingPrompt?: string }) => void;
 	onSaveNode: (updated: RoadmapNode) => Promise<void>;
 	onDeleteNode: (nodeId: string) => Promise<void>;
 }) {
@@ -339,7 +339,11 @@ export function NodeInspector({
 							<p className="text-sm text-muted-foreground leading-relaxed">{node.description}</p>
 
 							<Prerequisites key={JSON.stringify([node.id, node.prerequisites, readOnly])} node={node} nodes={allNodes} meta={metaByNodeId}
-								onSelect={onSelectNode} onSave={readOnly ? undefined : onSaveNode} saving={saving} />
+								onExplain={readOnly ? undefined : prerequisite => onLaunch("teach", {
+									fresh: true,
+									openingPrompt: `How does "${node.title}" use "${prerequisite.title}"? Show a concrete example. If the prerequisite is unnecessary or uncertain, say so.`,
+								})}
+								launching={launching} onSelect={onSelectNode} onSave={readOnly ? undefined : onSaveNode} saving={saving} />
 							{!readOnly && <>
 							{/* Recommended Primary CTA + Secondary CTA */}
 							<div className="grid grid-cols-1 gap-2 pt-1">
@@ -631,7 +635,9 @@ export function NodeInspector({
 	);
 }
 
-function Prerequisites({ node, nodes, meta, saving, onSave, onSelect }: {
+function Prerequisites({ node, nodes, meta, saving, onSave, onSelect, onExplain, launching }: {
+	onExplain?: (prerequisite: RoadmapNode) => void;
+	launching: boolean;
 	node: RoadmapNode;
 	nodes: readonly RoadmapNode[];
 	meta?: ReadonlyMap<string, RoadmapNodeDisplayMeta>;
@@ -667,6 +673,9 @@ function Prerequisites({ node, nodes, meta, saving, onSave, onSelect }: {
 							{!ready && <span className="block text-muted-foreground">Review before {node.title}</span>}
 							{n.description && <span className="block text-muted-foreground">{n.description}</span>}
 						</button>
+						{!draft && onExplain && <button type="button" className="min-h-11 text-primary underline"
+							aria-label={`Explain why ${node.title} needs ${n.title}`} disabled={saving || launching}
+							onClick={() => onExplain(n)}>Explain</button>}
 						{draft && <button type="button" aria-label={"Remove " + n.title} className="min-h-11"
 							onClick={() => change(ids.filter(id => id !== n.id))}>Remove</button>}
 					</div>

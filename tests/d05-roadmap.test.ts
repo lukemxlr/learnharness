@@ -107,3 +107,52 @@ it("rejects malformed prerequisites and duplicate chapter IDs on creation", asyn
 		assert.equal(response.status, 400);
 	}
 });
+
+it("keeps B and its progress when positional IDs shift after deleting A", async () => {
+	const goal = server.createGoal({kind: "learning_goal", title: "Positions", subject: "Positions", topics: ["A", "B", "C"]});
+	const [, b, c] = goal.nodes;
+	assert(b && c);
+	await server.updateGoal(goal.id, {nodes: [{...b, prerequisites: []}, c]});
+	await server.runGoalArchitect(goal.id, {type: "generate_manual", topics: ["B", "D", "E"]});
+	const saved = server.getGoalWithReadiness(goal.id)!.goal;
+	const [first, second, third] = saved.nodes;
+	assert(first && second && third);
+	assert.equal(first.id, b.id);
+	assert.deepEqual(first.competencyIds, b.competencyIds);
+	assert.equal(new Set(saved.nodes.map(n => n.id)).size, 3);
+	assert.deepEqual(saved.nodes.map(n => n.prerequisites), [[], [first.id], [second.id]]);
+	for (const node of saved.nodes) {
+		const comp = server.getLearnerMemorySnapshot().competencies.find(x => x.id === node.competencyIds[0]);
+		assert.equal(comp?.topic, node.title);
+		assert.ok(comp?.roadmapNodeIds.includes(node.id));
+	}
+});
+
+it("blocks simulation creation for archived plans, including archival before save", async () => {
+	const { POST } = await import("../app/api/exams/simulations/route.ts");
+	const goal = server.createGoal({kind: "learning_goal", title: "Exam", subject: "Math", topics: ["A"]});
+	const input = {goalId: goal.id, templateOnly: true};
+	const pending = server.createMockExamSimulation(input);
+	const archived = server.updateGoal(goal.id, {status: "archived"});
+	await assert.rejects(pending, /archived/);
+	const response = await POST(new Request("http://localhost/api/exams/simulations", {
+		method: "POST", body: JSON.stringify(input),
+	}));
+	assert.equal(response.status, 400);
+	assert.deepEqual(server.listExamSimulations(), []);
+	assert.deepEqual(server.stores.goalsStore.getGoal(goal.id), archived);
+});
+
+it("keeps materials and timestamps unchanged when archived before or during extraction", async () => {
+	const { POST } = await import("../app/api/goals/[id]/architect/route.ts");
+	const goal = server.createGoal({kind: "learning_goal", title: "Materials", subject: "Math"});
+	const { ref } = server.storeAttachment({bytes: Buffer.from("Synthetic"), filename: "lesson.txt", dataDir: DATA_DIR});
+	const pending = server.attachMaterialToGoal(goal.id, ref.id);
+	const archived = server.updateGoal(goal.id, {status: "archived"});
+	await assert.rejects(pending, /archived/);
+	const response = await POST(new Request("http://localhost/api/goals/" + goal.id + "/architect", {
+		method: "POST", body: JSON.stringify({action: "attach_material", attachmentId: ref.id}),
+	}), {params: Promise.resolve({id: goal.id})});
+	assert.equal(response.status, 400);
+	assert.deepEqual(server.stores.goalsStore.getGoal(goal.id), archived);
+});
