@@ -1,3 +1,5 @@
+import { evidenceGroups } from "../core/goals/source-rules.ts";
+import { assertCurrentSources, goalSources, guardGoalEngine, sourceBrief } from "./goal-source-rules.ts";
 import { defaultPractice } from "../core/practice-config.ts";
 /**
  * M3 Exams, Free Learning Goals, Study Plan Architect & Direct Session Launch Service (Zone-4 server layer).
@@ -47,7 +49,7 @@ import { extractDocumentFromBytes } from "./document-extract.ts";
 import { buildExamDaysByCompetency, ensureCompetency } from "./learner-memory.ts";
 import { createGoalMaterialTools, createOnDemandCoverageTracker } from "./goal-material-tools.ts";
 import { assembleMaterialBundle, type AssembledMaterialBundle, type MaterialBundleSource } from "./material-bundle.ts";
-import { expandLibraryRefsToMaterialSources } from "./library.ts";
+import { expandLibraryRefsToMaterialSources, expandSessionLibraryAccessToMaterialSources } from "./library.ts";
 import { isValidLibraryEntryId, syncGoalLibraryAccess, type GoalLibrarySyncMeta, type LibraryRef, type SessionLibraryAccess } from "../core/contracts/library.ts";
 import { inspectPdfBytes } from "./pdf-page-inspector.ts";
 import { resolveConfiguredRoleEngine } from "./role-engine.ts";
@@ -355,6 +357,7 @@ export function updateGoal(
 		modules: RoadmapModule[];
 		nodes: RoadmapNode[];
 		libraryRefs: LibraryRef[];
+		sourceRules: NonNullable<LearningGoal["sourceRules"]>;
 		linkedSessionIds: string[];
 		linkedExamSimIds: string[];
 		linkedCardIds: string[];
@@ -391,6 +394,7 @@ export function updateGoal(
 		...(patch.status !== undefined ? { status: patch.status } : {}),
 		...(patch.scopeContract !== undefined ? { scopeContract: patch.scopeContract } : {}),
 		...(patch.modules !== undefined ? { modules: patch.modules } : {}),
+		...(patch.sourceRules !== undefined ? { sourceRules: patch.sourceRules } : {}),
 		...(patch.libraryRefs !== undefined ? { libraryRefs: patch.libraryRefs, latestMaterialCoverage: undefined } : {}),
 		...(linkedSessionIds !== undefined ? { linkedSessionIds } : {}),
 		...(linkedExamSimIds !== undefined ? { linkedExamSimIds } : {}),
@@ -418,6 +422,23 @@ export function updateGoal(
 		const nextIds = patch.libraryRefs.map((ref) => ref.id);
 		if (JSON.stringify(previousIds) !== JSON.stringify(nextIds)) {
 			seedLegacyGoalSyncBaseline(existing, previousIds);
+			const removed = previousIds.filter(id => !nextIds.includes(id));
+			if (removed.length || existing.revokedSourceIds?.length) {
+				const active = new Set([...nextIds, ...goalSources(next).map(s => s.id)]);
+				const revoked = new Set([...(existing.revokedSourceIds ?? []), ...removed]);
+				if (removed.length) {
+					next.sourceRevokedAt = Date.now();
+					for (const source of goalSources(existing)) if (!active.has(source.id)) revoked.add(source.id);
+					const rules = structuredClone(existing.sourceRules);
+					next.sourceRules = rules?.filter(rule => active.has(rule.id));
+					for (const { entries, conflict } of evidenceGroups(rules ?? [])) {
+						if (conflict && entries.some(e => e.item.chosen && !active.has(e.rule.id))) {
+							for (const { item } of entries) item.pending = true;
+						}
+					}
+				}
+				next.revokedSourceIds = [...revoked].filter(id => !active.has(id));
+			}
 		}
 	}
 
@@ -831,7 +852,7 @@ async function gatherGoalMaterials(
 	});
 	return {
 		sources: allSources,
-		text: bundle.text,
+		text: [sourceBrief(goal, allSources), bundle.text].filter(Boolean).join("\n\n"),
 		images: bundle.images,
 		coverage: bundle.coverage,
 		warnings: bundle.warnings,
@@ -977,10 +998,10 @@ async function runGoalArchitectAction(goalId: string, action: GoalArchitectActio
 		const savedReply = goal.coachMessages?.find((message) => message.id === coachReplyId && message.role === "assistant");
 		if (savedReply) return { goal, coachMessage: savedReply, readyToGenerate: Boolean(savedReply.proposedPlan) };
 	}
-	const engine = action.engine ?? resolveConfiguredRoleEngine("scopeArchitect", {
+	const engine = guardGoalEngine(goal, action.engine ?? resolveConfiguredRoleEngine("scopeArchitect", {
 		background: false,
 		...(action.type === "coach_chat" ? { model: action.model } : {}),
-	});
+	}));
 	const supportsVision = engine.model.input?.includes("image") ?? false;
 	const gathered = await gatherGoalMaterials(goal, supportsVision, action.type === "coach_chat");
 
@@ -996,7 +1017,7 @@ async function runGoalArchitectAction(goalId: string, action: GoalArchitectActio
 					...(action.attachments?.length ? { attachments: action.attachments } : {}),
 				}
 			: null;
-		const priorHistory = goal.coachMessages ?? [];
+		const priorHistory = (goal.coachMessages ?? []).filter(m => !goal.sourceRevokedAt || Date.parse(m.at) > goal.sourceRevokedAt);
 		const coverageTracker = createOnDemandCoverageTracker();
 		const materialTools =
 			gathered.sources.length > 0
@@ -1009,7 +1030,7 @@ async function runGoalArchitectAction(goalId: string, action: GoalArchitectActio
 				: undefined;
 		const turn = await coachStudyPlanTurn({
 			engine,
-			goal,
+			goal: goal.sourceRevokedAt ? { ...goal, draftPlan: undefined } : goal,
 			history: priorHistory,
 			userMessage:
 				trimmedUserText ||
@@ -1039,6 +1060,7 @@ async function runGoalArchitectAction(goalId: string, action: GoalArchitectActio
 		return enqueueSqliteGoalWork(() => {
 			const fresh = stores.goalsStore.getGoal(goalId);
 			if (!fresh) throw new Error("Goal not found.");
+			assertCurrentSources(goal);
 			const nextMessages = [
 				...(fresh.coachMessages ?? []),
 				...(userMsg ? [userMsg] : []),
@@ -1065,10 +1087,12 @@ async function runGoalArchitectAction(goalId: string, action: GoalArchitectActio
 	const materialsText = [gathered.text, action.extraContext?.trim() ?? ""].filter(Boolean).join("\n\n");
 	const existingCompetencies = stores.learnerStore.listCompetencies();
 
+	const cutoff = goal.sourceRevokedAt;
+	const planningGoal = cutoff ? { ...goal, architectRounds: goal.architectRounds.filter(round => Date.parse(round.createdAt) > cutoff) } : goal;
 	if (action.type === "ask_questions") {
 		const res = await proposeArchitectQuestions({
 			engine,
-			goal,
+			goal: planningGoal,
 			materialsText,
 			materialImages: gathered.images,
 			existingCompetencies,
@@ -1077,6 +1101,7 @@ async function runGoalArchitectAction(goalId: string, action: GoalArchitectActio
 			return enqueueSqliteGoalWork(() => {
 				const fresh = stores.goalsStore.getGoal(goalId);
 				if (!fresh) throw new Error("Goal not found.");
+				assertCurrentSources(goal);
 				const nextRound = fresh.architectRounds.length + 1;
 				const updated: LearningGoal = {
 					...fresh,
@@ -1107,7 +1132,7 @@ async function runGoalArchitectAction(goalId: string, action: GoalArchitectActio
 	// action.type === "generate_plan" — LLM runs outside serial queue, save runs atomically inside.
 	const plan = await generateStudyPlan({
 		engine,
-		goal,
+		goal: planningGoal,
 		materialsText,
 		materialImages: gathered.images,
 		existingCompetencies,
@@ -1115,6 +1140,7 @@ async function runGoalArchitectAction(goalId: string, action: GoalArchitectActio
 	return enqueueSqliteGoalWork(() => {
 		const fresh = stores.goalsStore.getGoal(goalId);
 		if (!fresh) throw new Error("Goal not found.");
+		assertCurrentSources(goal);
 		const reconciledNodes = reconcileNodesPreservingProgress(fresh.nodes, plan.nodes);
 		const linkedNodes = linkCompetenciesForNodes(fresh, reconciledNodes);
 		const updated: LearningGoal = {
@@ -1185,6 +1211,19 @@ export function syncChatLibraryAccessWithGoal(chat: ChatRecord): SessionLibraryA
 			libraryAccess: synced.libraryAccess,
 			goalLibrarySync: synced.goalLibrarySync,
 		});
+	}
+	// Subtract revoked files even when a wider session grant covers them.
+	// Keep the learner's saved selection intact for future turns.
+	if (goal.revokedSourceIds?.length && synced.libraryAccess.mode !== "off") {
+		const revoked = new Set(goal.revokedSourceIds);
+		// Explicit file re-grants survive sync as manual extras.
+		if (synced.libraryAccess.mode === "selected") {
+			for (const id of synced.libraryAccess.allowedIds) revoked.delete(id);
+		}
+		const files = expandSessionLibraryAccessToMaterialSources(synced.libraryAccess);
+		if (files.some(file => revoked.has(file.sourceId))) {
+			return { mode: "selected", allowedIds: files.map(file => file.sourceId).filter(id => !revoked.has(id)) };
+		}
 	}
 	return synced.libraryAccess;
 }

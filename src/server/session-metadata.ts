@@ -3,6 +3,7 @@ import type { PiEngine } from "../agent/models.ts";
 import { runSubmitAgent } from "../agent/subagents/submit-agent.ts";
 import type { CallUsage, ChatRecord } from "../core/contracts/chat.ts";
 import { emit } from "../core/events.ts";
+import { sideSafeHistory } from "./side-source-access.ts";
 import { failedOutputCallIds, userFacingTextOf, type LhMessage } from "../core/native-messages.ts";
 import type { ChatStore } from "../core/ports.ts";
 import { withAppTransaction, emitAppDbEvent } from "../store/sqlite/db.ts";
@@ -42,7 +43,7 @@ export async function inferSessionMetadata(
 	const isDialogue = (message: LhMessage) => message.role === "user" || message.role === "assistant";
 	const lastMessage = chat.messages.findLast(isDialogue);
 	const failed = failedOutputCallIds(chat.messages);
-	const conversation = chat.messages
+	const conversation = sideSafeHistory(chat)
 		.filter(isDialogue)
 		.filter((message) => message.role !== "assistant" || (message.stopReason !== "error" && message.stopReason !== "aborted"))
 		.slice(-6)

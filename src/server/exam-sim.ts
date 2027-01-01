@@ -55,6 +55,7 @@ import { removeExamSimFromActivityIndexNow, updateActivityIndexForExamSim } from
 import { readAttachmentBytes, resolveAttachmentFile } from "./attachments.ts";
 import { extractDocumentFromBytes } from "./document-extract.ts";
 import { getLearnerMemorySnapshot, reconcileWatchpointsSync } from "./learner-memory.ts";
+import { assertCurrentSources, guardGoalEngine, sourceBrief } from "./goal-source-rules.ts";
 import { launchGoalSession } from "./goals.ts";
 import { createGoalMaterialTools, createOnDemandCoverageTracker } from "./goal-material-tools.ts";
 import { assembleMaterialBundle, type MaterialBundleSource } from "./material-bundle.ts";
@@ -161,7 +162,7 @@ export async function createMockExamSimulation(
 	return withLongRunningProfileOperation("exam-sim:create", async () => {
 	const goal = input.goalId ? stores.goalsStore.getGoal(input.goalId) : null;
 	const subject = input.subject?.trim() || goal?.subject || "General";
-	const libraryRefs = parseLibraryRefArray([...(goal?.libraryRefs ?? []), ...(input.sourceLibraryRefs ?? [])]);
+	const libraryRefs = parseLibraryRefArray([...(goal?.libraryRefs ?? []), ...(input.sourceLibraryRefs ?? []).filter(ref => !goal?.revokedSourceIds?.includes(ref.id))]);
 	const sourceMode: ExamSimSourceMode = input.sourceMode ?? (goal ? "goal_scope" : (input.sourceAttachmentIds?.length || libraryRefs.length) ? "uploaded_docs" : "prompt");
 	const durationMinutes =
 		input.durationMinutes === null
@@ -214,7 +215,7 @@ export async function createMockExamSimulation(
 		sourceId: aid,
 		displayName: goal?.materials.find((m) => m.attachmentId === aid)?.filename ?? aid.slice(0, 12),
 	}));
-	materialSources.push(...expandLibraryRefsToMaterialSources(libraryRefs));
+	materialSources.push(...expandLibraryRefsToMaterialSources(libraryRefs).filter(s => !goal?.revokedSourceIds?.includes(s.sourceId)));
 	const materialBundle = !input.templateOnly && materialSources.length > 0
 		? await assembleMaterialBundle(materialSources, {
 				maxTextChars: 36_000,
@@ -252,12 +253,12 @@ export async function createMockExamSimulation(
 				goal,
 				sourcePrompt: input.sourcePrompt,
 				materialExcerpts,
-				materialCoverageSummary: materialBundle?.coverageSummaryForPrompt,
+				materialCoverageSummary: [sourceBrief(goal, materialSources), materialBundle?.coverageSummaryForPrompt].filter(Boolean).join("\n"),
 				materialImages,
 				materialTools,
 				permittedAids: input.permittedAids ?? goal?.scopeContract.permittedAids,
 				focusCompetencies,
-				engine: generatorEngine,
+				engine: goal && generatorEngine ? guardGoalEngine(goal, generatorEngine) : generatorEngine,
 				signal: opts?.signal,
 			});
 	const finalCoverage = materialBundle?.coverage.length
@@ -299,6 +300,7 @@ export async function createMockExamSimulation(
 	};
 
 	await enqueueSqliteExamSimWork(() => {
+		if (goal && !input.templateOnly) assertCurrentSources(goal);
 		stores.examSimStore.saveSimulation(sim);
 		if (goal) {
 			const freshGoal = stores.goalsStore.getGoal(goal.id);

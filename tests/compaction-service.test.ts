@@ -90,6 +90,41 @@ const depsOf = (chatId: string, thresholdTokens: number): CompactionDeps => ({
 // ── the laws ────────────────────────────────────────────────────────────────
 
 describe("the compaction service", () => {
+	for (const scope of ["goal", "session"]) it("discards a running summary on " + scope + " revocation", async () => {
+		const { createGoal } = await import("../src/server/goals.ts");
+		const { sideSafeHistory } = await import("../src/server/side-source-access.ts");
+		const goal = createGoal({ kind: "exam", title: "Test", subject: "Math", topics: ["Test"] });
+		const id = overThresholdChat(scope);
+		chatStore.saveLearningContext!(id, { goalId: goal.id });
+		const old = { ...fauxAssistantMessage("SECRET"), id: newMessageId(), timestamp: 1 };
+		chatStore.saveMessages(id, [old, ...chatStore.getChat(id)!.messages]);
+		let signalStarted!: () => void;
+		let release!: () => void;
+		const started = new Promise<void>(resolve => { signalStarted = resolve; });
+		const resume = new Promise<void>(resolve => { release = resolve; });
+		const deps = depsOf(id, 40_000);
+		const pending = ensureCompacted({ ...deps, summarize: async (prompt, engine) => {
+			assert.match(prompt, /SECRET/);
+			signalStarted();
+			await resume;
+			return { ...await deps.summarize!(prompt, engine), summary: "SECRET summary" };
+		} }, id);
+		await started;
+		const sourceRevokedAt = Date.now() - 1;
+		if (scope === "goal") stores.goalsStore.saveGoal({ ...goal, sourceRevokedAt });
+		else chatStore.saveSettings(id, { sourceRevokedAt });
+		release();
+		await pending;
+		const context = () => JSON.stringify(toLlmMessages(sideSafeHistory(chatStore.getChat(id)!)));
+		assert.doesNotMatch(context(), /SECRET/);
+		await ensureCompacted({ ...deps, summarize: async (prompt, engine) => {
+			assert.doesNotMatch(prompt, /SECRET/);
+			return deps.summarize!(prompt, engine);
+		} }, id);
+		assert.match(context(), /SUMMARY #/);
+		assert.ok(JSON.stringify(chatStore.getChat(id)!.messages).includes("SECRET"));
+	});
+
 	it("compares identical pre-compaction snapshots with reasoning accounting off and on", async (t) => {
 		// A controlled comparison, not a claim about actual provider input tokens.
 		// Both modes compact; the snapshot, model, threshold and summary are fixed.

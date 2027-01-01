@@ -258,6 +258,9 @@ export interface LearningGoal {
 	materials: ScopeMaterialCoverage[];
 	/** Stable Study Library file/folder references linked to this goal. */
 	libraryRefs?: LibraryRef[];
+	sourceRevokedAt?: number;
+	revokedSourceIds?: string[];
+	sourceRules?: import("../goals/source-rules.ts").SourceRule[];
 	/** Most recent transparent coverage report across attachments + linked library materials. */
 	latestMaterialCoverage?: MaterialCoverageEntry[];
 	scopeContract: ScopeContract;

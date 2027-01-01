@@ -42,6 +42,7 @@ import {
 	resolveSessionLibraryPolicy,
 } from "./library.ts";
 import { createGoalMaterialTools } from "./goal-material-tools.ts";
+import { assertCurrentSources, sourceBrief } from "./goal-source-rules.ts";
 import { syncChatLibraryAccessWithGoal } from "./goals.ts";
 import type { MaterialBundleSource } from "./material-bundle.ts";
 import { fileAccessPolicy } from "./file-access.ts";
@@ -884,6 +885,7 @@ export async function handleChatInput(
 	const libraryAccess = linkedGoal
 		? syncChatLibraryAccessWithGoal(record)
 		: record.settings?.libraryAccess;
+	const savedAccess = linkedGoal ? stores.chatStore.getChat(chatId)?.settings?.libraryAccess : libraryAccess;
 	const needsLibraryCatalog =
 		libraryAccess?.mode === "all" ||
 		((libraryAccess?.mode ?? "selected") === "selected" && Boolean(libraryAccess?.allowedIds.length));
@@ -943,6 +945,13 @@ export async function handleChatInput(
 	const requiredBatch = nativeAcp ? nativeAnswerBatch(record.messages, input, appends) : undefined;
 	const tutorContext = prepareTutorContext(stores.chatStore.getChat(chatId) ?? record);
 	const prepareReceipt = () => {
+		if (linkedGoal) {
+			assertCurrentSources(linkedGoal);
+			const access = stores.chatStore.getChat(chatId)?.settings?.libraryAccess;
+			if (access?.mode !== savedAccess?.mode || JSON.stringify(access?.allowedIds) !== JSON.stringify(savedAccess?.allowedIds)) {
+				throw new Error("Source access changed. Retry with the updated materials.");
+			}
+		}
 		// Native setup and tool loops may outlive a permission change.
 		if (tutorContext.fields.length) {
 			const latest = stores.chatStore.getChat(chatId);
@@ -956,12 +965,12 @@ export async function handleChatInput(
 	};
 	const agentOpts: AgentBuildOptions = {
 		...(!nativeAcp && !requestCycle ? { onTutorResponse: dispatched } : {}),
-		libraryBrief: buildSessionLibraryPromptBrief(libraryAccess, undefined, {
+		libraryBrief: [sourceBrief(linkedGoal, sessionMaterialSources), buildSessionLibraryPromptBrief(libraryAccess, undefined, {
 			preReconciledCatalog: reconciledLibrary,
 			materialToolsRegistered: Boolean(materialTools),
 			goalMaterials: activeGoalMaterials,
 			lesson: linkedGoal ? { chat: record, goal: linkedGoal } : undefined,
-		}),
+		})].filter(Boolean).join("\n"),
 		...(materialTools ? { materialTools } : {}),
 		pluginContributions,
 		engine,

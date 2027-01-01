@@ -409,6 +409,51 @@ function setup(opts: { tokensPerSecond?: number } = {}) {
 }
 
 describe("side chat service", () => {
+	it("rejects a new citation from a revoked teaching segment before saving or sending", async () => {
+		const { serializeCitation } = await import("../src/core/citations.ts");
+		const { service, chatId, anchor, contexts } = setup();
+		chatStore.saveSettings(chatId, { sourceRevokedAt: Date.now() });
+		const quote = "First paragraph.";
+		const link = serializeCitation({ version: 1, chatId, messageId: anchor.messageId, text: quote, start: 0, end: quote.length, prefix: "", suffix: "" });
+		const response = await service.ask(chatId, { anchor, text: "Why?", quotes: [quote], quoteCitations: [link] });
+		assert.equal(response.status, 403);
+		assert.equal(chatStore.getChat(chatId)!.sideChats?.length ?? 0, 0);
+		assert.equal(contexts.length, 0);
+	});
+
+	it("withholds a side reply that finishes after access changes during generation", async () => {
+		const { service, chatId, anchor, faux, answer, contexts } = setup();
+		faux.appendResponses([() => {
+			chatStore.saveSettings(chatId, { sourceRevokedAt: Date.now() });
+			return fauxAssistantMessage("Late private answer");
+		}]);
+		await readAll(await service.ask(chatId, { anchor, text: "why?", quotes: [] }));
+		const thread = chatStore.getChat(chatId)!.sideChats![0]!;
+		assert.match(JSON.stringify(thread), /Late private answer/);
+		assert.doesNotMatch(JSON.stringify(service.snapshot(chatId)), /Late private answer/);
+		answer("Safe new answer");
+		await readAll(await service.ask(chatId, { threadId: thread.id, text: "Continue please", quotes: [] }));
+		assert.doesNotMatch(JSON.stringify(contexts.at(-1)), /Late private answer/);
+		assert.match(JSON.stringify(service.snapshot(chatId)), /Safe new answer/);
+	});
+
+	for (const follow of [false, true]) it("withholds revoked lesson and side answers, follow-up=" + follow, async () => {
+		const { service, chatId, anchor, answer, contexts } = setup();
+		if (follow) {
+			answer("Private answer");
+			await readAll(await service.ask(chatId, { anchor, text: "why?", quotes: ["Private quote"] }));
+		}
+		const prior = chatStore.getChat(chatId)!.sideChats?.[0];
+		chatStore.saveSettings(chatId, { sourceRevokedAt: Date.now() });
+		answer("ok");
+		await readAll(await service.ask(chatId, { ...(prior ? { threadId: prior.id } : { anchor }), text: "Continue please", quotes: [] }));
+		const wire = JSON.stringify(contexts.at(-1));
+		assert.match(wire, /Continue please/);
+		assert.doesNotMatch(wire, /First paragraph|Second paragraph|Private answer|Private quote/);
+		assert.doesNotMatch(JSON.stringify(service.snapshot(chatId)), /First paragraph|Second paragraph|Private answer|Private quote/);
+		if (follow) assert.match(JSON.stringify(chatStore.getChat(chatId)!.sideChats), /Private answer/);
+	});
+
 	it("checks the current document on send and rechecks the saved source on retry", async () => {
 		const { service, chatId, anchor, answer, contexts } = setup();
 		const { uploadToLibrary, createLibraryFolder, moveOrRenameLibraryEntry } = await import("../src/server/library.ts");

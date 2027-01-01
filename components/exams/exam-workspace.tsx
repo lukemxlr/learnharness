@@ -55,6 +55,7 @@ import { RoadmapGraph, type RoadmapNodeDisplayMeta } from "./roadmap-graph";
 import { needsReview, recommendedActionForTopic, RoadmapStructure, type TopicLaunchMode } from "./roadmap-structure";
 import { NodeInspector } from "./node-inspector";
 import { ReadinessPanel } from "./readiness-panel";
+import { GoalSourceRules } from "./goal-source-rules";
 import { ScopeArchitectPanel } from "./scope-architect-panel";
 import { GoalContentLinks } from "./goal-content-links";
 import { GoalAdoptedProfilePanel } from "./goal-adopted-profile";
@@ -1061,6 +1062,7 @@ export function ExamWorkspace({
 								hidden={tab !== "setup"}
 								className={cn(tab === "setup" && "flex flex-1 min-h-0 flex-col")}
 							>
+								<GoalSourceRules key={data.goal.id} goal={data.goal} onUpdated={setData} />
 								<ScopeArchitectPanel
 									goal={data.goal}
 									readiness={data.readiness}

@@ -1,4 +1,4 @@
-import { deleteGoal, getGoalWithReadiness, GoalLinkError, updateGoal } from "@/src/server";
+import { validateSourceRules, deleteGoal, getGoalWithReadiness, GoalLinkError, updateGoal } from "@/src/server";
 import type { GoalAdoptedProfile, GoalStatus, RoadmapModule, RoadmapNode, ScopeContract } from "@/src/core";
 import { parseGoalAdoptedProfileSnapshot, parseGoalProfileAdoption, parseLibraryRefArray } from "@/src/core";
 
@@ -138,7 +138,16 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
 	}
 
 	try {
+		let sourceRules;
+		if (body.sourceRules !== undefined) {
+			const goal = getGoalWithReadiness(id)?.goal;
+			if (!goal) return Response.json({ error: "Goal not found" }, { status: 404 });
+			if (Object.keys(body).length !== 1) throw new Error("Quellenregeln separat speichern.");
+			sourceRules = await validateSourceRules(goal, body.sourceRules);
+			if (getGoalWithReadiness(id)?.goal.updatedAt !== goal.updatedAt) throw new Error("Ziel geändert. Bitte neu laden.");
+		}
 		const updated = updateGoal(id, {
+			sourceRules,
 			...(typeof body.title === "string" ? { title: body.title } : {}),
 			...(typeof body.subject === "string" ? { subject: body.subject } : {}),
 			...(typeof body.description === "string" ? { description: body.description } : {}),
