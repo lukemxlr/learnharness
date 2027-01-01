@@ -196,6 +196,7 @@ export interface DashboardSnapshot {
 		totalCompetencies: number;
 		consolidated: number;
 		provisional: number;
+		recallOnly?: number;
 		withHints?: number;
 		needsPractice?: number;
 		activeWatchpoints: number;

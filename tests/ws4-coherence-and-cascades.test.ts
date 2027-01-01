@@ -227,7 +227,7 @@ describe("WS-4 Cross-Feature Coherence & Referential Cascades", () => {
 					examSimulationProof: { completedCount: 0, latestScoreRatio: null, lastSimAt: null },
 					evidenceConfidence: { level: "low", totalEvidenceCount: 1, independentProofs: 1, reason: "One proof" },
 				},
-				statusCounts: { untested: 0, with_hints: 0, provisional_independent: 1, consolidated: 0, watchpoint: 0 },
+				statusCounts: { recall_only: 0, untested: 0, with_hints: 0, provisional_independent: 1, consolidated: 0, watchpoint: 0 },
 				dueCounts: { blindRetest: 0, refresh: 0 },
 			},
 		};

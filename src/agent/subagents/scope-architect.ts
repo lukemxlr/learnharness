@@ -383,6 +383,7 @@ export async function coachStudyPlanTurn(params: {
 				examDate: params.goal.examDate,
 			},
 			currentScope: params.goal.scopeContract,
+			selfAssessmentsForPlanningOnly: params.goal.selfAssessments?.filter(a => params.goal.nodes.some(n => n.id === a.nodeId)),
 			existingSavedPlan:
 				params.goal.nodes.length > 0
 					? {

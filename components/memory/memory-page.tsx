@@ -57,7 +57,7 @@ import {
 import { cn } from "@/lib/utils";
 
 type TabId = "topics" | "improve" | "history" | "notes";
-type StatusFilter = "all" | "due" | "consolidated" | "provisional_independent" | "with_hints" | "watchpoint";
+type StatusFilter = "all" | "due" | "consolidated" | "provisional_independent" | "with_hints" | "recall_only" | "watchpoint";
 
 const REASON_OPTIONS: ReadonlyArray<{ value: AdjustmentReasonCategory; label: string }> = [
 	{ value: "typo", label: "Typo or misclick" },
@@ -266,6 +266,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 			if (statusFilter === "due") return c.state.dueState !== "none";
 			if (statusFilter === "consolidated") return c.state.masteryStatus === "consolidated";
 			if (statusFilter === "provisional_independent") return c.state.masteryStatus === "provisional_independent";
+			if (statusFilter === "recall_only") return c.state.masteryStatus === "recall_only";
 			if (statusFilter === "with_hints") return c.state.masteryStatus === "with_hints";
 			if (statusFilter === "watchpoint") return c.state.masteryStatus === "watchpoint";
 			return true;
@@ -337,6 +338,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 		return {
 			confident: subjectCompetencies.filter((c) => c.state.masteryStatus === "consolidated").length,
 			gettingThere: subjectCompetencies.filter((c) => c.state.masteryStatus === "provisional_independent").length,
+			recalled: subjectCompetencies.filter((c) => c.state.masteryStatus === "recall_only").length,
 			withHints: subjectCompetencies.filter((c) => c.state.masteryStatus === "with_hints").length,
 			needsPracticeTopics: subjectCompetencies.filter((c) => c.state.masteryStatus === "watchpoint").length,
 			needsPractice: snapshot.watchpoints.filter(
@@ -872,6 +874,13 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 														color: MASTERY_VISUALS.watchpoint.color,
 													},
 													{
+														id: "recall_only" as const,
+														label: MASTERY_VISUALS.recall_only.shortLabel,
+														hint: MASTERY_VISUALS.recall_only.label,
+														count: counts.recalled,
+														color: MASTERY_VISUALS.recall_only.color,
+													},
+													{
 														id: "with_hints" as const,
 														label: "With Hints",
 														hint: "Solved so far with tutor hints",
@@ -1068,7 +1077,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																			{comp.state.dueState === "blind_retest_due"
 																				? comp.state.masteryStatus === "watchpoint"
 																					? "Try one fresh problem without hints to clear this open weak spot"
-																					: "Solved with hints before — try one fresh problem without help to confirm mastery"
+																					: comp.state.dueReason ?? "Try a fresh problem without help to confirm mastery"
 																				: comp.state.dueState === "refresh_due"
 																					? `Solved without help ${comp.state.independentProofCount} time${comp.state.independentProofCount === 1 ? "" : "s"} — short refresher to keep it fresh`
 																					: comp.state.masteryStatus === "provisional_independent"

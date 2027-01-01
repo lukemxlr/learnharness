@@ -190,6 +190,12 @@ export function TodayShelf({ snapshot, localDay, resumeId, suggestions, budget, 
 								/>
 								{snapshot.memorySummary.provisional} Getting There
 							</span>
+							{(snapshot.memorySummary.recallOnly ?? 0) > 0 && (
+								<span className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-medium text-foreground">
+									<span className="size-2 rounded-full" style={{ backgroundColor: MASTERY_VISUALS.recall_only.color }} />
+									{snapshot.memorySummary.recallOnly} {MASTERY_VISUALS.recall_only.label}
+								</span>
+							)}
 							{(snapshot.memorySummary.withHints ?? 0) > 0 && (
 								<span
 									className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-medium text-foreground"

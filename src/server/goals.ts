@@ -1,6 +1,7 @@
 import { evidenceGroups } from "../core/goals/source-rules.ts";
 import { assertCurrentSources, goalSources, guardGoalEngine, sourceBrief } from "./goal-source-rules.ts";
 import { defaultPractice } from "../core/practice-config.ts";
+import { readFlashcardCatalog } from "./flashcards-summary.ts";
 /**
  * M3 Exams, Free Learning Goals, Study Plan Architect & Direct Session Launch Service (Zone-4 server layer).
  */
@@ -108,10 +109,16 @@ export function getGoalWithReadiness(id: string, now = new Date(), memory?: Lear
 	const stored = stores.goalsStore.getGoal(id);
 	if (!stored) return null;
 	const goal = stored;
+	const linkedCards = new Set(goal.linkedCardIds);
+	const cardRecall = linkedCards.size ? readFlashcardCatalog().cards
+		.filter(card => linkedCards.has(card.id))
+		.flatMap(card => card.recall ?? [])
+		.sort((a, b) => b.at.localeCompare(a.at)) : [];
 	const { stateMap, canonicalIdMap, watchpoints, evidence } = deriveStateMap(now, memory);
 	const examSims = stores.examSimStore.listFullSimulations();
 	return {
 		goal,
+		...(cardRecall.length ? { cardRecall } : {}),
 		resumableTopicIds: [...topicTeachingChats(goal).keys()],
 		readiness: computeExamReadiness({
 			goal,
@@ -365,6 +372,7 @@ function assertValidRoadmap(nodes: readonly RoadmapNode[]) {
 export function updateGoal(
 	id: string,
 	patch: Partial<{
+		selfAssessment: { nodeId: string; level: "new" | "unsure" | "confident" | null };
 		title: string;
 		subject: string;
 		description: string;
@@ -438,6 +446,13 @@ export function updateGoal(
 	if (patch.nodes !== undefined) {
 		assertValidRoadmap(patch.nodes);
 		next.nodes = linkCompetenciesForNodes(next, patch.nodes);
+		if (next.selfAssessments) next.selfAssessments = next.selfAssessments.filter(a => next.nodes.some(n => n.id === a.nodeId));
+	}
+	if (patch.selfAssessment) {
+		const { nodeId, level } = patch.selfAssessment;
+		if (!next.nodes.some(n => n.id === nodeId)) throw new Error("Unknown topic");
+		next.selfAssessments = (next.selfAssessments ?? []).filter(a => a.nodeId !== nodeId);
+		if (level) next.selfAssessments.push({ nodeId, level, at: new Date().toISOString() });
 	}
 
 	if (patch.libraryRefs !== undefined) {
@@ -1266,6 +1281,7 @@ export function launchGoalSession(
 		nodeId?: string;
 		mode: "teach" | "practice" | "blind_retest" | "contrast_drill" | "refresh_check";
 		fresh?: boolean;
+		priorKnowledgeCheck?: boolean;
 		title?: string;
 		openingPrompt?: string;
 		competencyIds?: string[];
@@ -1275,6 +1291,7 @@ export function launchGoalSession(
 	return withAppTransaction(() => {
 		const goal = editableGoal(goalId);
 		const node = options.nodeId ? goal.nodes.find((n) => n.id === options.nodeId) : undefined;
+		if (options.priorKnowledgeCheck && (!node || options.mode !== "blind_retest")) throw new Error("Invalid topic check");
 		const kind = options.mode === "teach" ? undefined : ("practice" as const);
 		const intent: SessionIntent = options.mode;
 
@@ -1308,6 +1325,7 @@ export function launchGoalSession(
 					: undefined;
 
 		const learningContext: SessionLearningContext = {
+			...(options.priorKnowledgeCheck ? { priorKnowledgeCheck: true } : {}),
 			goalId: goal.id,
 			...(node ? { roadmapNodeId: node.id } : {}),
 			subject: goal.subject,
@@ -1323,6 +1341,7 @@ export function launchGoalSession(
 		const openingPrompt =
 			options.openingPrompt?.trim() ||
 			buildSessionOpeningPrompt({
+				priorKnowledgeCheck: options.priorKnowledgeCheck,
 				mode: options.mode,
 				topicTitle,
 				subject: goal.subject,
@@ -1386,6 +1405,7 @@ export function launchGoalSession(
 		const strong = preferences?.models?.strong;
 		stores.chatStore.saveSettings(chat.id, {
 			...(strong?.model ? { model: { provider: strong.model.provider, id: strong.model.id }, thinkingLevel: strong.thinkingLevel } : {}),
+			...(options.priorKnowledgeCheck ? { practice: { ...defaultPractice, count: 1 } } : {}),
 			...(options.mode === "practice" ? { practice: { ...defaults,
 				formats: hasMaterial ? defaults.formats : defaults.formats.filter(f => f !== "Material-based"),
 				source: hasMaterial ? "Similar" as const : "Mixed" as const } } : {}),

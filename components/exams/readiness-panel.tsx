@@ -18,8 +18,10 @@ import {
 	type RoadmapNode,
 } from "@/src/core";
 import { StatusSegmentBar } from "./status-segment-bar";
+import { PriorKnowledge, type DiagnosisProps } from "./prior-knowledge";
 
 export function ReadinessPanel({
+	diagnosis,
 	goal,
 	readiness,
 	nodes,
@@ -31,6 +33,7 @@ export function ReadinessPanel({
 	onStartRecommended,
 	onOpenPracticeExams,
 }: {
+	diagnosis?: DiagnosisProps;
 	goal: LearningGoal;
 	readiness: ExamReadinessBreakdown;
 	nodes: readonly RoadmapNode[];
@@ -135,6 +138,10 @@ export function ReadinessPanel({
 				<StatusSegmentBar statusCounts={readiness.statusCounts} showLegend />
 			</section>
 
+			{diagnosis && nodes.length > 0 && (
+				<PriorKnowledge {...diagnosis} goal={goal} stateMap={stateMap} canonical={resolvedCanonicalIdMap} launching={launching} />
+			)}
+
 			{/* 4 Clear, Plain-English Readiness Cards */}
 			<div className="grid grid-cols-1 gap-4 md:grid-cols-2">
 				{/* 1. Core Topics Covered */}
@@ -197,6 +204,7 @@ export function ReadinessPanel({
 					</div>
 					<p className="text-xs text-muted-foreground">
 						{plural(dimensions.independentMastery.provisional, "topic", "topics")} getting there ·{" "}
+						{readiness.statusCounts.recall_only > 0 && `${readiness.statusCounts.recall_only} recalled, application pending · `}
 						{plural(dimensions.independentMastery.withHints, "topic", "topics")} solved with hints ·{" "}
 						{plural(dimensions.independentMastery.watchpoint, "topic", "topics")} needing more practice
 					</p>

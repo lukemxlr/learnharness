@@ -12,6 +12,7 @@
 export type MasteryStatus =
 	| "untested"
 	| "watchpoint"
+	| "recall_only"
 	| "with_hints"
 	| "provisional_independent"
 	| "consolidated";
@@ -99,6 +100,7 @@ export interface EvidenceEntry {
 	competencyIds: string[];
 	questionMode?: EvidenceQuestionMode;
 	isBlindRetest?: boolean;
+	priorKnowledgeCheck?: boolean;
 	isContrastDrill?: boolean;
 	/** Diagnostic warm-up / untaught prediction checks (probe/predict) never cause setbacks or watchpoints. */
 	isDiagnostic?: boolean;
@@ -243,6 +245,7 @@ export type SessionIntent =
 
 /** Optional learning metadata carried on a ChatRecord when launched from Exams, Memory, or Dashboard. */
 export interface SessionLearningContext {
+	priorKnowledgeCheck?: boolean;
 	contextExclusions?: string[];
 	goalId?: string;
 	roadmapNodeId?: string;
@@ -291,6 +294,7 @@ export const GRADING_METHOD_LABELS: Readonly<Record<EvidenceGradingMethod, strin
 export const MASTERY_STATUS_LABELS: Readonly<Record<MasteryStatus, string>> = {
 	untested: "Not Started",
 	watchpoint: "Needs Practice",
+	recall_only: "Recalled, application pending",
 	with_hints: "With Hints",
 	provisional_independent: "Getting There",
 	consolidated: "Confident",

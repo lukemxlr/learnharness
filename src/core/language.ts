@@ -34,6 +34,7 @@ export function detectContentLanguage(texts: readonly (string | undefined | null
 export type SessionOpeningMode = "teach" | "practice" | "blind_retest" | "contrast_drill" | "refresh_check";
 
 export function buildSessionOpeningPrompt(params: {
+	priorKnowledgeCheck?: boolean;
 	mode: SessionOpeningMode;
 	topicTitle: string;
 	subject: string;
@@ -57,6 +58,12 @@ export function buildSessionOpeningPrompt(params: {
 			...(params.materialNames ?? []),
 			...(params.languageContext ?? []),
 		]);
+
+	if (params.priorKnowledgeCheck && params.mode === "blind_retest") {
+		return lang === "de"
+			? `Prüfe mein Vorwissen zu „${params.topicTitle}“ (${params.subject}) mit genau einer neuen Anwendungsaufgabe (ca. 5 Minuten, Modus composition). Beginne ohne Hinweise. Werte meinen Versuch aus und beende den Test.`
+			: `Check my prior knowledge of "${params.topicTitle}" (${params.subject}) with one fresh application problem (about 5 minutes, composition mode). Start without hints. Assess my attempt and end the check.`;
+	}
 
 	const matHint =
 		params.materialNames && params.materialNames.length > 0

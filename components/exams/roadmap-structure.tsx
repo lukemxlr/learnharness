@@ -230,7 +230,7 @@ export function RoadmapStructure({
 			const meta = metaByNodeId.get(n.id);
 			const status = meta?.status ?? "untested";
 			if (filter === "focus") return needsReview(meta) || status === "untested";
-			if (filter === "progress") return status === "with_hints" || status === "provisional_independent";
+			if (filter === "progress") return status === "recall_only" || status === "with_hints" || status === "provisional_independent";
 			return filter !== "confident" || status === "consolidated";
 		});
 		if (!matches.length) return null;
