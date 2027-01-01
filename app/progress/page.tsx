@@ -1,13 +1,15 @@
 import Link from "next/link";
 import { ProgressNav } from "@/components/progress-nav";
 import { EvidenceLink } from "@/components/evidence-link";
-import { getLearnerMemorySnapshot, getProgressActivity, stores, effectiveSettings } from "@/src/server";
+import { getStudyRecommendations, mixedReviewPool, getProgressActivity, stores, effectiveSettings } from "@/src/server";
+import { ReviewList } from "@/components/mixed-review";
 import { milestoneProgress, isIndependentRecallProof, isIndependentUnassistedProof } from "@/src/core";
 import { Milestones } from "@/components/milestones";
 
 export default function Overview() {
 	const {summary, heatmapDays} = getProgressActivity({rangeDays: 7});
-	const {evidence, watchpoints, canonicalCompetencyIds} = getLearnerMemorySnapshot();
+	const study=getStudyRecommendations(new Date());
+	const {evidence, watchpoints, canonicalCompetencyIds} = study.memory;
 	const canonical = new Map(Object.entries(canonicalCompetencyIds ?? {}));
 	const history = [...evidence].sort((a,b) => b.at.localeCompare(a.at));
 	const proofs = history.filter(e => isIndependentUnassistedProof(e) || isIndependentRecallProof(e));
@@ -21,6 +23,7 @@ export default function Overview() {
 				<span>{heatmapDays.filter(d => d.time?.goalReached).length} daily goals reached</span>
 			</div>
 		</section>
+		<ReviewList pool={mixedReviewPool(study)}/>
 		<section className="space-y-3">
 			<h2 className="text-xl font-semibold">Weighted milestones</h2>
 			{stores.goalsStore.listGoals().map(goal => <Milestones key={goal.id + goal.updatedAt} id={goal.id} title={goal.title}

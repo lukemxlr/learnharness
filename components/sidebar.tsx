@@ -5,6 +5,7 @@ import { startWhenActive } from "@/components/document-start";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { MenuShell } from "@/components/menu-shell";
+import { ReviewHost } from "./mixed-review";
 import { focusKeyboardVisible } from "@/components/focus-visible";
 import { DeleteFolderDialog, DeleteSessionDialog, folderDeleteCopy, type DeleteDialogCopy } from "@/components/delete-session-dialog";
 import type { ChatDeleteMode, ThemeMode } from "@/src/core";
@@ -1783,7 +1784,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 		<HostContentRootContext.Provider value={contentRoot}>
 			<InteractionLayersProvider><SettingsDialogProvider>
 				<SessionsSidebar />
-				<FilePathDropZone className="relative isolate min-w-0 flex-1 overflow-x-clip" onContentRoot={setContentRoot}>{children}</FilePathDropZone>
+				<ReviewHost>
+					<FilePathDropZone className="relative isolate min-h-0 min-w-0 flex-1 overflow-x-clip" onContentRoot={setContentRoot}>{children}</FilePathDropZone>
+				</ReviewHost>
 				{/* The single document-level keydown listener (keyboard wave A) —
 				    after the content in the tree, but it's window-level so order only
 				    matters for the events it dispatches, never for DOM priority. */}

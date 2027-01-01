@@ -139,6 +139,12 @@ it("Today launches the same due set across shared decks and excludes deckless, n
 	now = disk().propositions[ticket.propositionId].schedule.due;
 	const snap = snapshot();
 	assert.equal(snap.flashcards.dueNow, 1);
+	assert.deepEqual(snap.reviewPool?.cards,[ticket.propositionId]);
+	const schedule=disk().propositions[ticket.propositionId].schedule;
+	assert.equal(call("next-review",{dueOnly:true,propositionIds:snap.reviewPool?.cards}).ticket.propositionId,ticket.propositionId);
+	assert.equal(call("next-review",{dueOnly:true,propositionIds:[]}).ticket,null);
+	assert.deepEqual(disk().propositions[ticket.propositionId].schedule,schedule);
+	assert.equal(disk().reviews.length,1);
 	assert.deepEqual(snap.flashcards.decks.map(d => d.due), [1, 1]);
 	assert.deepEqual(snap.recommendationsByBudget["25"].find(a => a.kind === "flashcards")?.launch, { type: "navigate", href: "/plugins/flashcards/library?review=due" });
 	assert.equal(call("next-review", { dueOnly: true }).remaining, 1);

@@ -109,6 +109,7 @@ export function readFlashcardCatalog(dataDir: string = PATHS.data): FlashcardCat
 export function readFlashcardsDueSummary(
 	dataDir: string = PATHS.data,
 	nowMs: number = Date.now(),
+	includeDueIds = false,
 ): FlashcardsDueSummary {
 	let enabled = false;
 	try {
@@ -151,6 +152,7 @@ export function readFlashcardsDueSummary(
 			}
 		}
 		return { available: true, enabled, totalCards: total.size, dueNow: due.size, overdueCount, decks,
+			...(includeDueIds ? {dueIds:[...due]} : {}),
 			...(solutionIds.size ? { solutionCompetencyIds: [...solutionIds] } : {}) };
 	} catch (err) {
 		return {

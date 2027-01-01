@@ -402,7 +402,8 @@ export function activate(ctx) {
       dashboard.update(state.statistics);
     }, signal);
     const query = new URLSearchParams(globalThis.location?.search);
-    if (query.get('review') === 'due') review.open({ dueOnly: true });
+    if (query.get('review') === 'due') review.open({ dueOnly: true,
+      ...(query.has('card') ? { propositionIds: query.getAll('card') } : {}) });
     const kind = query.get('from'), id = query.get('id');
     if (kind && id) void guarded(async () => {
       const source = await ctx.call('card-source', { kind, id });

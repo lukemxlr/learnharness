@@ -178,6 +178,7 @@ export interface RecommendedAction {
 }
 
 export interface FlashcardsDueSummary {
+	dueIds?: string[];
 	available: boolean;
 	enabled: boolean;
 	totalCards: number;
@@ -189,6 +190,7 @@ export interface FlashcardsDueSummary {
 }
 
 export interface DashboardSnapshot {
+	reviewPool?: import("../learner/mixed-review.ts").ReviewPool;
 	isColdStart: boolean;
 	exams: GoalWithReadiness[];
 	learningGoals: GoalWithReadiness[];

@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { MixedReview } from "../mixed-review";
 import Link from "next/link";
 import { ArrowRightIcon, BookOpenCheckIcon, CheckIcon, ClockIcon, LayersIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -100,6 +101,7 @@ export function TodayShelf({ snapshot, localDay, resumeId, suggestions, budget, 
 					</p>}
 				</>}
 				{tab === "Suggestions" && <>
+					{snapshot.reviewPool && <MixedReview key={budget} pool={snapshot.reviewPool} budget={budget}/>}
 					{suggestions.map(action => (
 						<div key={action.id} className="flex flex-wrap items-center justify-between gap-3 py-4">
 							<div className="min-w-0 flex-[1_1_16rem] space-y-1">

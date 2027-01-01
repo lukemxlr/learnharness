@@ -10,7 +10,10 @@ import { recentCardSolutions } from "./flashcard-evidence.ts";
 import { readFlashcardsDueSummary } from "./flashcards-summary.ts";
 import { listGoalsWithReadiness } from "./goals.ts";
 import { getLearnerMemorySnapshot } from "./learner-memory.ts";
-import { stores } from "./stores.ts";
+import { effectiveSettings, stores } from "./stores.ts";
+import { errorRecovery, resolveLearnerSettings } from "../core/learner/status.ts";
+import type { ReviewPool, ReviewTopic } from "../core/learner/mixed-review.ts";
+import { listErrorNotes } from "./error-notes.ts";
 
 export function skippedRecommendationIds(req: Request) {
 	const raw = new URL(req.url).searchParams.get("skip") ?? "";
@@ -24,15 +27,55 @@ export function requestedTimeBudget(req: Request): TimeBudget | undefined {
 export function getStudyRecommendations(now: Date, skippedIds?: ReadonlySet<string>, budget?: TimeBudget) {
 	const memory = getLearnerMemorySnapshot(now);
 	const goals = listGoalsWithReadiness(now, memory);
-	const flashcards = readFlashcardsDueSummary(undefined, now.getTime());
+	const flashcards = readFlashcardsDueSummary(undefined, now.getTime(), true);
 	const recentlyShown = recentCardSolutions(new Map(Object.entries(memory.canonicalCompetencyIds ?? {})));
 	const active = buildRecommendationSnapshot({ ...memory, goals, flashcards, skippedIds,
 		recentlyShown: id => recentlyShown(id, now.getTime()) }, budget);
 	return { memory, goals, flashcards, ...active };
 }
 
+export function mixedReviewPool(study:ReturnType<typeof getStudyRecommendations>):ReviewPool {
+	const {memory,competencies,goals,flashcards}=study;
+	const active=goals.filter(g=>g.goal.status==="active");
+	const canonical=new Map(Object.entries(memory.canonicalCompetencyIds ?? {}));
+	const gap=resolveLearnerSettings(effectiveSettings().learner).consolidationMinGapHours;
+	const errors=new Set<string>();
+	const origins=new Set(listErrorNotes().map(n=>n.evidenceId));
+	for(const source of [...memory.watchpoints.filter(w=>w.status!=="dismissed"),...memory.evidence.filter(e=>origins.has(e.id))]) {
+		const recovery=errorRecovery(source,memory.evidence,gap,canonical);
+		if(recovery && recovery.proofs.length<2) for(const id of source.competencyIds) errors.add(canonical.get(id)??id);
+	}
+	const ranked:{topic:ReviewTopic;priority:number;last:number}[]=[];
+	for(const c of competencies) {
+		const error=errors.has(c.id);
+		if(!error && !c.state.totalEvidenceCount && c.state.dueState==="none") continue;
+		const links=memory.goalLinksByCompetencyId?.[c.id] ?? [];
+		const hiddenWatchpointIds=study.watchpoints.filter(w=>w.competencyIds.includes(c.id)).map(w=>w.id);
+		for(const link of links.length ? links : [undefined]) {
+			const goal=link && active.find(g=>g.goal.id===link.goalId);
+			if(link && !goal) continue;
+			const days=goal?.readiness.daysRemaining;
+			const near=days!=null && days>=0 && days<=14;
+			const reason=error ? "An earlier difficulty still needs confirmation." :
+				c.state.dueReason || (c.state.lastEvidenceAt ? "Last practised "+c.state.lastEvidenceAt.slice(0,10) : "Review this topic.");
+			ranked.push({priority:(near ? 15-days : 0)+(error?12:0)+(c.state.dueState!=="none"?8:0),
+				last:Date.parse(c.state.lastEvidenceAt ?? c.createdAt),topic:{
+					title:link?.nodeTitle ?? c.topic,subject:goal?.goal.subject ?? c.subject,goalId:link?.goalId,
+					goalTitle:link?.goalTitle,nodeId:link?.nodeId,competencyIds:[c.id],hiddenWatchpointIds,error,
+					reason:near ? goal?.goal.title+" in "+days+" days. "+reason : reason,
+				}});
+		}
+	}
+	const cards=flashcards.enabled && flashcards.available ? flashcards.dueIds ?? [] : [];
+	const due=new Set(cards);
+	const cardGoals=active.map(({goal})=>({id:goal.id,title:goal.title,subject:goal.subject,
+		ids:(goal.linkedCardIds ?? []).filter(id=>due.has(id))})).filter(g=>g.ids.length);
+	return {topics:ranked.sort((a,b)=>b.priority-a.priority||a.last-b.last).map(r=>r.topic),cards,cardGoals};
+}
+
 export function getDashboardSnapshot(now = new Date(), skippedIds?: ReadonlySet<string>, budget?: TimeBudget): DashboardSnapshot {
-	const { memory, goals, flashcards, recommendations, competencies, watchpoints } = getStudyRecommendations(now, skippedIds, budget);
+	const study = getStudyRecommendations(now, skippedIds, budget);
+	const { memory, goals, flashcards, recommendations, competencies, watchpoints } = study;
 	const allGoals = goals.filter((g) => g.goal.status === "active");
 	const exams = allGoals.filter((g) => g.goal.kind === "exam");
 	const learningGoals = allGoals.filter((g) => g.goal.kind === "learning_goal");
@@ -86,6 +129,7 @@ export function getDashboardSnapshot(now = new Date(), skippedIds?: ReadonlySet<
 		recentSessions,
 		achievements,
 		recommendationsByBudget: recommendations,
+		reviewPool: mixedReviewPool(study),
 		memorySummary: {
 			totalCompetencies: competencies.length,
 			consolidated,

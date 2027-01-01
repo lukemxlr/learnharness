@@ -416,6 +416,9 @@ it("E04 renders dated proof links on a saved error and recomputes after exclusio
 	}
 	const original=await attempt("2026-03-01","R2");
 	saveErrorNote({id:crypto.randomUUID(),task:"Recovery example",evidenceId:original.id});
+	const {getDashboardSnapshot}=await import("../src/server/dashboard.ts");
+	const inReview=()=>getDashboardSnapshot().reviewPool?.topics.find(t=>t.goalId===goal.id && t.nodeId===node.id);
+	assert.equal(inReview()?.error,true);
 	assert.match(await render(),/Still open/);
 	const first=await attempt("2026-03-02","R0");
 	assert.match(await render(),/confirmation pending/);
@@ -424,7 +427,9 @@ it("E04 renders dated proof links on a saved error and recomputes after exclusio
 	assert.match(html,/Overcome/);
 	assert.ok(html.includes("#evidence-"+first.id) && html.includes("#evidence-"+second.id));
 	assert.match(html,/2026-03-03/);
+	assert.equal(inReview()?.error,false);
 	await adjustEvidenceEntry(second.id,{action:"exclude",reasonCategory:"other"});
+	assert.equal(inReview()?.error,true);
 	assert.match(await render(),/confirmation pending/);
 	await adjustEvidenceEntry(second.id,{action:"restore",reasonCategory:"other"});
 	assert.match(await render(),/Overcome/);
