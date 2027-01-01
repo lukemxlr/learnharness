@@ -299,6 +299,25 @@ it("E02 weights only valid goal proofs and retains previous criteria on recalcul
 	assert.equal(check().percent,100);
 });
 
+it("E02 never transfers a milestone to a regenerated positional topic", async () => {
+	const {updateGoal,runGoalArchitect}=await import("../src/server/goals.ts");
+	const {milestoneProgress}=await import("../src/core/goals/milestones.ts");
+	const {chatId}=await (await launch(node.id)).json();
+	finish(chatId,"R0",Date.parse("2026-03-01"));
+	const requirement={nodeId:node.id,proof:"application",weight:1};
+	const saved=updateGoal(goal.id,{milestones:[requirement]})!;
+	const check=(g:LearningGoal)=>milestoneProgress(g,stores.learnerStore.readEvidence());
+	assert.equal(check(saved).percent,100);
+	updateGoal(goal.id,{nodes:[]});
+	const rebuilt=(await runGoalArchitect(goal.id,{type:"generate_manual",topics:["Isotopes"]})).goal;
+	assert.equal(check(rebuilt).percent,0);
+	assert.equal(check(rebuilt).rows[0]?.title,"Topic removed");
+	// Older plans may have already recycled the ID before this guard existed.
+	assert.equal(check({...rebuilt,nodes:[{...rebuilt.nodes[0]!,id:node.id}]}).percent,0);
+	const next=updateGoal(goal.id,{milestones:[{...requirement,nodeId:rebuilt.nodes[0]!.id}]})!;
+	assert.equal(check(next).percent,0);
+});
+
 it("E03 links two causes to one original without changing its assessment", async () => {
 	const {chatId} = await (await launch(node.id)).json();
 	finish(chatId,"R2",Date.parse("2026-02-05"));

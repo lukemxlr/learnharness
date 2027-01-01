@@ -304,6 +304,25 @@ export function reconcileNodesPreservingProgress(
 }
 
 function linkCompetenciesForNodes(goal: LearningGoal, nodes: RoadmapNode[]): RoadmapNode[] {
+	// A removed topic can still own requirements, assessments and historical proofs.
+	// Do not give that identity to a new topic, even after an empty plan was saved.
+	const reserved = new Set([
+		...(goal.milestones ?? []).map(row=>row.nodeId),
+		...(goal.milestoneHistory ?? []).flatMap(revision=>revision.criteria.map(row=>row.nodeId)),
+		...(goal.selfAssessments ?? []).map(row=>row.nodeId),
+	]);
+	const current = new Set(goal.nodes.map(node=>node.id));
+	if (nodes.some(node=>!current.has(node.id))) {
+		for (const entry of stores.learnerStore.readEvidence()) {
+			if (entry.goalId === goal.id && entry.roadmapNodeId) reserved.add(entry.roadmapNodeId);
+		}
+		const remap = new Map<string,string>();
+		for (const node of nodes) {
+			if (!current.has(node.id) && reserved.has(node.id)) remap.set(node.id,`node_${randomUUID()}`);
+		}
+		if (remap.size) nodes = nodes.map(node=>({...node,id:remap.get(node.id) ?? node.id,
+			prerequisites:node.prerequisites.map(id=>remap.get(id) ?? id)}));
+	}
 	return nodes.map((node) => {
 		if (node.competencyIds.length > 0) return node;
 		const comp = ensureCompetency({

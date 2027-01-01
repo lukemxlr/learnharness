@@ -150,7 +150,7 @@ describe("Wave 4 — M5 Practice Exam Runner, Strict Rubric Guard, PDF Export & 
 			permittedAids: [],
 			tasks: [{
 				title: "Compare fractions",
-				prompt: "Explain how to compare 3/17 and 4/17.",
+				prompt: "Explain how to compare 3/17 and 4/17. " + "Show your work. ".repeat(14) + "Use a number line.",
 				maxPoints: 2,
 				estimatedMinutes: 3,
 				roadmapNodeId: node.id,
@@ -189,6 +189,9 @@ describe("Wave 4 — M5 Practice Exam Runner, Strict Rubric Guard, PDF Export & 
 		await commitExamSimulationToMemory(simulation.id);
 		const evidence = stores.learnerStore.readEvidence().find((entry) => entry.examSimId === simulation.id);
 		assert.deepEqual(evidence?.competencyIds, node.competencyIds);
+		const {originalTaskStatement}=await import("../src/server/learner-memory.ts");
+		assert.ok(evidence);
+		assert.equal(originalTaskStatement(evidence),task.title+": "+task.prompt);
 		assert.ok(getActivityInsights({ rangeDays: 14 }).heatmapDays.some((day) => day.examSimIds?.includes(simulation.id)));
 		const dashboard = getDashboardSnapshot();
 		const dashboardGoal = dashboard.learningGoals.find((entry) => entry.goal.id === goal.id)?.goal;

@@ -25,7 +25,8 @@ export function milestoneProgress(goal: LearningGoal, evidence: EvidenceEntry[],
 	const rows = (goal.milestones ?? []).map(row => {
 		const node = goal.nodes.find(n => n.id === row.nodeId);
 		const history = evidence.filter(e => node && e.goalId === goal.id &&
-			(e.roadmapNodeId ? e.roadmapNodeId === node.id : e.competencyIds.some(id => node.competencyIds.includes(id))));
+			(!e.roadmapNodeId || e.roadmapNodeId === node.id) &&
+			e.competencyIds.some(id => node.competencyIds.includes(id)));
 		const setback = history.filter(isSetbackEvidence).reduce((last,e)=>Math.max(last, Date.parse(e.at)), -Infinity);
 		const proofs = history.filter(e=>Date.parse(e.at) > setback)
 			.filter(row.proof === "recall" ? isIndependentRecallProof : isIndependentUnassistedProof);

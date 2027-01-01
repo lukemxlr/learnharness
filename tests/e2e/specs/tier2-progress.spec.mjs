@@ -51,7 +51,35 @@ test("E01–E03 progress, filtered learning time, requirements and error notes",
 		await page.getByLabel("Try the task again").fill("3/4");
 		await page.getByText("Show correction").click();
 		await expect(page.getByText("Divide both by two")).toBeVisible();
-		await button("Similar exercise with tutor").click();
+		await page.getByText("Causes, correction and files").click();
+		const bytes = Buffer.from("Only selected task 8731");
+		await page.getByLabel("Upload photo or document").setInputFiles([
+			{name:"problem.txt",mimeType:"text/plain",buffer:bytes},
+			{name:"private.txt",mimeType:"text/plain",buffer:Buffer.from("Do not include")},
+		]);
+		await expect(page.getByLabel("Task or quick note")).toHaveValue(/problem.txt/);
+		await button("Save error").click();
+		const card=page.locator("article").filter({hasText:"problem.txt"});
+		const similar=card.getByRole("button",{name:"Similar exercise with tutor"});
+		await expect(similar).toBeDisabled();
+		await card.getByRole("checkbox",{name:/problem.txt/}).check();
+		await page.evaluate(()=>{
+			const save=Storage.prototype.setItem;
+			Storage.prototype.setItem=function(key,value){
+				if(key.startsWith("lh.openingPrompt.")) save.call(this,"testOpening",value);
+				return save.call(this,key,value);
+			};
+		});
+		const uploads=[];
+		page.on("request",req=>{if(req.url().endsWith("/api/attachments") && req.method()==="POST") uploads.push(req.url());});
+		await similar.click();
 		await expect(page).toHaveURL(/\/chat\//);
+		const opening=await page.evaluate(()=>JSON.parse(sessionStorage.getItem("testOpening")));
+		expect(uploads).toHaveLength(1);
+		expect(opening.attachments).toHaveLength(1);
+		const uploaded=await page.request.get(stack.baseUrl+"/api/attachments/"+opening.attachments[0].id);
+		expect(await uploaded.body()).toEqual(bytes);
+		expect(opening.attachments[0].filename).toBe("problem.txt");
+		expect(opening.text).not.toContain("private.txt");
 	} finally { await stack.cleanup(); }
 });

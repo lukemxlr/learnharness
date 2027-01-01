@@ -506,6 +506,10 @@ function nativeAnswer(details: Partial<QuestionAnswerData>) {
 }
 
 export function originalTaskStatement(entry: EvidenceEntry) {
+	if (entry.examSimId && entry.examTaskId) {
+		const task = stores.examSimStore.getSimulation(entry.examSimId)?.tasks.find(t=>t.id===entry.examTaskId);
+		if (task) return task.title + ": " + task.prompt;
+	}
 	return extractReevalOriginalContext(entry)?.statement || entry.promptSummary;
 }
 

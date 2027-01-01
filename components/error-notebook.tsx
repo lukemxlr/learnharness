@@ -5,12 +5,17 @@ import { useRouter } from "next/navigation";
 import { randomUuid, type LibraryRef, type ErrorNote as Note } from "@/src/core";
 import { ExamMaterialPicker } from "./library/exam-material-picker";
 import { stashOpeningPrompt } from "./opening-prompt";
+import { uploadAttachmentFile } from "./attachment-staging";
 import { EvidenceLink } from "./evidence-link";
 
 type Draft = Omit<Note,"id"|"updatedAt"|"files"> & {id?:string; updatedAt?:string; files:LibraryRef[]};
 const categories = ["Careless","Calculation","Understanding","Knowledge","Method"];
 const suggestions:Record<string,string> = {careless:"Careless",execution:"Calculation",structural:"Understanding",cue:"Knowledge",discrimination:"Method"};
 const empty:Draft = {task:"",correction:"",causes:[],files:[]};
+
+function taskText(note:Note) {
+	return note.files.some(file=>file.labelSnapshot===note.task) ? "" : note.task;
+}
 
 export function ErrorNotebook({initial,origins,suggestion}:{
 	initial:Note[]; origins:{id:string;label:string;technical:string|null}[];
@@ -27,24 +32,40 @@ export function ErrorNotebook({initial,origins,suggestion}:{
 	const [busy,setBusy] = useState(false);
 	const [error,setError] = useState("");
 	const [retry,setRetry] = useState("");
+	const [selection,setSelection] = useState<{noteId:string; ids:string[]}>({noteId:"",ids:[]});
 	const [details,setDetails] = useState(!!suggestion);
 	function reset() {
+		setSelection({noteId:"",ids:[]});
 		setDraft(empty);
 		setCustom("");
 		setDetails(false);
 		if(suggestion) router.replace("/progress/errors");
 	}
 	async function similar(note:Note) {
+		const files = note.files.filter(file=>selection.noteId===note.id && selection.ids.includes(file.id));
+		const text = taskText(note);
+		if (!files.length && !text) return;
+		setSelection({noteId:"",ids:[]});
 		setBusy(true);
 		setError("");
 		try {
+			const attachments = [];
+			for (const file of files) {
+				const response = await fetch("/api/library/"+encodeURIComponent(file.id)+"/content?download=1",{cache:"no-store"});
+				if (!response.ok) throw new Error("File unavailable. Check your library.");
+				const blob = await response.blob();
+				const name = file.labelSnapshot?.split("/").at(-1) || "attachment";
+				attachments.push(await uploadAttachmentFile(new File([blob],name,{type:blob.type})));
+			}
 			const res=await fetch("/api/chats",{method:"POST",headers:{"Content-Type":"application/json"},
 				body:JSON.stringify({title:"Similar exercise",kind:"practice"})});
-			if(!res.ok) throw new Error();
+			if(!res.ok) throw new Error("Could not start practice.");
 			const {id}=await res.json();
-			stashOpeningPrompt(id,"Create one new exercise testing the same skill as this task. Change the details and wait for my answer. Task text:\n"+note.task);
+			const prompt = "Create one new exercise testing the same skill as the supplied task. Change the details and wait for my answer."
+				+ (attachments.length ? " Use the attached task materials." : "") + (text ? "\nTask text:\n"+text : "");
+			if (!stashOpeningPrompt(id,prompt,false,attachments)) throw new Error("Could not transfer the task to practice.");
 			router.push("/chat/"+id);
-		} catch {setError("Could not start practice.");}
+		} catch (error) {setError(error instanceof Error ? error.message : "Could not start practice.");}
 		finally {setBusy(false);}
 	}
 	return <section className="space-y-4">
@@ -90,15 +111,24 @@ export function ErrorNotebook({initial,origins,suggestion}:{
 		{error && <p role="alert">{error}</p>}
 		{notes.map(n=>{
 			const origin=origins.find(o=>o.id===n.evidenceId);
+			const selected = selection.noteId===n.id ? selection.ids : [];
 			return <article key={n.id} className="space-y-2 break-words rounded-xl border p-4">
 				{origin && <EvidenceLink id={origin.id}>{origin.label} · Technical classification · {origin.technical || "None"}</EvidenceLink>}
 				<p className="whitespace-pre-wrap font-medium">{n.task}</p>
 				<p>{n.causes.join(" · ")}</p>
 				{n.files.map(f=><a key={f.id} className="block py-2 underline" target="_blank" rel="noreferrer" href={"/api/library/"+encodeURIComponent(f.id)+"/content?preview=1"}>{f.labelSnapshot}</a>)}
+				{n.files.length>0 && <fieldset disabled={busy}>
+					<legend className="text-sm">Share with the tutor for this exercise only{!taskText(n) && " · select a task file to start"}</legend>
+					{n.files.map(file=><label key={file.id} className="flex min-h-11 items-center gap-2">
+						<input type="checkbox" checked={selected.includes(file.id)} onChange={event=>setSelection({
+							noteId:n.id,ids:event.target.checked ? [...selected,file.id] : selected.filter(id=>id!==file.id),
+						})}/>{file.labelSnapshot}
+					</label>)}
+				</fieldset>}
 				<div className="flex flex-wrap gap-4 [&>button]:min-h-11 [&>button]:underline">
 					<button disabled={busy || uploading} onClick={()=>{setDraft(n);setCustom("");setDetails(true);document.querySelector<HTMLTextAreaElement>("form textarea")?.focus();}}>Edit error</button>
 					<button onClick={()=>setRetry(retry===n.id ? "" : n.id)}>Retry original</button>
-					<button disabled={busy} onClick={()=>void similar(n)}>Similar exercise with tutor</button>
+					<button disabled={busy || (!taskText(n) && !selected.length)} onClick={()=>void similar(n)}>Similar exercise with tutor</button>
 				</div>
 				{retry===n.id && <textarea aria-label="Try the task again" className="w-full rounded-lg border p-2" placeholder="Write your answer, then compare with your correction."/>}
 				{n.correction && <details key={String(retry===n.id)}><summary className="cursor-pointer py-3">Show correction</summary><p className="whitespace-pre-wrap">{n.correction}</p></details>}

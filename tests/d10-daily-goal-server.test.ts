@@ -42,6 +42,25 @@ function local(year: number, month: number, day: number, hour: number, minute: n
 	return new Date(year, month - 1, day, hour, minute, 0, 0);
 }
 
+it("E01 keeps the explicit subject when filtering time by goal", async () => {
+	const {getProgressActivity} = await import("../src/server/progress.ts");
+	const date="2024-03-02";
+	const goal=createGoal({kind:"learning_goal",title:"Optics",subject:"Physics",topics:["Light"]});
+	const entry=addDailyGoalExternalEntry({date,goalId:goal.id,subject:"Math",minutes:30}).entries.at(-1)!;
+	try {
+		const range={from:date,to:date,goalId:goal.id};
+		const result=getProgressActivity(range);
+		assert.deepEqual(result.weeklyEffort[0]?.bySubject,{Math:30});
+		assert.deepEqual(result.heatmapDays[0]?.bySubjectMinutes,{Math:30});
+		assert.equal(getProgressActivity({...range,subjectFilter:"Physics"}).summary.totalMinutes,0);
+		assert.equal(getProgressActivity({...range,subjectFilter:"Math"}).summary.totalMinutes,30);
+		const second=addDailyGoalExternalEntry({date,goalId:goal.id,minutes:12}).entries.at(-1)!;
+		try {
+			assert.deepEqual(getProgressActivity(range).weeklyEffort[0]?.bySubject,{Math:30,Physics:12});
+		} finally { deleteDailyGoalEntry(second.id); }
+	} finally { deleteDailyGoalEntry(entry.id); deleteGoal(goal.id); }
+});
+
 it("E01 filters the shared time ledger before overlap and keeps the selected local day", async () => {
 	const { getProgressActivity } = await import("../src/server/progress.ts");
 	const date = "2024-02-29";

@@ -1,5 +1,5 @@
 import {
-	addDailyGoalDays, isValidDailyGoalDateKey, projectDailyLearningTimeSeries, projectActivityEffort,
+	addDailyGoalDays, isValidDailyGoalDateKey, projectDailyLearningTimeSeries, projectDailyLearningTime, projectActivityEffort,
 	recomputeAggregatesFromWatermarks, toDateKey, weekStartMon, weekdayIndexMon0,
 	type ActivityKind, type ActivityInsightsPayload,
 } from "../core/index.ts";
@@ -34,6 +34,18 @@ export function getProgressActivity(options: {
 		return true;
 	});
 	const times = projectDailyLearningTimeSeries({from, to, goalId, state, activity, nowMs: now.getTime()});
+	const subjectOf = (item: {subject?: string; goalId?: string}) =>
+		item.subject?.trim() || subjects.get(item.goalId ?? "") || "Unassigned";
+	const entriesBySubject = new Map<string, typeof state.entries>();
+	for (const entry of state.entries) {
+		if (goalId && entry.goalId !== goalId) continue;
+		const key = subjectOf(entry);
+		const group = entriesBySubject.get(key) ?? [];
+		group.push(entry);
+		entriesBySubject.set(key,group);
+	}
+	const timerSubject = subjectOf(state.timer);
+	if (state.timer.segments.length && !entriesBySubject.has(timerSubject)) entriesBySubject.set(timerSubject,[]);
 	const source = getOrBuildActivityIndex();
 	const index = recomputeAggregatesFromWatermarks({
 		...source,
@@ -66,9 +78,22 @@ export function getProgressActivity(options: {
 		effort.weekdayMinutes[weekdayIndexMon0(day.date)]! += time.totalMinutes;
 		const week = weeks.get(weekStartMon(day.date))!;
 		week.totalMinutes += delta;
-		if (delta) {
-			const label = subjectFilter || subjects.get(goalId ?? "") || "Combined time";
-			day.bySubjectMinutes = {[label]: time.totalMinutes};
+		if (delta || time.basis.externalMinutes || time.basis.timerMinutes || time.correctionMinutes) {
+			const breakdown = new Map(Object.entries(day.bySubjectMinutes));
+			for (const [label, entries] of entriesBySubject) {
+				const logged = projectDailyLearningTime({
+					date:day.date, goalId, nowMs:now.getTime(), activity:{intervals:[],untimed:[]},
+					state:{...state, entries, timer:label === timerSubject ? state.timer : {status:"idle",segments:[]}},
+				});
+				const minutes = logged.timedMinutes + logged.untimedMinutes + logged.correctionMinutes;
+				if (minutes) breakdown.set(label,(breakdown.get(label) ?? 0)+minutes);
+			}
+			// Overlapping subjects have no unique attribution. Never count that time twice.
+			const positive = [...breakdown].filter(([,minutes])=>minutes>0);
+			const sum = positive.reduce((n,[,minutes])=>n+minutes,0);
+			day.bySubjectMinutes = !time.totalMinutes ? {} : subjectFilter ? {[subjectFilter]:time.totalMinutes}
+				: sum === time.totalMinutes ? Object.fromEntries(positive)
+				: {[positive.length === 1 ? positive[0]![0] : "Combined time"]: time.totalMinutes};
 		}
 		for (const [label, minutes] of Object.entries(day.bySubjectMinutes)) {
 			week.bySubject[label] = (week.bySubject[label] ?? 0) + minutes;
