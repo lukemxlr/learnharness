@@ -1,3 +1,4 @@
+import { makeDailyGoalSnapshot } from "./helpers/daily-goal-snapshot.ts";
 import React, { act } from "react";
 (globalThis as Record<string, unknown>).React = React;
 
@@ -191,6 +192,10 @@ async function settle(win: Window & typeof globalThis, pending: PendingFetch[], 
 	await act(async () => {
 		while (pending.length) {
 			const next = pending.shift()!;
+			if (next.url.pathname === "/api/daily-goal") {
+				next.resolve(Response.json(makeDailyGoalSnapshot()));
+				continue;
+			}
 			const requested = parseTimeBudget(next.url.searchParams.get("budget"));
 			const skipped = new Set((next.url.searchParams.get("skip") ?? "").split(",").filter(Boolean));
 			next.resolve(Response.json(snapshotFor(requested ?? fallbackBudget, skipped.size ? skipped : undefined)));
