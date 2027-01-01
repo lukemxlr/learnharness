@@ -61,6 +61,7 @@ export function computeExamReadiness(params: {
 	const statusCounts: Record<MasteryStatus, number> = {
 		untested: 0,
 		watchpoint: 0,
+		recall_only: 0,
 		with_hints: 0,
 		provisional_independent: 0,
 		consolidated: 0,

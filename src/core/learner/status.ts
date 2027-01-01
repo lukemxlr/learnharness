@@ -301,6 +301,11 @@ export function deriveCompetencyState(
 			independentProofCount === 1
 				? `Solved without help once (1 of 2 checks). One more unassisted check after ${settings.consolidationMinGapHours}h reaches Confident.`
 				: `Explained independently without hints — complete spaced unassisted application checks to reach Confident.`;
+	} else if (lastAssessedEvidence?.priorKnowledgeCheck && lastAssessedEvidence.questionMode === "recall" &&
+		lastEffective?.assessment.outcome === "solved" && lastEffective.assessment.rung === "R0" &&
+		!lastEffective.isManualOverride && !lastAssessedEvidence.independence && !latestWasHinted) {
+		masteryStatus = "recall_only";
+		explanation = "You recalled this without help. Applying it to a new problem is still open.";
 	} else {
 		masteryStatus = "with_hints";
 		if (lastEffective?.isManualOverride) {
@@ -324,7 +329,10 @@ export function deriveCompetencyState(
 		(masteryStatus === "with_hints" && independentProofCount === 0);
 
 	const refreshAnchorAt = lastIndependentProofAt ?? lastFreeRecallProofAt;
-	if (hasUnverifiedHintedOrWatchpoint) {
+	if (masteryStatus === "recall_only") {
+		dueState = "blind_retest_due";
+		dueReason = "Try applying what you recalled to a fresh problem when you are ready.";
+	} else if (hasUnverifiedHintedOrWatchpoint) {
 		dueState = "blind_retest_due";
 		dueReason =
 			activeWatchpoints.length > 0

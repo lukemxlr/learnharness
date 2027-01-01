@@ -419,6 +419,7 @@ export function ExamsOverview({
 		const summaryParts: string[] = [];
 		if (confident > 0) summaryParts.push(`${confident} confident`);
 		if (gettingThere > 0) summaryParts.push(`${gettingThere} getting there`);
+		if (readiness.statusCounts.recall_only > 0) summaryParts.push(`${readiness.statusCounts.recall_only} recalled, application pending`);
 		if (withHints > 0) summaryParts.push(`${withHints} with hints`);
 		if (needsPractice > 0) summaryParts.push(`${needsPractice} needs practice`);
 		if (notStarted > 0) summaryParts.push(`${notStarted} not started`);

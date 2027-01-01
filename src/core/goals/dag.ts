@@ -112,6 +112,9 @@ export function nodeMasteryStatus(
 	if (states.some((s) => s.masteryStatus === "with_hints")) {
 		return { status: "with_hints", dueBlindRetest, dueRefresh };
 	}
+	if (states.some((s) => s.masteryStatus === "recall_only")) {
+		return { status: "recall_only", dueBlindRetest, dueRefresh };
+	}
 	if (states.some((s) => s.masteryStatus === "untested")) {
 		const hasAnyProgress = states.some((s) => s.masteryStatus !== "untested");
 		return { status: hasAnyProgress ? "with_hints" : "untested", dueBlindRetest, dueRefresh };
@@ -141,7 +144,7 @@ export function detectPrerequisiteGaps(
 
 	for (const node of goal.nodes) {
 		const selfState = nodeMasteryStatus(node, stateByCompetencyId, canonicalIdMap);
-		if (selfState.status !== "watchpoint" && selfState.status !== "with_hints") continue;
+		if (selfState.status !== "watchpoint" && selfState.status !== "with_hints" && selfState.status !== "recall_only") continue;
 		for (const prereqId of node.prerequisites) {
 			const prereq = nodeById.get(prereqId);
 			if (!prereq) continue;
@@ -193,7 +196,9 @@ export function pickNextRoadmapNode(
 		if ((st.status === "watchpoint" || st.dueBlindRetest) && prereqsSatisfied(node)) {
 			return {
 				nodeId: node.id,
-				reason: `"${node.title}" has an open area to improve — solve a fresh check without hints next.`,
+				reason: st.status === "recall_only"
+					? `Try applying what you recalled about "${node.title}" to a fresh problem.`
+					: `"${node.title}" has an open area to improve — solve a fresh check without hints next.`,
 			};
 		}
 	}

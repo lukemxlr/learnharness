@@ -90,6 +90,7 @@ export function getDashboardSnapshot(now = new Date(), skippedIds?: ReadonlySet<
 			totalCompetencies: competencies.length,
 			consolidated,
 			provisional,
+			recallOnly: competencies.filter((c) => c.state.masteryStatus === "recall_only").length,
 			withHints,
 			needsPractice,
 			activeWatchpoints,

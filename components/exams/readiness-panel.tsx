@@ -204,6 +204,7 @@ export function ReadinessPanel({
 					</div>
 					<p className="text-xs text-muted-foreground">
 						{plural(dimensions.independentMastery.provisional, "topic", "topics")} getting there ·{" "}
+						{readiness.statusCounts.recall_only > 0 && `${readiness.statusCounts.recall_only} recalled, application pending · `}
 						{plural(dimensions.independentMastery.withHints, "topic", "topics")} solved with hints ·{" "}
 						{plural(dimensions.independentMastery.watchpoint, "topic", "topics")} needing more practice
 					</p>

@@ -91,6 +91,13 @@ export const MASTERY_VISUALS: Readonly<Record<MasteryStatus, MasteryVisual>> = {
 		softBg: "color-mix(in srgb, #38bdf8 14%, transparent)",
 		softBorder: "color-mix(in srgb, #38bdf8 38%, transparent)",
 	},
+	recall_only: {
+		label: "Recalled, application pending",
+		shortLabel: "Recalled",
+		color: "#14b8a6",
+		softBg: "color-mix(in srgb, #14b8a6 14%, transparent)",
+		softBorder: "color-mix(in srgb, #14b8a6 38%, transparent)",
+	},
 	with_hints: {
 		label: "With Hints",
 		shortLabel: "With Hints",

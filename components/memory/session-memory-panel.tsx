@@ -35,6 +35,7 @@ function statusForLabel(label: string): MasteryStatus {
 	const l = label.toLowerCase();
 	if (l.includes("confident")) return "consolidated";
 	if (l.includes("getting")) return "provisional_independent";
+	if (l.includes("recalled")) return "recall_only";
 	if (l.includes("hint")) return "with_hints";
 	if (l.includes("practice")) return "watchpoint";
 	return "untested";

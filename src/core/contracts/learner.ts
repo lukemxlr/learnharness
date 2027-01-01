@@ -12,6 +12,7 @@
 export type MasteryStatus =
 	| "untested"
 	| "watchpoint"
+	| "recall_only"
 	| "with_hints"
 	| "provisional_independent"
 	| "consolidated";
@@ -293,6 +294,7 @@ export const GRADING_METHOD_LABELS: Readonly<Record<EvidenceGradingMethod, strin
 export const MASTERY_STATUS_LABELS: Readonly<Record<MasteryStatus, string>> = {
 	untested: "Not Started",
 	watchpoint: "Needs Practice",
+	recall_only: "Recalled, application pending",
 	with_hints: "With Hints",
 	provisional_independent: "Getting There",
 	consolidated: "Confident",

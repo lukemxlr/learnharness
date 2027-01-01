@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * Honest 5-segment topic status bar + compact legend for Exam & Learning Goal cards.
+ * Honest topic status bar + compact legend for Exam & Learning Goal cards.
  * Uses the unified accessible MASTERY_VISUALS palette across all M1–M5 surfaces.
  */
 
@@ -16,6 +16,7 @@ const SEGMENTS: ReadonlyArray<{ key: MasteryStatus; label: string; color: string
 		label: MASTERY_VISUALS.provisional_independent.label,
 		color: MASTERY_VISUALS.provisional_independent.color,
 	},
+	{ key: "recall_only", label: MASTERY_VISUALS.recall_only.label, color: MASTERY_VISUALS.recall_only.color },
 	{ key: "with_hints", label: MASTERY_VISUALS.with_hints.label, color: MASTERY_VISUALS.with_hints.color },
 	{ key: "watchpoint", label: MASTERY_VISUALS.watchpoint.label, color: MASTERY_VISUALS.watchpoint.color },
 	{ key: "untested", label: MASTERY_VISUALS.untested.label, color: "var(--border)" },

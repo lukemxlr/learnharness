@@ -89,7 +89,41 @@ it("keeps spaced R0 recall checks separate from independent application", async 
 	for (const state of states) {
 		assert.notEqual(state.masteryStatus, "provisional_independent");
 		assert.notEqual(state.masteryStatus, "consolidated");
+		assert.equal(state.masteryStatus, "recall_only");
+		assert.equal(state.dueState, "blind_retest_due");
+		assert.match(state.explanation, /recall/i);
+		assert.doesNotMatch(state.explanation, /with hints|with help|partial support/i);
+		assert.match(state.dueReason ?? "", /appl/i);
+		assert.doesNotMatch(state.dueReason ?? "", /with hints|with help|partial support/i);
 	}
+});
+
+it("shows recall in the plan without awarding application or counting hints", async () => {
+	const { chatId } = await (await launch(node.id)).json();
+	finish(chatId, "R0", Date.parse("2026-03-01"), "recall");
+	const { readiness } = getGoalWithReadiness(goal.id)!;
+	assert.equal(readiness.statusCounts.recall_only, 1);
+	assert.equal(readiness.statusCounts.with_hints, 0);
+	assert.equal(readiness.dimensions.independentMastery.provisional, 0);
+	const { renderToStaticMarkup } = await import("react-dom/server");
+	const { StatusSegmentBar } = await import("../components/exams/status-segment-bar.tsx");
+	const html = renderToStaticMarkup(<StatusSegmentBar statusCounts={readiness.statusCounts} showLegend />);
+	assert.match(html, /Recalled, application pending/);
+	assert.doesNotMatch(html, /With Hints/);
+
+	const { AppRouterContext } = await import("next/dist/shared/lib/app-router-context.shared-runtime.js");
+	const { ServerEventsProvider } = await import("../components/server-events.tsx");
+	const { MemoryPage } = await import("../components/memory/memory-page.tsx");
+	const { getLearnerMemorySnapshot } = await import("../src/server/learner-memory.ts");
+	const router = { bfcacheId: "fixture", back() {}, forward() {}, refresh() {}, hmrRefresh() {}, push() {}, replace() {}, async prefetch() {} };
+	const page = renderToStaticMarkup(
+		<AppRouterContext.Provider value={router}><ServerEventsProvider>
+			<MemoryPage initialSnapshot={getLearnerMemorySnapshot()} />
+		</ServerEventsProvider></AppRouterContext.Provider>,
+	);
+	assert.match(page, /Recalled, application pending/);
+	assert.match(page, /Try applying what you recalled/);
+	assert.doesNotMatch(page, /Solved with hints before|You solved this with help|Solved with hints or partial support/);
 });
 
 it("preserves ordinary practice evidence when legacy problems omit the demand mode", async () => {

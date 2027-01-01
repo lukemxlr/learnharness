@@ -177,6 +177,7 @@ export async function createMockExamSimulation(
 	);
 	const statusPriority: Record<string, number> = {
 		watchpoint: 0,
+		recall_only: 1,
 		with_hints: 1,
 		untested: 2,
 		provisional_independent: 3,
