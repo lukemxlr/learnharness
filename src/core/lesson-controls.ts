@@ -35,6 +35,7 @@ export function lessonInstructions(lesson?: Lesson) {
 	return [
 		"Lesson style — " + styles[style] + ". " + methods[style] + " Respect direct learner requests.",
 		"Never end a session automatically. Keep open topics for continuation. Checks are optional.",
+		"At review, recommend a next step, estimate the minutes needed and explain why based on progress and difficulty.",
 		minutes === null ? "" : minutes + " min remaining. Pace by difficulty, importance and progress. Reserve time for review. " +
 			(minutes <= 5 ? "Offer a summary, one more example or an extension now." : "Offer review near the end.") +
 			(lesson?.hidden ? " Do not mention the countdown." : ""),

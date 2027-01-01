@@ -170,7 +170,7 @@ function Fixture({ expanded = true, practice = false, enabled = true, inspected,
 	useLayoutEffect(() => { if (blockRef.current) inspected?.(blockRef.current); });
 	return <><div ref={scrollRef} data-part="column" /><div ref={blockRef} data-part="block" data-inset={inset}>
 		<div ref={viewportRef} data-part="viewport"><div ref={bodyRef} data-part="body">
-			<div ref={shellRef} data-part="shell"><div ref={contentRef} data-part="content" key={practice ? "practice" : "question"}>
+			<div ref={shellRef} data-part="shell"><div data-part="lesson" /><div ref={contentRef} data-part="content" key={practice ? "practice" : "question"}>
 				{practice ? <PracticeDock problemCallId="p1" input={{ statement: "Long practice problem" }} expanded={expanded} onExpand={() => {}} onSubmit={() => {}} />
 					: <QuestionDock toolName="probe" toolCallId="q1" input={{ question: "Long teaching question", options: [{ label: "A" }, { label: "B" }], correctAnswer: "A", explanation: "A is correct." }} expanded={expanded} dictationClaim={false} onExpand={() => {}} onSubmit={() => {}} />}
 			</div></div>
@@ -189,6 +189,30 @@ async function withFixture(run: (host: HTMLElement, render: (props?: React.Compo
 const part = (host: HTMLElement, name: string) => host.querySelector<HTMLElement>(`[data-part="${name}"]`)!;
 
 describe("measured question/practice DOM and observer lifecycle", () => {
+	it("reserves lesson controls and keeps answer actions reachable as review and keyboard resize", async () => {
+		await withFixture(async (host, render) => {
+			Object.assign(sizes, { column: 420, lesson: 44 });
+			try {
+				await render();
+				const block = part(host, "block");
+				assert.equal(block.style.getPropertyValue("--dock-max-h"), "82px");
+				assert.ok(observers.at(-1)!.elements.has(part(host, "lesson")));
+				const form = part(host, "content");
+				for (const [height, lesson] of [[420, 230], [300, 230], [300, 44]] as const) {
+					Object.defineProperty(dom.window, "visualViewport", { configurable: true, value: { height, width: 420 } });
+					sizes.lesson = lesson;
+					await act(async () => observers.at(-1)!.callback());
+					assert.equal(part(host, "viewport").style.overflowY, "auto");
+					assert.equal(part(host, "shell").style.maxHeight, "none");
+				}
+				assert.equal(part(host, "content"), form);
+				assert.equal(part(host, "viewport").style.maxHeight, "208px");
+			} finally {
+				delete sizes.lesson;
+				Reflect.deleteProperty(dom.window, "visualViewport");
+			}
+		});
+	});
 	it("applies constraints before the morph layout effect and handles classic scrollbar insets", async () => {
 		await withFixture(async (host, render) => {
 			await render({ inspected: block => assert.equal(block.style.getPropertyValue("--dock-max-h"), "406px") });

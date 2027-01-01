@@ -7,7 +7,7 @@ import { effectiveAssessmentOf, isEvidenceExcluded } from "../core/contracts/lea
 import { derivePlanStatusesLh } from "../core/contracts/plan.ts";
 import { lessonOrder, storedLesson } from "../core/lesson-plan.ts";
 import { isIndependentFreeRecallProof, isIndependentUnassistedProof } from "../core/learner/status.ts";
-import { hasUnresolvedQuestion } from "../core/native-messages.ts";
+import { pluginQuestionCallsOf, questionCallsOf } from "../core/native-messages.ts";
 import { stores } from "./stores.ts";
 
 function lessonReview(chat: ChatRecord) {
@@ -15,8 +15,11 @@ function lessonReview(chat: ChatRecord) {
 	const independent = new Set<string>();
 	const open = new Set<string>();
 	const intent = chat.learningContext?.sessionIntent;
-	const pending = hasUnresolvedQuestion(chat.messages);
-	const protectedTask = pending || intent === "blind_retest" || intent === "contrast_drill";
+	const pending = new Set(questionCallsOf(chat.messages).map(call => call.toolCallId));
+	for (const call of pluginQuestionCallsOf(chat.messages)) {
+		if (call.status === "answerable" || call.status === "unreadable") pending.add(call.occurrence.toolCallId);
+	}
+	const protectedTask = intent === "blind_retest" || intent === "contrast_drill";
 	const tree = storedLesson(chat);
 	if (tree) {
 		const { visited, current } = derivePlanStatusesLh(tree, chat.messages);
@@ -29,7 +32,7 @@ function lessonReview(chat: ChatRecord) {
 	}
 	if (!protectedTask) {
 		for (const entry of stores.learnerStore.readEvidence()) {
-			if (entry.chatId !== chat.id || isEvidenceExcluded(entry)) continue;
+			if (entry.chatId !== chat.id || isEvidenceExcluded(entry) || (entry.toolCallId && pending.has(entry.toolCallId))) continue;
 			covered.add(entry.topic || entry.subject);
 			const task = entry.promptSummary || entry.topic;
 			if (isIndependentUnassistedProof(entry) || isIndependentFreeRecallProof(entry)) {
@@ -42,7 +45,7 @@ function lessonReview(chat: ChatRecord) {
 			} else open.add(task);
 		}
 	}
-	if (pending) open.add("Current question");
+	if (pending.size) open.add("Current question");
 	if (!covered.size && chat.messages.some(m => m.role === "assistant" && !m.errorMessage)) {
 		covered.add(chat.learningContext?.topic || chat.title);
 	}

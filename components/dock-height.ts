@@ -149,7 +149,8 @@ export function syncDockHeight(elements: DockHeightElements, expanded: boolean) 
 		outsideHeight: Math.max(height(block) - height(viewport), 0),
 		beforeShellHeight: Math.max(height(body) - height(shell), 0),
 		shellBorderHeight: pixels(shellStyle.borderTopWidth) + pixels(shellStyle.borderBottomWidth),
-		contentHeight: height(content),
+		// Lesson and practice controls are siblings of the keyed answer form.
+		contentHeight: [...shell.children].reduce((sum, child) => sum + child.getBoundingClientRect().height, 0),
 		questionHeight: question ? height(question) : null,
 		questionPaddingHeight: question ? regionChrome(question) : 0,
 		questionMinContentHeight: question ? minContentHeight(question) : 0,
@@ -222,7 +223,7 @@ export function useDockHeight({
 		let active = true;
 		const observedMeasure = () => { if (active) measure(); };
 		const observer = new ResizeObserver(observedMeasure);
-		for (const el of [scrollRef.current, blockRef.current, viewportRef.current, bodyRef.current, contentRef.current]) {
+		for (const el of [scrollRef.current, blockRef.current, viewportRef.current, bodyRef.current, ...(shellRef.current?.children ?? [])]) {
 			if (el) observer.observe(el);
 		}
 		const question = expanded ? contentRef.current?.querySelector(DOCK_HEIGHT_REGION) : null;
@@ -233,7 +234,7 @@ export function useDockHeight({
 			observer.disconnect();
 			offVv();
 		};
-	}, [measure, mode, expanded, scrollRef, blockRef, viewportRef, bodyRef, contentRef]);
+	}, [measure, mode, expanded, scrollRef, blockRef, viewportRef, bodyRef, shellRef, contentRef]);
 }
 
 /** Overlay and transcript are siblings. Keep native scrolling in an actual

@@ -22,8 +22,8 @@ export function StyleSelect({ label, value, disabled, onChange, inherit }: {
 	</label>;
 }
 
-export function LessonControls({ chatId, disabled, onPrompt, onNotes }: {
-	chatId: string; disabled: boolean; onPrompt: (text: string) => void; onNotes?: () => void;
+export function LessonControls({ chatId, disabled, onPrompt, onNotes, cardEditor }: {
+	chatId: string; disabled: boolean; onPrompt: (text: string) => void; onNotes?: () => void; cardEditor?: React.ReactNode;
 }) {
 	const [view, setView] = useState<View>();
 	const [savedDefault, setSavedDefault] = useState("");
@@ -110,7 +110,9 @@ export function LessonControls({ chatId, disabled, onPrompt, onNotes }: {
 						<dt className="font-medium">Covered</dt><dd>{view.review.covered.join(" · ") || "Nothing recorded yet"}</dd>
 						<dt className="font-medium">Solved independently</dt><dd>{view.review.independent.join(" · ") || "No independent proof yet"}</dd>
 						<dt className="font-medium">Still open</dt><dd>{view.review.open.join(" · ") || "No open tasks recorded"}</dd>
-						<dt className="font-medium">Next step · 10 min</dt><dd>{view.review.next}</dd>
+						<dt className="font-medium">Next step</dt><dd>{view.review.next}</dd>
+						{left !== null && !view.hidden && <dd>{left} min left in this lesson</dd>}
+						{view.suggestion && view.suggestion > 0 ? <dd>{view.suggestion} min left today</dd> : null}
 					</dl>
 					{view.saved && <p>Saved for later · {view.saved}</p>}
 					<div className="flex flex-wrap items-center gap-2">
@@ -125,9 +127,11 @@ export function LessonControls({ chatId, disabled, onPrompt, onNotes }: {
 					<p>{disabled ? "Finish the current task before adding a prompt." : "Add a prompt to your draft, then edit and send when ready."}</p>
 					<div className="flex flex-wrap gap-2">
 						{summary}{example}
+						{ask("Ask for a time estimate", "Recommend how many minutes to spend on this next step and explain why based on my progress: " + view.review.next)}
 						{ask("Quick check", "Give me one short optional knowledge check without revealing the answer.")}
 						{ask("Practise", "Give me one practice task on the next open topic, without the solution.")}
 						{ask("Suggest cards", "Draft editable flashcards for this lesson for my review. Do not save them.")}
+						{cardEditor}
 					</div>
 				</fieldset>
 			</details>

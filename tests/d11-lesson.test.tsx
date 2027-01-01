@@ -101,7 +101,28 @@ it("delivers style and time to the teacher without profile fields or automatic c
 	const wire = handle ? await new Response(handle.subscribe()).text() : "no handle";
 	assert.ok(prompt, wire.slice(-650));
 	assert.ok(prompt.includes("Explanatory") && prompt.includes("1 min remaining"));
+	assert.match(prompt, /recommend a next step.*minutes.*why/i);
 	assert.ok(prompt.includes("Never end") && !prompt.includes("PRIVATE_SENTINEL"));
+});
+
+it("retains earlier proof and mistakes while an explain question is unanswered", async () => {
+	const id = create("Physics");
+	const { fauxAssistantMessage, fauxToolCall } = await import("@earendil-works/pi-ai");
+	const question = fauxToolCall("explain", { question: "Why?", answer: "SECRET" }, { id: "current" });
+	stores.chatStore.saveMessages(id, [{ ...fauxAssistantMessage([question], { stopReason: "toolUse" }), id: "pending" }]);
+	for (const toolCallId of ["solved", "mistake", "current"]) {
+		stores.learnerStore.appendEvidence({
+			id: toolCallId, dedupeKey: toolCallId, chatId: id, toolCallId, at: new Date().toISOString(),
+			subject: "Physics", topic: "Light", promptSummary: toolCallId === "current" ? "SECRET" : toolCallId,
+			sourceKind: "practice", competencyIds: [], adjustments: [],
+			original: { outcome: toolCallId === "mistake" ? "incorrect" : "solved", rung: "R0",
+				missClass: null, verdict: "SECRET", gradingMethod: "deterministic" },
+		});
+	}
+	const { review } = await read(id);
+	assert.deepEqual(review.independent, ["solved"]);
+	assert.deepEqual(review.open, ["mistake", "Current question"]);
+	assert.doesNotMatch(JSON.stringify(review), /SECRET/);
 });
 
 it("keeps evidence local, separates independent work and preserves the chosen next step", async () => {
@@ -138,6 +159,9 @@ it("operates the lesson controls against the real route, with optional review an
 	const { createRoot } = await import("react-dom/client");
 	const { LessonControls } = await import("../components/lesson-controls.tsx");
 	savePersonalProfile({ preferences: {} });
+	const { setDailyGoalMinutes, getDailyGoalSnapshot } = await import("../src/server/daily-goal.ts");
+	setDailyGoalMinutes(45);
+	const available = getDailyGoalSnapshot().remainingMinutes;
 	const id = create("History");
 	await request(id, { minutes: 1 });
 	const root = createRoot(document.querySelector("main")!);
@@ -154,7 +178,7 @@ it("operates the lesson controls against the real route, with optional review an
 	};
 	try {
 		await React.act(async () => root.render(<LessonControls chatId={id} disabled={false}
-			onPrompt={text => { draft = text; }} />));
+			cardEditor={<a href="#card-editor">Create flashcard</a>} onPrompt={text => { draft = text; }} />));
 		const select = document.querySelector("select")!;
 		Object.defineProperty(select, "value", { value: "intensive", configurable: true });
 		await React.act(async () => { select.dispatchEvent(new window.Event("change", { bubbles: true })); });
@@ -163,6 +187,7 @@ it("operates the lesson controls against the real route, with optional review an
 		await React.act(async () => button("Set as default for History").click());
 		assert.equal((await read(create("History"))).style, "intensive");
 		assert.match(document.body.textContent!, /1 min left/);
+		assert.match(document.body.textContent!, /Next step.*1 min left in this lesson/s);
 		await React.act(async () => button("Hide time").click());
 		assert.doesNotMatch(document.body.textContent!, /min left/);
 		await React.act(async () => button("Show time").click());
@@ -171,8 +196,12 @@ it("operates the lesson controls against the real route, with optional review an
 		await React.act(async () => button("Remove limit").click());
 		assert.equal((await read(id)).until, undefined);
 		assert.equal(draft, "");
+		assert.ok(document.querySelector("dl")?.textContent?.includes(available + " min left today"));
+		await React.act(async () => button("Ask for a time estimate").click());
+		assert.match(draft, /minutes.*why/);
 		await React.act(async () => button("Quick check").click());
 		assert.match(draft, /check/i);
+		assert.equal(document.querySelector("details a")?.textContent, "Create flashcard");
 		assert.match(document.body.textContent!, /Covered.*Solved independently.*Still open/s);
 	} finally {
 		await React.act(async () => root.unmount());

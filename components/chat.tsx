@@ -3648,6 +3648,7 @@ export function Chat({
 					preparationStatus={<>
 						{kind !== "practice" && <LessonControls key={chatId} chatId={chatId}
 							disabled={busy || compacting || !!pending || pluginOwnsDock || dictation.active || reconciliation !== "ready"}
+							cardEditor={<FlashcardLink from="session" id={chatId} />}
 							onNotes={openNotes && pluginManager ? () => { void pluginManager.runAction("session-notes", openNotes, captureActionContext); } : undefined}
 							onPrompt={prompt => {
 								const next = [textRef.current, prompt].filter(Boolean).join("\n\n");
