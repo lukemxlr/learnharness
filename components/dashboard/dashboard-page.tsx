@@ -1,5 +1,7 @@
 "use client";
 
+import { DailyGoal } from "@/components/dashboard/daily-goal";
+
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -406,6 +408,8 @@ export function DashboardPage({
 							<Button onClick={() => setSetupOpen(true)} className="study-primary min-h-11">Set up tutor</Button>
 						</div>
 					)}
+
+					<DailyGoal />
 
 					{snapshot.isColdStart ? (
 						<ColdStart

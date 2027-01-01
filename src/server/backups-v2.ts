@@ -32,6 +32,8 @@ import {
 	type BackupSnapshotMeta,
 } from "../core/contracts/backups.ts";
 import { CURRENT_CHAT_VERSION } from "../core/contracts/chat.ts";
+import { DAILY_GOAL_KV_KEY } from "../core/contracts/daily-goal.ts";
+import { mergeDailyGoalStates, parseDailyGoalState } from "../core/daily-goal.ts";
 import type { MockExamSimulation } from "../core/contracts/exam-sim.ts";
 import type { NotesSource, Position } from "../core/contracts/graph.ts";
 import type { LearningGoal } from "../core/contracts/goals.ts";
@@ -1109,6 +1111,15 @@ function validateKvStateJsonColumns(db: DatabaseSync, dbPath: string): void {
 			}
 			if (payload.updatedAt !== row.updated_at) {
 				stagedSemanticFailure(dbPath, location, "personal_profile.updatedAt disagrees with kv_state.updated_at");
+			}
+		} else if (key === DAILY_GOAL_KV_KEY) {
+			if (!isStrictIsoUtcTimestamp(row.updated_at)) {
+				stagedSemanticFailure(dbPath, location, "kv_state.updated_at must be a valid ISO-8601 UTC timestamp");
+			}
+			const parsed = parseDailyGoalState(payload);
+			if (!parsed) stagedSemanticFailure(dbPath, location, "Invalid daily goal data");
+			if (parsed.updatedAt !== row.updated_at) {
+				stagedSemanticFailure(dbPath, location, "daily_goal.updatedAt disagrees with kv_state.updated_at");
 			}
 		}
 	}
@@ -2956,6 +2967,33 @@ function mergeSqliteDatabasesInStaging(mergedDbPath: string, incomingDbPath: str
 							JSON.stringify(normalizedPayload),
 						);
 					}
+				}
+			}
+			const incomingDailyGoalRow = incomingDb
+				.prepare("SELECT payload_json FROM kv_state WHERE key = ?")
+				.get(DAILY_GOAL_KV_KEY) as { payload_json: string } | undefined;
+			if (incomingDailyGoalRow) {
+				try {
+					const incomingDailyGoal = parseDailyGoalState(JSON.parse(incomingDailyGoalRow.payload_json));
+					if (incomingDailyGoal) {
+						const localDailyGoalRow = targetDb
+							.prepare("SELECT payload_json FROM kv_state WHERE key = ?")
+							.get(DAILY_GOAL_KV_KEY) as { payload_json: string } | undefined;
+						let localDailyGoal = null;
+						if (localDailyGoalRow) {
+							try {
+								localDailyGoal = parseDailyGoalState(JSON.parse(localDailyGoalRow.payload_json));
+							} catch {
+								localDailyGoal = null;
+							}
+						}
+						const mergedDailyGoal = localDailyGoal
+							? mergeDailyGoalStates(localDailyGoal, incomingDailyGoal)
+							: incomingDailyGoal;
+						upsertKvState.run(DAILY_GOAL_KV_KEY, mergedDailyGoal.updatedAt, JSON.stringify(mergedDailyGoal));
+					}
+				} catch {
+					/* validated staging rejects corrupt daily_goal payloads; legacy archives simply lack the key */
 				}
 			}
 			for (const row of incomingDb.prepare("SELECT key,updated_at,payload_json FROM kv_state").iterate()) {
@@ -5157,6 +5195,7 @@ export async function restoreFromArchiveSourceV2Async(options: {
 			emit("sources-changed", {});
 			emit("learner-memory-changed", {});
 			emit("goals-changed", {});
+			emit("daily-goal-changed", { targetChanged: true });
 			emit("exam-sim-changed", {});
 			emit("library-changed", {});
 		}

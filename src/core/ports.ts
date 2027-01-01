@@ -39,6 +39,7 @@ import type {
 	CuratorRunState,
 	LearningGoal,
 	ActivityIndex,
+	DailyGoalState,
 	MockExamSimulation,
 	MockExamSimulationSummary,
 } from "./contracts.ts";
@@ -354,6 +355,13 @@ export interface ActivityIndexStore {
 	readIndex(): ActivityIndex | null;
 	writeIndex(index: ActivityIndex): void;
 	clearIndex(): void;
+}
+
+// ─── DailyGoalStore — D10 voluntary goal, timer, external time & corrections ──
+
+export interface DailyGoalStore {
+	readState(): DailyGoalState | null;
+	writeState(state: DailyGoalState): void;
 }
 
 // ─── ExamSimStore — M5 Mock Exam Simulations (data/exams-sim) ────────────────

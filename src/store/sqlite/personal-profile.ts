@@ -1,3 +1,4 @@
+import { emitAppDbEvent } from "./db.ts";
 import type { DatabaseSync } from "node:sqlite";
 import { HISTORY, PROPOSALS, RULES, readRules, writeContext, rememberProfile } from "./tutor-context.ts";
 import {
@@ -39,10 +40,12 @@ export function writePersonalProfile(db: DatabaseSync, profile: PersonalLearning
 		ON CONFLICT(key) DO UPDATE SET updated_at = excluded.updated_at, payload_json = excluded.payload_json`,
 	).run(PERSONAL_PROFILE_KV_KEY, updatedAt, JSON.stringify(stored));
 	rememberProfile(db,before,stored,reason);
+	if (before.preferences.dailyGoalMinutes !== stored.preferences.dailyGoalMinutes) emitAppDbEvent("daily-goal-changed", { targetChanged: true });
 	return stored;
 }
 
 export function deletePersonalProfile(db: DatabaseSync): void {
+	if (readPersonalProfile(db).preferences.dailyGoalMinutes !== undefined) emitAppDbEvent("daily-goal-changed", { targetChanged: true });
 	const rules = readRules(db);
 	db.prepare("DELETE FROM kv_state WHERE key IN (?,?)").run(HISTORY, PROPOSALS);
 	// Study history survives profile deletion. Its exclusions must survive too.

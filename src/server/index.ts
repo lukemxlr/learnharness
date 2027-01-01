@@ -80,6 +80,7 @@ export * from "./learner-memory.ts";
 export * from "./personal-profile.ts";
 export * from "./tutor-context.ts";
 export * from "./activity-index.ts";
+export * from "./daily-goal.ts";
 export * from "./goals.ts";
 export * from "./goal-links.ts";
 export * from "./flashcards-summary.ts";

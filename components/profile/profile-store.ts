@@ -1,5 +1,6 @@
 "use client";
 
+import { useNotifyHub } from "../server-events.tsx";
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import {
 	createEmptyPersonalProfile,
@@ -311,6 +312,19 @@ export function usePersonalProfile(initialProfile?: PersonalLearningProfile): Pe
 				: SERVER_SNAPSHOT,
 		[initialProfile],
 	);
+
+	const hub = useNotifyHub();
+	useEffect(() => {
+		if (!hub) return;
+		const unsubscribe = hub.subscribe("daily-goal-changed", event => {
+			if (event.targetChanged) void loadPersonalProfileClient(true);
+		});
+		const stopResync = hub.onResync(() => { void loadPersonalProfileClient(true); });
+		return () => {
+			unsubscribe();
+			stopResync();
+		};
+	}, [hub]);
 
 	const getServerSnapshot = useCallback(() => initialSnapshot, [initialSnapshot]);
 	const snap = useSyncExternalStore(subscribe, () => snapshot, getServerSnapshot);

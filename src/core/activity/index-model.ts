@@ -87,11 +87,19 @@ function emptyDayBucket(date: string): ActivityDayBucket {
 	};
 }
 
-/** Extract deterministic per-day activity contribution from one ChatRecord using 15-minute idle gaps. */
-export function extractChatActivityWatermark(chat: ChatRecord): ActivitySessionWatermark {
-	const subject = chat.learningContext?.subject?.trim() || "General";
-	const events: Array<{ ts: number; kind: "turn" | "practice_attempt" | "practice_solved" }> = [];
+interface ChatActivityEvent {
+	ts: number;
+	kind: "turn" | "practice_attempt" | "practice_solved";
+}
 
+export interface ChatActivityBurst {
+	startMs: number;
+	/** Same 15-minute idle-gap estimate as the Activity Index. */
+	minutes: number;
+}
+
+function collectChatActivityEvents(chat: ChatRecord): ChatActivityEvent[] {
+	const events: ChatActivityEvent[] = [];
 	let userMessageTurns = 0;
 	for (const msg of chat.messages) {
 		const rawTs = (msg as { timestamp?: unknown }).timestamp;
@@ -122,9 +130,43 @@ export function extractChatActivityWatermark(chat: ChatRecord): ActivitySessionW
 			if (Number.isFinite(ts)) events.push({ ts, kind: "turn" });
 		}
 	}
-
-	// Sort chronologically and segment into 15-minute bursts per local day
 	events.sort((a, b) => a.ts - b.ts);
+	return events;
+}
+
+function segmentChatActivityBursts(events: readonly ChatActivityEvent[]): ChatActivityBurst[] {
+	if (events.length === 0) return [];
+	const bursts: ChatActivityBurst[] = [];
+	let burstStart = events[0]!.ts;
+	let burstEnd = events[0]!.ts;
+	const flushBurst = (start: number, end: number) => {
+		const spanMinutes = Math.max(0, (end - start) / 60_000);
+		// Each active burst gets a realistic 2-minute reading/thinking pad
+		bursts.push({ startMs: start, minutes: Math.max(2, Math.round(spanMinutes + 2)) });
+	};
+	for (let i = 1; i < events.length; i++) {
+		const ts = events[i]!.ts;
+		if (ts - burstEnd <= IDLE_GAP_MS) {
+			burstEnd = ts;
+		} else {
+			flushBurst(burstStart, burstEnd);
+			burstStart = ts;
+			burstEnd = ts;
+		}
+	}
+	flushBurst(burstStart, burstEnd);
+	return bursts;
+}
+
+/** Precise burst intervals for daily-time overlap resolution, using the same estimate as the index. */
+export function extractChatActivityBursts(chat: ChatRecord): ChatActivityBurst[] {
+	return segmentChatActivityBursts(collectChatActivityEvents(chat));
+}
+
+/** Extract deterministic per-day activity contribution from one ChatRecord using 15-minute idle gaps. */
+export function extractChatActivityWatermark(chat: ChatRecord): ActivitySessionWatermark {
+	const subject = chat.learningContext?.subject?.trim() || "General";
+	const events = collectChatActivityEvents(chat);
 	const dayContributions: ActivitySessionWatermark["dayContributions"] = {};
 
 	const ensureDay = (dateKey: string) =>
@@ -137,7 +179,6 @@ export function extractChatActivityWatermark(chat: ChatRecord): ActivitySessionW
 		});
 
 	// Count turns & practice outcomes
-	const timestamps: number[] = [];
 	for (const ev of events) {
 		const day = ensureDay(toDateKey(ev.ts));
 		if (ev.kind === "turn") day.turns++;
@@ -147,34 +188,15 @@ export function extractChatActivityWatermark(chat: ChatRecord): ActivitySessionW
 		} else if (ev.kind === "practice_attempt") {
 			day.practiceAttempts++;
 		}
-		timestamps.push(ev.ts);
 	}
 
-	// Segment bursts by 15-minute idle gap
-	if (timestamps.length > 0) {
-		let burstStart = timestamps[0]!;
-		let burstEnd = timestamps[0]!;
-		const flushBurst = (start: number, end: number) => {
-			const spanMinutes = Math.max(0, (end - start) / 60_000);
-			// Each active burst gets a realistic 2-minute reading/thinking pad
-			const minutes = Math.max(2, Math.round(spanMinutes + 2));
-			const dateKey = toDateKey(start);
-			const hourKey = String(new Date(start).getHours());
-			const day = ensureDay(dateKey);
-			day.focusedMinutes += minutes;
-			day.hours[hourKey] = (day.hours[hourKey] ?? 0) + minutes;
-		};
-		for (let i = 1; i < timestamps.length; i++) {
-			const ts = timestamps[i]!;
-			if (ts - burstEnd <= IDLE_GAP_MS) {
-				burstEnd = ts;
-			} else {
-				flushBurst(burstStart, burstEnd);
-				burstStart = ts;
-				burstEnd = ts;
-			}
-		}
-		flushBurst(burstStart, burstEnd);
+	// Segment bursts by 15-minute idle gap and attribute them to the burst start day/hour.
+	for (const burst of segmentChatActivityBursts(events)) {
+		const dateKey = toDateKey(burst.startMs);
+		const hourKey = String(new Date(burst.startMs).getHours());
+		const day = ensureDay(dateKey);
+		day.focusedMinutes += burst.minutes;
+		day.hours[hourKey] = (day.hours[hourKey] ?? 0) + burst.minutes;
 	}
 
 	return {
@@ -199,6 +221,11 @@ function cardActivity(index: ActivityIndex, day: string, count: number) {
 		allocated = next;
 		return { ...group, minutes };
 	});
+}
+
+/** D10 overlap inputs reuse the exact flashcard per-day estimate used by the Activity Index. */
+export function extractFlashcardActivityGroups(index: ActivityIndex, day: string, count: number) {
+	return cardActivity(index, day, count);
 }
 
 /** Recompute aggregates (`days`, `weekdayMinutes`, `hourMinutes`) cleanly from stored watermarks. */
