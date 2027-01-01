@@ -363,6 +363,11 @@ it("E04 confirms only spaced independent successes for the same skill and reopen
 	assert.deepEqual(check([second,first],48),[first.id]);
 	assert.deepEqual(check([second,first]),[first.id,"second"]);
 	const miss={...later("miss",25),original:{...first.original,outcome:"incorrect" as const}};
+	const simultaneous={...miss,at:first.at};
+	for (const submission of [[simultaneous,first],[first,simultaneous]]) {
+		assert.deepEqual(check([...submission,second]),["second"]);
+		assert.deepEqual(check([...submission,second,later("confirmed",48)]),["second","confirmed"]);
+	}
 	assert.deepEqual(check([first,second,miss]),[]);
 	assert.deepEqual(check([first,second,miss,later("retry",26)]),["retry"]);
 	const {adjustEvidenceEntry}=await import("../src/server/learner-memory.ts");

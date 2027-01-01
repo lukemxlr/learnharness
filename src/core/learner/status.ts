@@ -195,15 +195,13 @@ export function errorRecovery(
 	const gap = independentProofGapMs(gapHours);
 	const first = new Map<string,EvidenceEntry>();
 	let pair: EvidenceEntry[] = [];
-	const attempts = history.filter(e => Date.parse(e.at) > start && e.competencyIds.some(id=>skills.has(resolve(id))))
-		.sort((a,b)=>Date.parse(a.at)-Date.parse(b.at));
+	const matching = history.filter(e => Date.parse(e.at) > start && e.competencyIds.some(id=>skills.has(resolve(id))));
+	// All tasks in an exam share a timestamp. Only later successes can follow a setback.
+	const lastSetback = matching.reduce((at,e)=>isSetbackEvidence(e) ? Math.max(at,Date.parse(e.at)) : at,start);
+	const attempts = matching.filter(e=>Date.parse(e.at)>lastSetback)
+		.sort((a,b)=>Date.parse(a.at)-Date.parse(b.at) || a.id.localeCompare(b.id));
 	for (const entry of attempts) {
-		if (isSetbackEvidence(entry)) {
-			first.clear();
-			pair = [];
-			continue;
-		}
-		if (pair.length) continue;
+		if (pair.length) break;
 		for (const id of entry.competencyIds.map(resolve)) {
 			if (!skills.has(id) || !isIndependentUnassistedProof(evidenceForCompetency(entry,id,canonical))) continue;
 			const previous = first.get(id);
