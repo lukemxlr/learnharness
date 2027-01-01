@@ -252,7 +252,9 @@ export function reconcileNodesPreservingProgress(
 
 	const merged = incomingNodes.map((incoming) => {
 		let match: RoadmapNode | undefined;
-		const idMatch = positionalIds ? undefined : byId.get(incoming.id);
+		// Plans can reuse the manual builder's node_1, node_2, ... after a deletion.
+		// Only stable IDs identify a renamed topic independently of its title.
+		const idMatch = positionalIds || /^node_[1-9]\d*$/.test(incoming.id) ? undefined : byId.get(incoming.id);
 		if (idMatch && !claimedExistingIds.has(idMatch.id)) {
 			match = idMatch;
 		} else {

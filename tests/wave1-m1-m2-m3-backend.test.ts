@@ -153,6 +153,35 @@ it("persists distinct identities and edges when a title match claims another dra
 	}
 });
 
+for (const type of ["apply_draft", "generate_plan"] as const) {
+	it(type + " does not transfer C's progress to E when a plan reuses positional IDs", async () => {
+		const { createGoal, updateGoal, getGoalWithReadiness, runGoalArchitect, getLearnerMemorySnapshot } = await import("../src/server/index.ts");
+		const goal = createGoal({kind: "learning_goal", title: type, subject: "Shift " + type, topics: ["A", "B", "C"]});
+		const [, b, c] = goal.nodes;
+		assert(b && c);
+		await updateGoal(goal.id, { nodes: [{ ...b, prerequisites: [] }, c] });
+		const draft = {
+			modules: goal.modules, scopeContract: goal.scopeContract,
+			nodes: goal.nodes.map((node, i) => ({ ...node, title: ["B", "D", "E"][i]!, competencyIds: [] })),
+		};
+		await runGoalArchitect(goal.id, type === "apply_draft" ? {type, draft} : {
+			type, engine: scriptedToolEngine([{name: "submit_study_plan", arguments: draft}]),
+		});
+		const nodes = getGoalWithReadiness(goal.id)!.goal.nodes;
+		assert.equal(nodes[0]!.id, b.id);
+		assert.deepEqual(nodes[0]!.competencyIds, b.competencyIds);
+		assert.ok(!nodes.some(n => n.id === c.id));
+		assert.deepEqual(nodes.map(n => n.prerequisites), [[], [b.id], [nodes[1]!.id]]);
+		const { competencies } = getLearnerMemorySnapshot();
+		for (const node of nodes) {
+			assert.equal(node.competencyIds.length, 1);
+			const comp = competencies.find(x => x.id === node.competencyIds[0]);
+			assert.equal(comp?.topic, node.title);
+			assert.ok(comp?.roadmapNodeIds.includes(node.id));
+		}
+	});
+}
+
 it("does not recreate a plan deleted during a coach reply", async () => {
 	const { createGoal, deleteGoal, getGoalWithReadiness, runGoalArchitect } = await import("../src/server/goals.ts");
 	const goal = createGoal({ kind: "learning_goal", title: "Coach race", subject: "Physics" });
