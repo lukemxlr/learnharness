@@ -22,6 +22,14 @@ export interface WeekView {
 }
 
 export function planWeek(settings: WeekSettings, goals: WeekGoal[], today: string, target: number | null, learned: number) {
+	const first = allocateWeek(settings, goals, today, target, learned, false);
+	if (!first.missing) return first;
+	// Keep the earliest schedule unless packing smaller slots first frees more time.
+	const packed = allocateWeek(settings, goals, today, target, learned, true);
+	return packed.missing < first.missing ? packed : first;
+}
+
+function allocateWeek(settings: WeekSettings, goals: WeekGoal[], today: string, target: number | null, learned: number, bestFit: boolean) {
 	const mondayIndex = (new Date(today + "T12:00:00Z").getUTCDay() + 6) % 7;
 	const days = Array.from({ length: 7 }, (_, index) => {
 		const date = addDailyGoalDays(today, index);
@@ -47,7 +55,13 @@ export function planWeek(settings: WeekSettings, goals: WeekGoal[], today: strin
 	let missing = 0;
 	function place(goalId: string, deadline: string | undefined, kind: WeekUnit["kind"], minutes: number) {
 		if (!minutes) return;
-		const index = days.findIndex((day, i) => (!deadline || day.date < deadline) && budget[i]! >= minutes);
+		let index = -1;
+		for (let i = 0; i < days.length; i++) {
+			if (deadline && days[i]!.date >= deadline) break;
+			if (budget[i]! < minutes) continue;
+			if (index < 0 || budget[i]! < budget[index]!) index = i;
+			if (!bestFit) break;
+		}
 		if (index < 0) missing += minutes;
 		else budget[index]! -= minutes;
 		units.push({ goalId, kind, minutes, date: days[index]?.date ?? null });
@@ -69,13 +83,17 @@ export function planWeek(settings: WeekSettings, goals: WeekGoal[], today: strin
 				if (item.left <= 0) continue;
 				place(item.goal.id, item.deadline, "study", Math.min(item.left, settings.unit));
 				item.left -= settings.unit;
-				if (!units.at(-1)?.date && item.left > 0) {
-					missing += item.left;
-					item.left = 0;
+				// Estimates are not bounded. Avoid expanding more than a week of
+				// unplaceable full units, but still try the final short segment.
+				if (!units.at(-1)?.date && item.left > 7 * 1440) {
+					const remainder = item.left % settings.unit;
+					missing += item.left - remainder;
+					item.left = remainder;
 				}
 			}
 		}
 	}
+	const deadlineConflicts = [...conflicts];
 	if (missing) conflicts.push(missing + " min do not fit before the deadlines or within the week.");
-	return { days, units, conflicts };
+	return { days, units, conflicts, deadlineConflicts, missing };
 }

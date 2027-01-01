@@ -17,7 +17,8 @@ export function getWeek(): WeekView {
 		}));
 	const active = new Set(goals.map(goal => goal.id));
 	return {
-		today, target, learned, goals, revision: plan?.updatedAt ?? null,
+		today, target, learned, goals, // Filtering archived goals changes the meaning of the displayed move index.
+		revision: plan ? JSON.stringify([plan.updatedAt, [...active].sort()]) : null,
 		settings: plan ? { ...plan.settings, deadlines: plan.settings.deadlines.filter(d => active.has(d.goalId)) } : null,
 		units: plan?.units.filter(unit => active.has(unit.goalId)) ?? [],
 	};
@@ -39,8 +40,8 @@ export function changeWeek(body: unknown) {
 	return withAppTransaction(db => {
 		const view = getWeek();
 		if (input.revision !== view.revision || input.today !== view.today) return 409;
+		const plan = readWeek(db);
 		if (input.action === "move") {
-			const plan = readWeek(db);
 			const unit = plan?.units.filter(u => view.goals.some(g => g.id === u.goalId))[input.index];
 			if (!plan || !unit || unit.goalId !== input.goalId) return 409;
 			if (input.date) {
@@ -52,7 +53,7 @@ export function changeWeek(body: unknown) {
 					(goal.examDate && day.date >= goal.examDate)) return 400;
 			}
 			unit.date = input.date;
-			saveWeek(db, plan, view.revision);
+			saveWeek(db, plan, plan.updatedAt);
 			return 200;
 		}
 		if (input.previousTarget !== view.target) return 409;
@@ -60,7 +61,7 @@ export function changeWeek(body: unknown) {
 		const expected = planWeek(input.settings, view.goals, view.today, input.target, view.learned);
 		if (JSON.stringify(input.units) !== JSON.stringify(expected.units)) return 409;
 		setDailyGoalMinutes(input.target);
-		saveWeek(db, { settings: input.settings, units: input.units }, view.revision);
+		saveWeek(db, { settings: input.settings, units: input.units }, plan?.updatedAt ?? null);
 		return 200;
 	});
 }

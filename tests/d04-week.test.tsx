@@ -160,3 +160,36 @@ test("an earlier exam warns about saved late sessions without moving them", asyn
 	assert.match(renderToStaticMarkup(<WeeklyPlan initial={changed} />), /Optics.+on or after.+deadline/);
 	assert.deepEqual(changed.units, units);
 });
+
+test("archiving a goal invalidates a move even when the shifted index still matches the goal", async () => {
+	for (const goal of (await read()).goals) updateGoal(goal.id, { status: "archived" });
+	for (const title of ["English", "French"]) createGoal({ kind: "learning_goal", title, subject: title });
+	const view = await read();
+	const settings = { availability: Array(7).fill(240), unit: 25, review: 10, mock: 30, daysOff: [], deadlines: [] };
+	const { units } = planWeek(settings, view.goals, view.today, null, view.learned);
+	assert.equal((await post({ action: "accept", today: view.today, settings, target: null, previousTarget: view.target,
+		revision: view.revision, units })).status, 200);
+	const saved = await read();
+	const move = { action: "move", today: view.today, revision: saved.revision, index: 2, goalId: saved.units[2].goalId, date: null };
+	assert.equal(saved.units[2].kind, "study");
+	updateGoal(saved.units[0].goalId, { status: "archived" });
+	const changed = await read();
+	assert.equal(changed.units[2].kind, "mock");
+	assert.equal((await post(move)).status, 409);
+	assert.deepEqual((await read()).units, changed.units);
+});
+
+test("current plan shows saved units, not the shortage from a new proposal", async () => {
+	const { renderToStaticMarkup } = await import("react-dom/server");
+	const { WeeklyPlan } = await import("../components/exams/weekly-plan.tsx");
+	const saved = await read();
+	// A new goal increases demand without changing any accepted assignments.
+	createGoal({ kind: "learning_goal", title: "Literature", subject: "English" });
+	const changed = await read();
+	assert.deepEqual(changed.units, saved.units);
+	const availability = Array(7).fill(0);
+	availability[(new Date(changed.today + "T12:00Z").getUTCDay() + 6) % 7] = changed.learned + 65;
+	changed.settings.availability = availability;
+	assert.ok(planWeek(changed.settings, changed.goals, changed.today, null, changed.learned).conflicts.length);
+	assert.doesNotMatch(renderToStaticMarkup(<WeeklyPlan initial={changed} />), /min do not fit/);
+});

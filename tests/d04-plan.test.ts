@@ -35,3 +35,20 @@ test("undated goals still rotate by unit", () => {
 	}, ["A", "B"].map(id => ({ id, title: id, minutes: 35 })), "2027-01-04", null, 0);
 	assert.deepEqual(result.units.map(u => u.goalId), ["A", "B", "A", "B"]);
 });
+
+test("a short remainder fits even when two full units cannot", () => {
+	const result = planWeek({
+		availability: [10, 0, 0, 0, 0, 0, 0], daysOff: [], unit: 25, review: 0, mock: 0, deadlines: [],
+	}, [{ id: "A", title: "A", minutes: 60 }], "2027-01-04", null, 0);
+	assert.deepEqual(result.units.map(u => [u.minutes, u.date]), [[25, null], [25, null], [10, "2027-01-04"]]);
+	assert.match(result.conflicts.join(" "), /50 min/);
+});
+
+test("leave the only long slot for a practice exam", () => {
+	const result = planWeek({
+		availability: [30, 25, 0, 0, 0, 0, 0], daysOff: [], unit: 25, review: 0, mock: 30, deadlines: [],
+	}, [{ id: "A", title: "A", minutes: 25 }], "2027-01-04", null, 0);
+	assert.equal(result.units.find(u => u.kind === "mock")?.date, "2027-01-04");
+	assert.equal(result.units.find(u => u.kind === "study")?.date, "2027-01-05");
+	assert.deepEqual(result.conflicts, []);
+});

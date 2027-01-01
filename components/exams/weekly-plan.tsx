@@ -127,7 +127,7 @@ export function WeeklyPlan({ initial }: { initial: View }) {
 			<p>{learned} min learned today leave {proposed.days[0]!.remaining} min for new sessions.
 				{" "}Earlier deadlines go first. Sessions must fit before the exam or submission.</p>
 			{preview && <p>Accepting replaces all day assignments, including manual moves. Keeping the current plan discards these edits.</p>}
-			{proposed.conflicts.map(message => <p role="status" key={message} className="font-medium text-destructive">{message}</p>)}
+			{(preview ? proposed.conflicts : proposed.deadlineConflicts).map(message => <p role="status" key={message} className="font-medium text-destructive">{message}</p>)}
 			{!preview && goals.map(goal => {
 				const deadline = goal.examDate;
 				if (!deadline || !units.some(u => u.goalId === goal.id && u.date && u.date >= deadline)) return null;
