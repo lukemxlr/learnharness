@@ -65,10 +65,11 @@ export function SelectedPassages({ goalId }: { goalId: string }) {
 		</fieldset>}
 		<div aria-live="polite" className="space-y-3">
 			{busy && <p>Quellen werden geprüft …</p>}
-			{result?.unreadable.map(name => <p key={name}>Nicht lesbar · {name}</p>)}
+			{result?.unreadable.map(name => <p key={name}>Kein verlässlich lesbarer Originaltext · {name}</p>)}
 			{result?.gaps.map(term => <p key={term}>Kein wörtlicher Beleg in der Auswahl für „{term}“.</p>)}
 			{result?.hits.map(hit => <figure key={JSON.stringify([hit.sourceId, hit.term])} className="break-words border-l-2 pl-3">
 				<figcaption>{hit.term} · <a className="underline" target="_blank" rel="noopener noreferrer" href={hit.href}>{hit.name}</a>
+					{hit.cell && " · Zelle " + hit.cell}
 					{hit.page ? " · S. " + hit.page : " · ab Zeichen " + (hit.start + 1)}</figcaption>
 				<blockquote className="whitespace-pre-wrap">{hit.quote}</blockquote>
 			</figure>)}

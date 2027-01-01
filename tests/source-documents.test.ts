@@ -50,6 +50,16 @@ after(() => {
 });
 
 describe("D02: document snapshots for local reading and excerpt verification", () => {
+	it("reads literal PDF page text without formatting markers and declines generated office text", async () => {
+		const { loadLiteralSource } = await import("../src/server/source-documents.ts");
+		const pdf = tinyPdf([{ runs: [{ text: "Alpha", x: 50, y: 700 }] }, { runs: [{ text: "Beta", x: 50, y: 700 }] }]);
+		const id = storeRawAttachment(pdf, "notes.pdf", "application/pdf");
+		const literal = await loadLiteralSource("attachment", id);
+		assert.deepEqual(literal?.units.map(u => [u.page, u.text.trim()]), [[1, "Alpha"], [2, "Beta"]]);
+		const slides = storeRawAttachment(strToU8("Slide 1"), "lesson.pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation");
+		assert.equal(await loadLiteralSource("attachment", slides), null);
+	});
+
 	it("rejects a broken image in both metadata and snapshot reads", async () => {
 		const id = storeRawAttachment(PNG_1X1.subarray(0, 20), "broken.png", "image/png");
 		assert.equal((await loadSourceDocumentMeta("attachment", id)).status, "unreadable");

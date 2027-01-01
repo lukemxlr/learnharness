@@ -350,6 +350,41 @@ export function canSendSource(source: SourceIdentity, access: SessionLibraryAcce
 	return isSourceTutorAccessAllowed({ ...source, meta, access });
 }
 
+/** Only text present in the file, never headings or warnings added for the reader. */
+export async function loadLiteralSource(kind: SourceKind, id: string) {
+	const resolved = resolveSourceFile(kind, id, {});
+	if (!resolved.ok) return null;
+	const { bytes, mimeType } = resolved.file;
+	const units: { text: string; page?: number; cell?: number }[] = [];
+	try {
+		if (mimeType === "application/x-ipynb+json") {
+			const notebook = JSON.parse(Buffer.from(bytes).toString("utf8").replace(/^\uFEFF/, ""));
+			if (!Array.isArray(notebook.cells)) return null;
+			for (const [index, cell] of notebook.cells.entries()) {
+				const source: unknown = cell?.source;
+				if (typeof source === "string") units.push({ text: source, cell: index + 1 });
+				else if (Array.isArray(source) && source.every(line => typeof line === "string")) {
+					units.push({ text: source.join(""), cell: index + 1 });
+				}
+			}
+		} else if (mimeType === "application/pdf") {
+			const opened = await openPdfBytes(Uint8Array.from(bytes));
+			try {
+				for (let page = 1; page <= opened.doc.numPages; page++) {
+					const pdfPage = await opened.doc.getPage(page);
+					const { items } = await pdfPage.getTextContent();
+					const text = items.map(item => "str" in item ? item.str + (item.hasEOL ? "\n" : "") : "").join("");
+					units.push({ text, page });
+				}
+			} finally { await opened.task.destroy().catch(() => {}); }
+		} else if (isTextAttachmentMime(mimeType)) {
+			units.push({ text: new TextDecoder("utf-8", { fatal: true }).decode(bytes) });
+		}
+	} catch { return null; }
+	if (!units.some(unit => unit.text.trim())) return null;
+	return { sourceKind: kind, sourceId: id, versionHash: sha256Hex(bytes), units };
+}
+
 export async function loadSourceDocument(
 	kind: SourceKind,
 	id: string,

@@ -7,7 +7,7 @@ export const classifications = {
 	unclear: "Relevanz unklar", method: "Verfahren / Fachbegriff", notation: "Schreibweise",
 };
 export interface PassageSearch {
-	hits: { term: string; quote: string; sourceId: string; versionHash: string; name: string; href: string; page?: number; start: number }[];
+	hits: { term: string; quote: string; sourceId: string; versionHash: string; name: string; href: string; page?: number; cell?: number; start: number }[];
 	gaps: string[];
 	unreadable: string[];
 }

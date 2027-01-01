@@ -30,8 +30,9 @@ function PlanColumn({ plan, label }: { plan: ScopeCoachDraftPlan; label: string 
 	</section>;
 }
 
-export function PlanComparison({ goal, draft }: { goal: LearningGoal; draft: ScopeCoachDraftPlan }) {
-	const message = goal.coachMessages?.findLast(m => m.role === "assistant" && m.proposedPlan);
+export function PlanComparison({ goal, draft }: { goal: Pick<LearningGoal, "nodes" | "modules" | "scopeContract" | "coachMessages">; draft: ScopeCoachDraftPlan }) {
+	const compared = JSON.stringify(draft);
+	const message = goal.coachMessages?.findLast(m => m.role === "assistant" && m.proposedPlan && JSON.stringify(m.proposedPlan) === compared);
 	const removed = goal.nodes.filter(n => !draft.nodes.some(d => d.title.trim().toLowerCase() === n.title.trim().toLowerCase()));
 	return <div className="min-w-0 space-y-2 text-sm">
 		<p className="font-medium">Why this proposal?</p>
@@ -75,12 +76,13 @@ export function PlanCoach({ data, onUpdated, open }: { data: GoalWithReadiness; 
 		<details>
 			<summary className="cursor-pointer py-2">Coach settings · {({quiet:"Zurückhaltend", balanced:"Ausgewogen", active:"Aktiv"})[goal.coachPreferences?.mode ?? "balanced"]}</summary>
 			<fieldset disabled={busy} className="space-y-2">
-				<label>Frequency <select className="rounded border bg-background p-2" value={prefs.mode}
-					onChange={e => setPrefs({ ...prefs, mode: e.target.value as CoachPreferences["mode"] })}>
-					<option value="quiet">Zurückhaltend · on request</option>
-					<option value="balanced">Ausgewogen · important changes</option>
-					<option value="active">Aktiv · every plan visit</option>
-				</select></label>
+				<legend className="font-medium">Frequency</legend>
+				{([["quiet", "Zurückhaltend · on request"], ["balanced", "Ausgewogen · important changes"],
+					["active", "Aktiv · every plan visit"]] as const).map(([mode, label]) =>
+					<label key={mode} className="flex min-h-11 items-center gap-2">
+						<input type="radio" name={"coach-mode-" + goal.id} checked={prefs.mode === mode}
+							onChange={() => setPrefs({ ...prefs, mode })} />{label}
+					</label>)}
 				<div className="grid gap-x-3 sm:grid-cols-2">{coachDefaults.topics.map(t => <label key={t} className="flex min-h-11 items-center gap-2">
 					<input type="checkbox" checked={prefs.topics.includes(t)} onChange={e => setPrefs({...prefs,
 						topics: e.target.checked ? [...prefs.topics, t] : prefs.topics.filter(x => x !== t)})} />{coachTopics[t]}

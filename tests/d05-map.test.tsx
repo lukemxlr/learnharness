@@ -24,6 +24,21 @@ async function mount(element: React.ReactElement) {
 	};
 }
 
+it("keeps the comparison rationale with its own coach draft", async () => {
+	const { PlanComparison } = await import("../components/exams/plan-coach.tsx");
+	const { renderToStaticMarkup } = await import("react-dom/server");
+	const scopeContract = {summary: "Original summary", includedTopics: [], excludedTopics: [], permittedAids: [], sourceAnchors: []};
+	const a = {modules, nodes: nodes.slice(0, 1), scopeContract};
+	const b = {...a, nodes: nodes.slice(0, 2)};
+	const goal = {...a, coachMessages: [a,b].map((proposedPlan, i) => ({
+		id: String(i), role: "assistant" as const, proposedPlan, content: "Reason " + i, at: "",
+	}))};
+	const show = (draft: typeof a) => renderToStaticMarkup(<PlanComparison goal={goal} draft={draft} />);
+	assert.match(show(a), /Reason 0/);
+	assert.doesNotMatch(show({...a, nodes: [{...nodes[0]!, title: "Edited"}]}), /Reason 1/);
+	assert.match(show(b), /Reason 1/);
+});
+
 it("moves chapters and topics without changing prerequisites, source or competency links", async () => {
 	const { ChapterOrder } = await import("../components/exams/chapter-order.tsx");
 	const changes: unknown[] = [];

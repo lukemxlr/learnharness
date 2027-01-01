@@ -53,11 +53,29 @@ it("returns only literal passages from the selected goal files, with explicit ga
 	assert.equal(result.hits[0].sourceId, a);
 	assert.ok(result.hits[0].versionHash);
 	assert.doesNotMatch(JSON.stringify(result), /Paris|Nur Verfahren Beta|Skript.md/);
-	const pending = query([a, b], ["Beta"]);
-	const { updateGoal } = await import("../src/server/index.ts");
+	const { updateGoal, searchSelectedPassages } = await import("../src/server/index.ts");
+	// Enter the service synchronously, then revoke while it awaits the first document.
+	const pending = searchSelectedPassages(goal.id, [a, b], ["Beta"]);
 	updateGoal(goal.id, { libraryRefs: [libraryRefs[0]!] });
-	assert.equal((await pending).status, 403);
+	assert.equal(await pending, null);
+	assert.equal((await query([a, b], ["Beta"])).status, 403);
 	assert.equal((await query([b], ["Beta"])).status, 403);
+});
+
+it("never cites generated notebook headings as original passages", async () => {
+	const { POST } = await import("../app/api/goals/[id]/sources/route.ts");
+	const { added } = await uploadToLibrary({dataDir: dir, conflictPolicy: "preserve", files: [{
+		relativePath: "Notes.ipynb", bytes: Buffer.from(JSON.stringify({nbformat: 4, nbformat_minor: 5, metadata: {},
+			cells: [{cell_type: "markdown", source: ["Alpha"]}, {cell_type: "code", source: ["print(42)"]}]})),
+	}]});
+	const id = added[0]!.id;
+	const goal = createGoal({kind: "learning_goal", title: "Notes", subject: "Notebook", libraryRefs: [{id, kind: "file", labelSnapshot: "Notes.ipynb"}]});
+	const res = await POST(new Request("http://localhost/api/goals/" + goal.id + "/sources", {
+		method: "POST", body: JSON.stringify({ids: [id], terms: ["Alpha", "Cell 1 (markdown)", "Cell 2 (python)", "print(42)"]}),
+	}), { params: Promise.resolve({id: goal.id}) });
+	const result = await res.json();
+	assert.deepEqual(result.gaps, ["Cell 1 (markdown)", "Cell 2 (python)"]);
+	assert.deepEqual(result.hits.map((h: {quote: string}) => h.quote), ["Alpha", "print(42)"]);
 });
 
 it("requires a choice and real passages before saving a goal-specific method", async () => {
