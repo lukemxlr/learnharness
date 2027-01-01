@@ -30,7 +30,7 @@ after(() => {
 	fs.rmSync(root, { recursive: true, force: true });
 });
 
-const { createGoal, deleteGoal } = await import("../src/server/goals.ts");
+const { createGoal, deleteGoal, updateGoal } = await import("../src/server/goals.ts");
 const { GET, POST } = await import("../app/api/weekly-plan/route.ts");
 const { planWeek } = await import("../src/core/weekly-plan.ts");
 const read = async () => (await GET()).json();
@@ -140,4 +140,23 @@ test("two stored exams on the same day conflict and moves cannot bypass days off
 	for (const date of [tomorrow, examDate, "2027-02-29"]) assert.equal((await post({ ...move, date })).status, 400);
 	assert.deepEqual((await read()).units, saved.units);
 	assert.equal(getDailyGoalSnapshot().dailyGoalMinutes, null);
+});
+
+test("an earlier exam warns about saved late sessions without moving them", async () => {
+	const { addDailyGoalDays } = await import("../src/core/daily-goal.ts");
+	const { renderToStaticMarkup } = await import("react-dom/server");
+	const { WeeklyPlan } = await import("../components/exams/weekly-plan.tsx");
+	const before = await read();
+	const tomorrow = addDailyGoalDays(before.today, 1);
+	const exam = createGoal({ kind: "exam", title: "Optics", subject: "Physics", examDate: addDailyGoalDays(before.today, 4) });
+	const view = await read();
+	const settings = { availability: Array(7).fill(240), unit: 20, review: 0, mock: 0, daysOff: [view.today], deadlines: [] };
+	const { units } = planWeek(settings, view.goals, view.today, null, view.learned);
+	assert.equal((await post({ action: "accept", today: view.today, settings, target: null, previousTarget: view.target,
+		revision: view.revision, units })).status, 200);
+	assert.equal(units.find(u => u.goalId === exam.id)?.date, tomorrow);
+	updateGoal(exam.id, { examDate: tomorrow });
+	const changed = await read();
+	assert.match(renderToStaticMarkup(<WeeklyPlan initial={changed} />), /Optics.+on or after.+deadline/);
+	assert.deepEqual(changed.units, units);
 });

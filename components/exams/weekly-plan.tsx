@@ -128,6 +128,13 @@ export function WeeklyPlan({ initial }: { initial: View }) {
 				{" "}Earlier deadlines go first. Sessions must fit before the exam or submission.</p>
 			{preview && <p>Accepting replaces all day assignments, including manual moves. Keeping the current plan discards these edits.</p>}
 			{proposed.conflicts.map(message => <p role="status" key={message} className="font-medium text-destructive">{message}</p>)}
+			{!preview && goals.map(goal => {
+				const deadline = goal.examDate;
+				if (!deadline || !units.some(u => u.goalId === goal.id && u.date && u.date >= deadline)) return null;
+				return <p role="status" key={goal.id} className="font-medium text-destructive">
+					{goal.title} has sessions on or after the exam deadline ({deadline}). Review changes or move them.
+				</p>;
+			})}
 			{!preview && units.some(u => u.date && u.date < today) && <p role="status">
 				Some sessions are in the past. Review changes to plan the next seven days.
 			</p>}

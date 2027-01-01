@@ -52,20 +52,27 @@ export function planWeek(settings: WeekSettings, goals: WeekGoal[], today: strin
 		else budget[index]! -= minutes;
 		units.push({ goalId, kind, minutes, date: days[index]?.date ?? null });
 	}
-	for (const { goal, deadline, left } of queue) {
-		place(goal.id, deadline, "study", Math.min(left, settings.unit));
-		place(goal.id, deadline, "review", settings.review);
-	}
-	for (const { goal, deadline } of queue) place(goal.id, deadline, "mock", settings.mock);
-	for (const item of queue) item.left -= settings.unit;
-	while (queue.some(item => item.left > 0)) {
-		for (const item of queue) {
-			if (item.left <= 0) continue;
-			place(item.goal.id, item.deadline, "study", Math.min(item.left, settings.unit));
-			item.left -= settings.unit;
-			if (!units.at(-1)?.date && item.left > 0) {
-				missing += item.left;
-				item.left = 0;
+	// Finish each deadline group before later goals can take its remaining slots.
+	for (let start = 0; start < queue.length;) {
+		let end = start + 1;
+		while (end < queue.length && queue[end]!.deadline === queue[start]!.deadline) end++;
+		const group = queue.slice(start, end);
+		start = end;
+		for (const { goal, deadline, left } of group) {
+			place(goal.id, deadline, "study", Math.min(left, settings.unit));
+			place(goal.id, deadline, "review", settings.review);
+		}
+		for (const { goal, deadline } of group) place(goal.id, deadline, "mock", settings.mock);
+		for (const item of group) item.left -= settings.unit;
+		while (group.some(item => item.left > 0)) {
+			for (const item of group) {
+				if (item.left <= 0) continue;
+				place(item.goal.id, item.deadline, "study", Math.min(item.left, settings.unit));
+				item.left -= settings.unit;
+				if (!units.at(-1)?.date && item.left > 0) {
+					missing += item.left;
+					item.left = 0;
+				}
 			}
 		}
 	}

@@ -17,13 +17,21 @@ test("competing exams share the remaining D10 budget, respecting exceptions and 
 	assert.match(result.conflicts.join(" "), /60 min/);
 });
 
-test("undated goals rotate by unit, a submission has priority, no target is required", () => {
+test("a submission keeps its last short unit before the deadline even without a daily target", () => {
 	const result = planWeek({
 		availability: [40, 40, 0, 0, 0, 0, 0], daysOff: [], unit: 20, review: 0, mock: 0,
 		deadlines: [{ goalId: "B", date: "2027-01-05" }],
 	}, ["A", "B"].map(id => ({ id, title: id, minutes: 35 })), "2027-01-04", null, 0);
 	assert.deepEqual(result.units.map(u => [u.goalId, u.minutes, u.date]), [
-		["B", 20, "2027-01-04"], ["A", 20, "2027-01-04"],
-		["B", 15, null], ["A", 15, "2027-01-05"],
+		["B", 20, "2027-01-04"], ["B", 15, "2027-01-04"],
+		["A", 20, "2027-01-05"], ["A", 15, "2027-01-05"],
 	]);
+	assert.deepEqual(result.conflicts, []);
+});
+
+test("undated goals still rotate by unit", () => {
+	const result = planWeek({
+		availability: [40, 40, 0, 0, 0, 0, 0], daysOff: [], unit: 20, review: 0, mock: 0, deadlines: [],
+	}, ["A", "B"].map(id => ({ id, title: id, minutes: 35 })), "2027-01-04", null, 0);
+	assert.deepEqual(result.units.map(u => u.goalId), ["A", "B", "A", "B"]);
 });
