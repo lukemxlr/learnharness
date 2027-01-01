@@ -156,8 +156,8 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
 			if (getGoalWithReadiness(id)?.goal.updatedAt !== goal.updatedAt) throw new Error("Ziel geändert. Bitte neu laden.");
 		}
 		const updated = updateGoal(id, {
-			sourceRules,
-			selfAssessment,
+			...(sourceRules !== undefined ? { sourceRules } : {}),
+			...(selfAssessment !== undefined ? { selfAssessment } : {}),
 			...(typeof body.title === "string" ? { title: body.title } : {}),
 			...(typeof body.subject === "string" ? { subject: body.subject } : {}),
 			...(typeof body.description === "string" ? { description: body.description } : {}),
