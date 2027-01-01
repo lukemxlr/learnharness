@@ -33,6 +33,7 @@ import {
 } from "../core/contracts/backups.ts";
 import { CURRENT_CHAT_VERSION } from "../core/contracts/chat.ts";
 import { DAILY_GOAL_KV_KEY } from "../core/contracts/daily-goal.ts";
+import { WEEK_KEY, weekSchema } from "../store/sqlite/weekly-plan.ts";
 import { mergeDailyGoalStates, parseDailyGoalState } from "../core/daily-goal.ts";
 import type { MockExamSimulation } from "../core/contracts/exam-sim.ts";
 import type { NotesSource, Position } from "../core/contracts/graph.ts";
@@ -1111,6 +1112,10 @@ function validateKvStateJsonColumns(db: DatabaseSync, dbPath: string): void {
 			}
 			if (payload.updatedAt !== row.updated_at) {
 				stagedSemanticFailure(dbPath, location, "personal_profile.updatedAt disagrees with kv_state.updated_at");
+			}
+		} else if (key === WEEK_KEY) {
+			if (!weekSchema.safeParse(payload).success || payload.updatedAt !== row.updated_at) {
+				stagedSemanticFailure(dbPath, location, "Invalid weekly plan");
 			}
 		} else if (key === DAILY_GOAL_KV_KEY) {
 			if (!isStrictIsoUtcTimestamp(row.updated_at)) {
@@ -2940,6 +2945,13 @@ function mergeSqliteDatabasesInStaging(mergedDbPath: string, incomingDbPath: str
 				const existing = selectTargetKvUpdatedAt.get(row.key) as { updated_at: string } | undefined;
 				if (!existing || parseTimestampMs(row.updated_at) > parseTimestampMs(existing.updated_at)) {
 					upsertKvState.run(row.key, row.updated_at, row.payload_json);
+				}
+			}
+			const week = incomingDb.prepare("SELECT updated_at, payload_json FROM kv_state WHERE key=?").get(WEEK_KEY);
+			if (week) {
+				const local = selectTargetKvUpdatedAt.get(WEEK_KEY);
+				if (!local || parseTimestampMs(String(week.updated_at)) > parseTimestampMs(String(local.updated_at))) {
+					upsertKvState.run(WEEK_KEY, week.updated_at!, week.payload_json!);
 				}
 			}
 			let importedProfile = false;

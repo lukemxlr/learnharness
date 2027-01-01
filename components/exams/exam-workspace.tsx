@@ -858,6 +858,7 @@ export function ExamWorkspace({
 
 						{/* TAB 1: HYBRID STUDY PLAN */}
 						{tab === "plan" && <DailyGoal key={data.goal.id} goalId={data.goal.id} />}
+						{tab === "plan" && <Link className="inline-flex min-h-11 items-center underline underline-offset-4" href="/exams/week">Weekly plan across all goals</Link>}
 						{tab === "plan" && (
 							<div className="space-y-4">
 								{data.goal.nodes.length === 0 ? (

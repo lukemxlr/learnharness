@@ -132,6 +132,7 @@ export * from "./learner/tutor-context.ts";
 export * from "./language.ts";
 export * from "./activity/index-model.ts";
 export * from "./daily-goal.ts";
+export * from "./weekly-plan.ts";
 export * from "./goals/dag.ts";
 export * as goalSourceRules from "./goals/source-rules.ts";
 export type { SourceRule, Evidence as GoalSourceEvidence } from "./goals/source-rules.ts";
