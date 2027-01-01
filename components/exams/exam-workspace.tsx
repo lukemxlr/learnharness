@@ -866,7 +866,7 @@ export function ExamWorkspace({
 						)}
 
 						{/* TAB 1: HYBRID STUDY PLAN */}
-						{!archived && tab === "plan" && <PlanCoach key={data.goal.id} data={data} onUpdated={setData} open={() => selectTab("setup")} />}
+						{!archived && tab === "plan" && <PlanCoach key={"coach-" + data.goal.id} data={data} onUpdated={setData} open={() => selectTab("setup")} />}
 						{!archived && tab === "plan" && <DailyGoal key={data.goal.id} goalId={data.goal.id} />}
 						{!archived && tab === "plan" && !!(data.goal.materials.length || data.goal.libraryRefs?.length) &&
 							<SelectedPassages key={data.goal.id + data.goal.updatedAt} goalId={data.goal.id} />}
