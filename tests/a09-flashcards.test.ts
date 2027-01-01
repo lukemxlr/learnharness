@@ -88,6 +88,11 @@ it("protects only explicit solutions at reveal, across abort, restart, day rollo
 	assert.match(action(now + 3 * 3600000 - 1)!.reason, /recently saw/);
 	assert.doesNotMatch(action(now + 3 * 3600000)!.reason, /recently saw/);
 	assert.equal(getLearnerMemorySnapshot(new Date(now + 3 * 3600000)).competencies.find(c => c.id === id)?.state.dueState, "blind_retest_due");
+	const beforeRating=disk();
+	const due=Object.keys(beforeRating.propositions)[0]!;
+	Object.assign(beforeRating.propositions[due].schedule,{state:1,due:now-1});
+	fs.writeFileSync(file,JSON.stringify(beforeRating));
+	assert.deepEqual(getDashboardSnapshot(new Date(now+3*3600000)).reviewPool?.checksByCard?.[due],[id]);
 	assert.equal(isIndependentUnassistedProof(solve(id, now + 3 * 3600000)), true);
 });
 

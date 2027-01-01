@@ -179,6 +179,7 @@ export interface RecommendedAction {
 
 export interface FlashcardsDueSummary {
 	dueIds?: string[];
+	solutionsByCard?: Record<string,string[]>;
 	available: boolean;
 	enabled: boolean;
 	totalCards: number;

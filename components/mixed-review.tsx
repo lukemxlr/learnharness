@@ -2,16 +2,16 @@
 
 import {createContext,useContext,useState,type ReactNode} from "react";
 import {usePathname,useRouter} from "next/navigation";
-import {parseTimeBudget,planReview,reviewPrompt,reviewTypes,type TimeBudget,type ReviewPool,type ReviewStep,type ReviewType} from "@/src/core";
+import {parseTimeBudget,planReview,randomUuid,reviewPrompt,reviewTypes,skipReviewStep,type TimeBudget,type ReviewPool,type ReviewStep,type ReviewType} from "@/src/core";
 import {stashOpeningPrompt,OPENING_PROMPT_FAILURE} from "./opening-prompt";
 import {Button} from "./ui/button";
 
 async function openStep(step:ReviewStep) {
 	const t=step.topic;
 	if(!t) {
-		const query=new URLSearchParams({review:"due"});
-		for(const id of step.cardIds ?? []) query.append("card",id);
-		return "/plugins/flashcards/library?"+query;
+		const token=randomUuid();
+		sessionStorage.setItem("lh.mixedReview.cards",JSON.stringify({token,ids:step.cardIds}));
+		return "/plugins/flashcards/library?review=due&selection="+token;
 	}
 	const title=t.subject+" · "+t.title;
 	const openingPrompt=reviewPrompt(t,step.kind);
@@ -61,7 +61,7 @@ export function ReviewHost({children}:{children:ReactNode}) {
 				<span className="mr-auto">{active.index+1} / {active.steps.length} · {active.steps[active.index]!.kind}</span>
 				<Button className="min-h-11" variant="ghost" disabled={busy} onClick={()=>{setRound(undefined);setError("");}}>End review</Button>
 				{active.index+1<active.steps.length && <Button className="min-h-11" variant="outline" disabled={busy}
-					onClick={()=>void go(active.steps,active.index+1)}>Skip</Button>}
+					onClick={()=>void go(skipReviewStep(active.steps,active.index),active.index+1)}>Skip</Button>}
 				<Button className="min-h-11" disabled={busy} onClick={()=>void go(active.steps,active.index+1)}>
 					{active.index+1===active.steps.length?"Finish":"Next"}</Button>
 				{error && <p role="alert">{error}</p>}
@@ -112,7 +112,7 @@ export function MixedReview({pool,budget}:{pool:ReviewPool;budget:TimeBudget}) {
 
 export function ReviewList({pool}:{pool:ReviewPool}) {
 	const host=useContext(ReviewContext);
-	const steps=planReview(pool,"unlimited");
+	const steps=[...planReview({...pool,cards:[]},"unlimited"),...planReview(pool,"unlimited",{types:["Cards"]})];
 	if(!steps.length||!host) return null;
 	return <section><h2 className="text-xl font-semibold">Recommended reviews</h2>
 		<ul className="divide-y">{steps.map(step=><li key={step.topic?.competencyIds[0] ?? "cards"} className="flex items-center gap-3 py-3">

@@ -22,6 +22,11 @@ test("E05: Next opens the due card without rating it",async({page})=>{
 		const cards=JSON.parse(fs.readFileSync(file,"utf8"));
 		const card=Object.values(cards.propositions)[0];
 		Object.assign(card.schedule,{state:1,due:Date.now()-60000});
+		for(let i=1;i<400;i++){
+			const id="manual_"+crypto.randomUUID();
+			cards.propositions[id]={...card,id,cues:card.cues.map(c=>({...c,id:crypto.randomUUID()}))};
+			cards.decks[0].propositionIds.push(id);
+		}
 		fs.writeFileSync(file,JSON.stringify(cards));
 		const learner=path.join(dir,"learner");
 		fs.mkdirSync(learner,{recursive:true});
@@ -35,10 +40,15 @@ test("E05: Next opens the due card without rating it",async({page})=>{
 		await loginBrowser(page,stack.baseUrl);
 		await page.goto(stack.baseUrl+"/dashboard");
 		await page.getByRole("tab",{name:"Suggestions"}).click();
+		await page.getByText("Customize",{exact:true}).click();
+		await page.getByLabel("No time limit",{exact:true}).check();
 		await page.getByRole("button",{name:"Start mixed review"}).click();
 		const bar=page.getByRole("navigation",{name:"Mixed review"});
 		await expect(bar).toContainText("1 / 2");
 		await bar.getByRole("button",{name:"Next",exact:true}).click();
+		await expect(page).toHaveURL(/flashcards\/library\?review=due/);
+		expect(page.url().length).toBeLessThan(512);
+		expect(await page.evaluate(()=>JSON.parse(sessionStorage.getItem("lh.mixedReview.cards")).ids.length)).toBe(400);
 		await expect(page.getByText("Speed formula?",{exact:true}).first()).toBeVisible();
 		await expect(page.getByRole("button",{name:/Reveal answer/}).first()).toBeVisible();
 		expect(JSON.parse(fs.readFileSync(file,"utf8")).propositions[card.id].schedule).toEqual(card.schedule);

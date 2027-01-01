@@ -9,9 +9,10 @@ export type ReviewTopic={
 };
 export type ReviewPool={
 	topics:ReviewTopic[]; cards:string[];
+	checksByCard?:Record<string,string[]>;
 	cardGoals:{id:string;title:string;subject:string;ids:string[]}[];
 };
-export type ReviewStep={kind:ReviewType; minutes:number; topic?:ReviewTopic; cardIds?:string[]};
+export type ReviewStep={kind:ReviewType; minutes:number; topic?:ReviewTopic; cardIds?:string[]; checksByCard?:ReviewPool["checksByCard"]};
 export type ReviewFilters={subject?:string;goalId?:string;types?:readonly ReviewType[]};
 
 // Five-minute estimates, never a timer or a new scheduling rule.
@@ -24,12 +25,14 @@ export function planReview(pool:ReviewPool,budget:TimeBudget,filters:ReviewFilte
 	const steps:ReviewStep[]=[];
 	const subjects=new Set<string>();
 	const seen=new Set<string>();
+	const safe=(id:string)=>!Object.hasOwn(pool.checksByCard ?? {},id) ||
+		pool.checksByCard![id]!.every(skill=>seen.has(skill));
 	const topics=pool.topics.filter(t=>matches(t.subject,t.goalId));
 	const modes=reviewTypes.filter(k=>(k==="Understanding"||k==="Application")&&types.includes(k));
 	let next=0;
 	for(const repeat of [false,true]) {
 		for(const topic of topics) {
-			if(steps.length>=slots-(cards.length&&slots>1?1:0)) break;
+			if(steps.length>=slots || (steps.length===slots-1 && steps.length>0 && cards.some(safe))) break;
 			if(!repeat&&subjects.has(topic.subject)) continue;
 			if(topic.competencyIds.some(id=>seen.has(id))) continue;
 			const kind=topic.error&&types.includes("Errors") ? "Errors" : modes[next++%modes.length];
@@ -40,10 +43,20 @@ export function planReview(pool:ReviewPool,budget:TimeBudget,filters:ReviewFilte
 		}
 	}
 	if(cards.length&&steps.length<slots) {
-		const cardIds=cards.slice(0,8*(slots-steps.length));
-		steps.push({kind:"Cards",cardIds,minutes:5*Math.ceil(cardIds.length/8)});
+		const cardIds=cards.filter(safe).slice(0,8*(slots-steps.length));
+		if(cardIds.length) steps.push({kind:"Cards",cardIds,checksByCard:pool.checksByCard,minutes:5*Math.ceil(cardIds.length/8)});
 	}
 	return steps;
+}
+
+export function skipReviewStep(steps:ReviewStep[],index:number) {
+	const skipped=steps[index]?.topic?.competencyIds ?? [];
+	return steps.flatMap(step=>{
+		if(!step.cardIds || !step.checksByCard) return [step];
+		const cardIds=step.cardIds.filter(id=>!Object.hasOwn(step.checksByCard!,id) ||
+			!step.checksByCard![id]!.some(skill=>skipped.includes(skill)));
+		return cardIds.length ? [{...step,cardIds,minutes:5*Math.ceil(cardIds.length/8)}] : [];
+	});
 }
 
 export function reviewPrompt(topic:ReviewTopic,kind:ReviewType) {

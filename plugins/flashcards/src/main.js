@@ -402,8 +402,17 @@ export function activate(ctx) {
       dashboard.update(state.statistics);
     }, signal);
     const query = new URLSearchParams(globalThis.location?.search);
-    if (query.get('review') === 'due') review.open({ dueOnly: true,
-      ...(query.has('card') ? { propositionIds: query.getAll('card') } : {}) });
+    if (query.get('review') === 'due') {
+      if (!query.has('selection')) review.open({ dueOnly: true });
+      else {
+        let selection;
+        try { selection = JSON.parse(globalThis.sessionStorage.getItem('lh.mixedReview.cards')); }
+        catch { /* Missing tab data must never widen the review to all cards. */ }
+        if (selection?.token === query.get('selection') && Array.isArray(selection.ids) && selection.ids.length)
+          review.open({ dueOnly: true, propositionIds: selection.ids });
+        else showError('This selection has expired. Start a new mixed review.');
+      }
+    }
     const kind = query.get('from'), id = query.get('id');
     if (kind && id) void guarded(async () => {
       const source = await ctx.call('card-source', { kind, id });

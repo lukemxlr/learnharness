@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {it} from "node:test";
-import {planReview, type ReviewPool} from "../src/core/learner/mixed-review.ts";
+import {planReview, skipReviewStep, type ReviewPool} from "../src/core/learner/mixed-review.ts";
 
 const pool:ReviewPool={
 	topics:["Math","Math","History"].map((subject,i)=>({
@@ -9,6 +9,14 @@ const pool:ReviewPool={
 	})),
 	cards:["a","b","c"], cardGoals:[{id:"g0",subject:"Math",title:"Goal 0",ids:["b"]}],
 };
+it("E05 never reserves a slot for a solution before its independent check",()=>{
+	const protectedPool={...pool,cards:["b"],checksByCard:{b:["c1"]},topics:pool.topics.slice(0,2)};
+	assert.deepEqual(planReview(protectedPool,10).map(s=>s.topic?.title),["Topic 0","Topic 1"]);
+	assert.deepEqual(planReview(protectedPool,15).map(s=>s.kind),["Errors","Understanding","Cards"]);
+	assert.deepEqual(skipReviewStep(planReview(protectedPool,15),1).map(s=>s.kind),["Errors","Understanding"]);
+	assert.deepEqual(planReview(protectedPool,10,{types:["Cards"]}),[]);
+	assert.deepEqual(planReview({...protectedPool,cards:["a","b"]},10).at(-1)?.cardIds,["a"]);
+});
 it("E05 fits a cross-subject round and checks independently before due cards",()=>{
 	const steps=planReview(pool,15);
 	assert.deepEqual(steps.map(s=>s.topic?.subject),["Math","History",undefined]);

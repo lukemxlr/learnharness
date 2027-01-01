@@ -146,13 +146,16 @@ export function readFlashcardsDueSummary(
 			return { id: deck.id, name: deck.name, total: ids.length, due: ids.filter(id => due.has(id)).length };
 		});
 		const solutionIds = new Set<string>();
+		const solutionsByCard = new Map<string,string[]>();
 		for (const card of ready) {
 			for (const cue of reviewCues(card, {})) {
-				if (cue.solutionFor) solutionIds.add(cue.solutionFor);
+				if (!cue.solutionFor) continue;
+				solutionIds.add(cue.solutionFor);
+				if (includeDueIds) solutionsByCard.set(card.id,[...solutionsByCard.get(card.id) ?? [],cue.solutionFor]);
 			}
 		}
 		return { available: true, enabled, totalCards: total.size, dueNow: due.size, overdueCount, decks,
-			...(includeDueIds ? {dueIds:[...due]} : {}),
+			...(includeDueIds ? {dueIds:[...due],solutionsByCard:Object.fromEntries(solutionsByCard)} : {}),
 			...(solutionIds.size ? { solutionCompetencyIds: [...solutionIds] } : {}) };
 	} catch (err) {
 		return {

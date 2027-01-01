@@ -68,9 +68,12 @@ export function mixedReviewPool(study:ReturnType<typeof getStudyRecommendations>
 	}
 	const cards=flashcards.enabled && flashcards.available ? flashcards.dueIds ?? [] : [];
 	const due=new Set(cards);
+	const checks=new Set(competencies.filter(c=>c.state.dueState!=="none" || errors.has(c.id)).map(c=>c.id));
+	const checksByCard=Object.fromEntries(Object.entries(flashcards.solutionsByCard ?? {}).map(([id,skills])=>
+		[id,skills.map(skill=>canonical.get(skill)??skill).filter(skill=>checks.has(skill))]));
 	const cardGoals=active.map(({goal})=>({id:goal.id,title:goal.title,subject:goal.subject,
 		ids:(goal.linkedCardIds ?? []).filter(id=>due.has(id))})).filter(g=>g.ids.length);
-	return {topics:ranked.sort((a,b)=>b.priority-a.priority||a.last-b.last).map(r=>r.topic),cards,cardGoals};
+	return {topics:ranked.sort((a,b)=>b.priority-a.priority||a.last-b.last).map(r=>r.topic),cards,cardGoals,checksByCard};
 }
 
 export function getDashboardSnapshot(now = new Date(), skippedIds?: ReadonlySet<string>, budget?: TimeBudget): DashboardSnapshot {
