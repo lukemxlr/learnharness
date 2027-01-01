@@ -39,11 +39,19 @@ export async function validateSourceRules(goal: LearningGoal, raw: unknown) {
 			if (!text || !text.includes(e.quote.trim()) || (e.versionHash && e.versionHash !== doc.versionHash))
 				throw new Error("Originalstelle nicht gefunden oder geändert. Bitte Auszug und Seite prüfen.");
 			rule.evidence.push({ topic: e.topic.trim(), kind: e.kind, quote: e.quote.trim(), page: e.page,
-				chosen: e.chosen === true, versionHash: doc.versionHash });
+				chosen: e.chosen === true, confirmed: e.confirmed === true, versionHash: doc.versionHash });
 		}
 	}
-	for (const { entries, conflict } of evidenceGroups(rules)) {
-		if (conflict && entries.filter(e => e.item.chosen).length !== 1) throw new Error("Bitte den Quellenkonflikt entscheiden.");
+	const previous = new Map(evidenceGroups(goal.sourceRules ?? []).map(group => [group.key, group]));
+	for (const { key, signature, entries, conflict } of evidenceGroups(rules)) {
+		const old = previous.get(key);
+		const chosen = entries.filter(e => e.item.chosen);
+		const pending = old?.entries.some(e => e.item.pending);
+		const stale = old?.entries.some(e => e.item.chosen) && old.signature !== signature;
+		if ((conflict || pending) && (chosen.length !== 1 || (stale && !chosen[0]!.item.confirmed))) {
+			throw new Error("Bitte den Quellenkonflikt entscheiden.");
+		}
+		for (const { item } of entries) delete item.confirmed;
 	}
 	return rules;
 }

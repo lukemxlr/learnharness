@@ -12,6 +12,9 @@ export interface Evidence {
 	quote: string;
 	page?: number;
 	chosen?: boolean;
+	pending?: boolean;
+	/** Explicit click in the current draft. Never persisted. */
+	confirmed?: boolean;
 	versionHash?: string;
 }
 export interface SourceRule {
@@ -31,8 +34,11 @@ export function evidenceGroups(rules: SourceRule[]) {
 		group.push({ rule, item });
 		groups.set(key, group);
 	}
-	return [...groups.values()].map(entries => ({
+	return [...groups].map(([key, entries]) => ({
+		key,
+		signature: JSON.stringify(entries.map(({ rule, item }) =>
+			[rule.id, item.kind, item.quote.trim(), item.page, item.versionHash]).sort()),
 		entries,
-		conflict: new Set(entries.map(({ item }) => item.kind === "method" ? item.quote.trim() : item.kind)).size > 1,
+		conflict: entries.some(e => e.item.pending) || new Set(entries.map(({ item }) => item.kind === "method" ? item.quote.trim() : item.kind)).size > 1,
 	}));
 }

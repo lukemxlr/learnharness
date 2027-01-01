@@ -22,11 +22,34 @@ export function sideSafeHistory(record: ChatRecord, messages = record.messages):
 	return projectSideHistory(record, messages).messages;
 }
 
+export function sourceCutoff(record: ChatRecord) {
+	const goalId = record.learningContext?.goalId;
+	return Math.max(record.settings?.sourceRevokedAt ?? 0,
+		goalId ? stores.goalsStore.getGoal(goalId)?.sourceRevokedAt ?? 0 : 0);
+}
+
+export function sideThreadForModel(thread: SideChatThread, record: ChatRecord, cutoff = sourceCutoff(record)): SideChatThread {
+	if (!cutoff) return thread;
+	const anchor = record.messages.find(m => m.id === thread.anchor.messageId);
+	const withheld = "[Earlier material withheld after access changed]";
+	// A reply can finish after revocation while still using the earlier prompt.
+	let questionAfterCutoff = false;
+	return {
+		...thread,
+		anchor: anchor && anchor.timestamp > cutoff ? thread.anchor : { ...thread.anchor, blockText: withheld },
+		messages: thread.messages.map(message => {
+			const fresh = Date.parse(message.at) > cutoff;
+			if (message.role === "user") questionAfterCutoff = fresh;
+			if (fresh && questionAfterCutoff) return message;
+			return message.role === "assistant" ? { ...message, text: withheld }
+				: { ...message, quotes: undefined, quoteCitations: undefined, image: undefined };
+		}),
+	};
+}
+
 export function projectSideHistory(record: ChatRecord, messages = record.messages) {
 	const excludedSideMarkerIds: string[] = [];
-	const goalId = record.learningContext?.goalId;
-	const cutoff = Math.max(record.settings?.sourceRevokedAt ?? 0,
-		goalId ? stores.goalsStore.getGoal(goalId)?.sourceRevokedAt ?? 0 : 0);
+	const cutoff = sourceCutoff(record);
 	// Pre-revocation replies and summaries may repeat passages without a receipt.
 	// Keep the durable transcript and tool pairing intact, project only for inference.
 	if (cutoff) messages = messages.map((message): LhMessage => {
@@ -42,7 +65,7 @@ export function projectSideHistory(record: ChatRecord, messages = record.message
 			block.type === "toolCall" ? [{ ...block, arguments: {} }] : [])] };
 	});
 	const blocked = new Set(record.sideChats?.filter(thread => !canSendSideThread(thread, record)).map(thread => thread.id));
-	if (!blocked.size) return { messages, excludedSideMarkerIds };
+	if (!blocked.size) return { messages, excludedSideMarkerIds, cutoff };
 	const safe = messages.map(message => {
 		if (message.role !== "custom") return message;
 		if (message.customType === "side-question" && blocked.has((message.details as { threadId?: string })?.threadId ?? "")) {
@@ -58,5 +81,5 @@ export function projectSideHistory(record: ChatRecord, messages = record.message
 		}
 		return message;
 	});
-	return { messages: safe, excludedSideMarkerIds };
+	return { messages: safe, excludedSideMarkerIds, cutoff };
 }

@@ -46,7 +46,12 @@ export function GoalSourceRules({ goal, onUpdated }: { goal: LearningGoal; onUpd
 	</div>;
 	const conflicts = evidenceGroups(rules).filter(g => g.conflict);
 	function edit(rule: SourceRule, change: Partial<SourceRule>) {
-		setRules(rules.map(r => r === rule ? { ...r, ...change } : r));
+		const next = rules.map(r => r === rule ? { ...r, ...change } : r);
+		const before = new Map(evidenceGroups(rules).map(g => [g.key, g.signature]));
+		const reset = new Set(evidenceGroups(next).filter(g => g.signature !== before.get(g.key))
+			.flatMap(g => g.entries.map(e => e.item)));
+		setRules(next.map(r => ({ ...r, evidence: r.evidence.map(e =>
+			reset.has(e) ? { ...e, chosen: false, confirmed: false } : e) })));
 	}
 	return <fieldset disabled={busy} className="max-h-[55vh] shrink-0 overflow-y-auto border-b p-4 text-sm space-y-3">
 		<legend className="font-semibold">Quellen für {goal.title}</legend>
@@ -96,7 +101,7 @@ export function GoalSourceRules({ goal, onUpdated }: { goal: LearningGoal; onUpd
 					<blockquote className="whitespace-pre-wrap break-words">{item.quote}</blockquote>
 					<button type="button" aria-pressed={!!item.chosen} className="underline aria-pressed:font-bold" onClick={() =>
 						setRules(rules.map(r => ({ ...r, evidence: r.evidence.map(e =>
-							entries.some(entry => entry.item === e) ? { ...e, chosen: e === item } : e) })))}>
+							entries.some(entry => entry.item === e) ? { ...e, chosen: e === item, confirmed: e === item } : e) })))}>
 						{source.name.split("/").pop()}{item.chosen ? " gewählt" : " wählen"}
 					</button>
 				</div>;

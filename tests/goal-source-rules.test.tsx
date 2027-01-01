@@ -51,6 +51,21 @@ it("requires a choice and real passages before saving a goal-specific method", a
 	assert.equal(getGoalWithReadiness(other.id)?.goal.sourceRules, undefined);
 });
 
+it("requires a fresh decision for changed or additional conflicting evidence", async () => {
+	const goal = makeGoal();
+	await put(goal.id, { sourceRules: rules });
+	for (const add of [true, false]) {
+		const next = getGoalWithReadiness(goal.id)!.goal.sourceRules!;
+		const beta = next[1]!.evidence;
+		if (add) beta.push({ ...beta[0]!, quote: "Beta" });
+		else beta[0]!.quote = "Verfahren Beta";
+		assert.equal((await put(goal.id, { sourceRules: next })).status, 400);
+		next[0]!.evidence[0]!.confirmed = true;
+		assert.equal((await put(goal.id, { sourceRules: next })).status, 200);
+		assert.equal(getGoalWithReadiness(goal.id)!.goal.sourceRules![0]!.evidence[0]!.confirmed, undefined);
+	}
+});
+
 it("passes the selected rule to coach and exam and drops revoked excerpts on the next request", async () => {
 	const { runGoalArchitect, createMockExamSimulation, stores } = await import("../src/server/index.ts");
 	const goal = makeGoal();
@@ -82,8 +97,15 @@ it("passes the selected rule to coach and exam and drops revoked excerpts on the
 		prompt = "";
 		await assert.rejects(send());
 		assert.ok(prompt.includes(quotes[1]));
+		assert.ok(!prompt.includes("Evidence: " + rules[1]!.id), "rejected method became active");
 		assert.ok(!prompt.includes(quotes[0]), "revoked passage in request");
 	}
+	const remaining = getGoalWithReadiness(goal.id)!.goal.sourceRules!;
+	assert.equal((await put(goal.id, { sourceRules: remaining })).status, 400);
+	remaining[0]!.evidence[0]!.chosen = true;
+	assert.equal((await put(goal.id, { sourceRules: remaining })).status, 200);
+	await assert.rejects(requests[0]!());
+	assert.ok(prompt.includes("Evidence: " + rules[1]!.id));
 });
 
 it("continues lessons and practice without replaying old tool excerpts or quoted answers", async () => {
@@ -140,6 +162,7 @@ it("shows both original passages, discards locally and changes the decision only
 	const React = await import("react");
 	const { parseHTML } = await import("linkedom");
 	const { window, document } = parseHTML("<html><body><div id='root'></div></body></html>");
+	Object.assign(document, { oninput: null });
 	Object.assign(globalThis, { React, window, document, IS_REACT_ACT_ENVIRONMENT: true });
 	const { createRoot } = await import("react-dom/client");
 	const { GoalSourceRules } = await import("../components/exams/goal-source-rules.tsx");
@@ -169,10 +192,31 @@ it("shows both original passages, discards locally and changes the decision only
 	assert.equal(writes, 0);
 	assert.deepEqual(getGoalWithReadiness(goal.id)?.goal, original);
 	await click("Quellen gewichten");
+	const field = document.querySelectorAll("textarea")[1]!;
+	await React.act(async () => {
+		Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")!.set!.call(field, "Beta");
+		field.dispatchEvent(new window.Event("input", { bubbles: true }));
+	});
+	assert.equal([...document.querySelectorAll("button")].find(b => b.textContent === "Übernehmen")!.disabled, true);
 	await click("Skript.md wählen");
 	await click("Übernehmen");
 	assert.equal(writes, 1);
 	assert.equal(getGoalWithReadiness(goal.id)?.goal.sourceRules?.[1]?.evidence[0]?.chosen, true);
+	await click("Quellen gewichten");
+	await click("Beleg hinzufügen");
+	const topic = document.querySelectorAll("input[aria-label=Thema]")[1]!;
+	const kind = document.querySelectorAll("select[aria-label=Einstufung]")[1]!;
+	await React.act(async () => {
+		topic.setAttribute("type", "text");
+		Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(topic, "Integration");
+		topic.dispatchEvent(new window.Event("input", { bubbles: true }));
+	});
+	await React.act(async () => {
+		Object.defineProperty(kind, "value", { value: "method", configurable: true });
+		kind.dispatchEvent(new window.Event("change", { bubbles: true }));
+	});
+	assert.equal([...document.querySelectorAll("button")].find(b => b.textContent === "Übernehmen")!.disabled, true);
+	await click("Verwerfen");
 	await React.act(async () => root.unmount());
 });
 

@@ -27,7 +27,7 @@
  * marker's id.
  */
 
-import { projectSideHistory } from "./side-source-access.ts";
+import { projectSideHistory, sourceCutoff } from "./side-source-access.ts";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { Usage } from "@earendil-works/pi-ai";
 import {
@@ -204,7 +204,7 @@ async function compact(deps: CompactionDeps, chatId: string): Promise<void> {
 	if (isTurnRunning(chatId)) return;
 	const record = deps.chatStore.getChat(chatId);
 	if (!record) return;
-	const { messages, excludedSideMarkerIds } = projectSideHistory(record);
+	const { messages, excludedSideMarkerIds, cutoff } = projectSideHistory(record);
 	const model = deps.includeReasoning ? deps.engine.model : undefined;
 	const tokensBefore = projectedContextTokens(deps.projectMessages?.(record) ?? messages, deps.systemPromptTokens, model);
 	if (tokensBefore <= deps.thresholdTokens) return; // settled beneath while we waited
@@ -273,6 +273,8 @@ async function compact(deps: CompactionDeps, chatId: string): Promise<void> {
 		// matches compacting first and acting after (#518).
 		const current = deps.chatStore.getChat(chatId);
 		if (!current) throw new Error(`Chat not found: ${chatId}`);
+		// A late marker would give pre-revocation material a fresh timestamp.
+		if (sourceCutoff(current) !== cutoff) return;
 		const end = messages.length;
 		deps.chatStore.saveMessages(chatId, [...current.messages.slice(0, end), marker, ...current.messages.slice(end)]);
 		// The money channel: the summary is a real model call on the

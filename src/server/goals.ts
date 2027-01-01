@@ -1,3 +1,4 @@
+import { evidenceGroups } from "../core/goals/source-rules.ts";
 import { assertCurrentSources, goalSources, guardGoalEngine, sourceBrief } from "./goal-source-rules.ts";
 import { defaultPractice } from "../core/practice-config.ts";
 /**
@@ -428,7 +429,13 @@ export function updateGoal(
 				if (removed.length) {
 					next.sourceRevokedAt = Date.now();
 					for (const source of goalSources(existing)) if (!active.has(source.id)) revoked.add(source.id);
-					next.sourceRules = existing.sourceRules?.filter(rule => active.has(rule.id));
+					const rules = structuredClone(existing.sourceRules);
+					next.sourceRules = rules?.filter(rule => active.has(rule.id));
+					for (const { entries, conflict } of evidenceGroups(rules ?? [])) {
+						if (conflict && entries.some(e => e.item.chosen && !active.has(e.rule.id))) {
+							for (const { item } of entries) item.pending = true;
+						}
+					}
 				}
 				next.revokedSourceIds = [...revoked].filter(id => !active.has(id));
 			}

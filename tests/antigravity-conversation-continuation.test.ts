@@ -292,6 +292,24 @@ for (const existingNative of [false, true]) {
 }
 
 for (const existingThread of [false, true]) {
+	test("native side excludes revoked lesson, follow-up=" + existingThread, async () => {
+		const { id, anchor } = newSideChat();
+		const prior = existingThread ? await sideDone(await sideService(selected, fixture(selected, "Private answer").run).ask(id, { anchor, text: "Earlier", quotes: ["Private quote"] })) : undefined;
+		chatStore.saveSettings(id, { sourceRevokedAt: Date.now() });
+		const next = fixture(selected, "Current side answer");
+		if (prior) assert.ok(chatStore.getSideAntigravityResume(id, prior.id));
+		const input = "Continue please";
+		const done = await sideDone(await sideService(selected, next.run).ask(id, { ...(prior ? { threadId: prior.id } : { anchor }), text: input, quotes: [] }));
+		assert.equal(done.messages.at(-1)?.error, undefined);
+		assertCurrentInput(next.requests(), input);
+		assert.ok(!next.requests().some(r => r.method === "session/resume"));
+		assert.doesNotMatch(JSON.stringify(next.requests()), /A public lesson|Private answer|Private quote/);
+		const later = fixture(selected, "Further answer");
+		await sideDone(await sideService(selected, later.run).ask(id, { threadId: done.id, text: "Next", quotes: [] }));
+		assert.ok(later.requests().some(r => r.method === "session/resume"));
+		assertCurrentInput(later.requests(), "Next");
+	});
+
 	test(`native ${existingThread ? "side handoff" : "first side answer"} uses only the post-compaction lesson archive`, { timeout: 10_000 }, async () => {
 		const { id, anchor } = newSideChat();
 		const earlier = existingThread ? await sideDone(await sideService(earlierEngine("Previous side answer")).ask(id, { anchor, text: "Previous side question", quotes: [] })) : undefined;
