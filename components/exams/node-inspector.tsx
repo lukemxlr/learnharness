@@ -10,6 +10,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { BookOpenIcon, ChevronDownIcon, DumbbellIcon, PlayIcon, Trash2Icon, XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
+	validateRoadmapDag,
 	attemptQualification,
 	buildCanonicalCompetencyMap,
 	effectiveAssessmentOf,
@@ -44,6 +45,8 @@ const OUTCOME_LABELS: Record<EvidenceOutcome, string> = {
 
 export function NodeInspector({
 	node,
+	readOnly = false,
+	metaByNodeId,
 	sourcePaths = [],
 	allNodes,
 	modules,
@@ -63,6 +66,8 @@ export function NodeInspector({
 	onDeleteNode,
 }: {
 	node: RoadmapNode | null;
+	readOnly?: boolean;
+	metaByNodeId?: ReadonlyMap<string, RoadmapNodeDisplayMeta>;
 	sourcePaths?: readonly string[];
 	allNodes: readonly RoadmapNode[];
 	modules: readonly RoadmapModule[];
@@ -77,7 +82,7 @@ export function NodeInspector({
 	saving: boolean;
 	onClose: () => void;
 	onSelectNode?: (nodeId: string) => void;
-	onLaunch: (mode: TopicLaunchMode, opts?: { fresh?: boolean }) => void;
+	onLaunch: (mode: TopicLaunchMode, opts?: { fresh?: boolean; openingPrompt?: string }) => void;
 	onSaveNode: (updated: RoadmapNode) => Promise<void>;
 	onDeleteNode: (nodeId: string) => Promise<void>;
 }) {
@@ -224,10 +229,6 @@ export function NodeInspector({
 		)
 		.sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
 		.slice(0, 5);
-	const prereqNodes = node.prerequisites
-		.map((pid) => allNodes.find((n) => n.id === pid))
-		.filter((n): n is RoadmapNode => Boolean(n));
-
 	const status = meta?.status ?? "untested";
 	const dueState = meta?.dueState ?? "none";
 	const visual = MASTERY_VISUALS[status];
@@ -297,7 +298,7 @@ export function NodeInspector({
 							{ id: "weakspots", label: `Weak Spots (${linkedWatchpoints.length})` },
 							{ id: "edit", label: "Edit" },
 						] as const
-					).map((t) => (
+					).filter(t => !readOnly || t.id !== "edit").map((t) => (
 						<button
 							key={t.id}
 							type="button"
@@ -337,6 +338,13 @@ export function NodeInspector({
 
 							<p className="text-sm text-muted-foreground leading-relaxed">{node.description}</p>
 
+							<Prerequisites key={JSON.stringify([node.id, node.prerequisites, readOnly])} node={node} nodes={allNodes} meta={metaByNodeId}
+								onExplain={readOnly ? undefined : prerequisite => onLaunch("teach", {
+									fresh: true,
+									openingPrompt: `How does "${node.title}" use "${prerequisite.title}"? Show a concrete example. If the prerequisite is unnecessary or uncertain, say so.`,
+								})}
+								launching={launching} onSelect={onSelectNode} onSave={readOnly ? undefined : onSaveNode} saving={saving} />
+							{!readOnly && <>
 							{/* Recommended Primary CTA + Secondary CTA */}
 							<div className="grid grid-cols-1 gap-2 pt-1">
 								<Button
@@ -401,39 +409,15 @@ export function NodeInspector({
 								</details>
 							)}
 
-							{/* Progressive disclosure for prerequisites, skills, and recent checks */}
+							</>}
+
+							{/* Progressive disclosure for skills, and recent checks */}
 							<details className="rounded-xl border border-border/50 bg-card/50 px-3 py-2.5 text-xs text-muted-foreground">
 								<summary className="flex cursor-pointer list-none items-center justify-between gap-2 font-medium text-foreground">
-									<span>Prerequisites &amp; history</span>
+									<span>Skills &amp; history</span>
 									<ChevronDownIcon className="size-3.5" />
 								</summary>
 								<div className="mt-2.5 space-y-2.5">
-									{prereqNodes.length > 0 && (
-										<div className="space-y-1.5">
-											<p className="font-medium text-foreground">Helpful first:</p>
-											<div className="flex flex-wrap gap-1.5">
-												{prereqNodes.map((pn) =>
-													onSelectNode ? (
-														<button
-															key={pn.id}
-															type="button"
-															onClick={() => onSelectNode(pn.id)}
-															className="inline-flex min-h-8 [@media(pointer:coarse)]:min-h-11 items-center rounded-full border border-border/70 bg-background px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent"
-														>
-															{pn.title}
-														</button>
-													) : (
-														<span
-															key={pn.id}
-															className="inline-flex items-center rounded-full border border-border/70 px-2.5 py-0.5 text-xs text-foreground"
-														>
-															{pn.title}
-														</span>
-													),
-												)}
-											</div>
-										</div>
-									)}
 									{node.operators.length > 0 && (
 										<div>
 											<p className="font-medium text-foreground">Skills practiced:</p>
@@ -493,7 +477,7 @@ export function NodeInspector({
 											<p className="text-xs text-muted-foreground leading-relaxed">{wp.pattern}</p>
 										</div>
 									))}
-									<Button
+									{!readOnly && <Button
 										type="button"
 										size="sm"
 										disabled={launching}
@@ -501,13 +485,13 @@ export function NodeInspector({
 										className="w-full min-h-11"
 									>
 										Practice Weak Spots
-									</Button>
+									</Button>}
 								</>
 							)}
 						</div>
 					)}
 
-					{tab === "edit" && (
+					{!readOnly && tab === "edit" && (
 						<form
 							onSubmit={(e) => {
 								e.preventDefault();
@@ -648,5 +632,72 @@ export function NodeInspector({
 				</div>
 			</aside>
 		</>
+	);
+}
+
+function Prerequisites({ node, nodes, meta, saving, onSave, onSelect, onExplain, launching }: {
+	onExplain?: (prerequisite: RoadmapNode) => void;
+	launching: boolean;
+	node: RoadmapNode;
+	nodes: readonly RoadmapNode[];
+	meta?: ReadonlyMap<string, RoadmapNodeDisplayMeta>;
+	saving: boolean;
+	onSave?: (node: RoadmapNode) => Promise<void>;
+	onSelect?: (id: string) => void;
+}) {
+	const [draft, setDraft] = useState<string[] | null>(null);
+	const [query, setQuery] = useState("");
+	const [error, setError] = useState("");
+	const ids = draft ?? node.prerequisites;
+	function change(next: string[]) {
+		const dag = validateRoadmapDag(nodes.map(n => n.id === node.id ? { ...n, prerequisites: next } : n));
+		if (!dag.valid) {
+			setError("This would create a cycle. Choose another prerequisite.");
+			return;
+		}
+		setError("");
+		setDraft(next);
+	}
+	return (
+		<section className="space-y-2 rounded-xl border p-3 text-xs">
+			<h3 className="font-medium">Prerequisites</h3>
+			{!ids.length && <p>No prerequisites.</p>}
+			{nodes.filter(n => ids.includes(n.id)).map(n => {
+				const status = meta?.get(n.id)?.status ?? "untested";
+				const ready = status === "consolidated" || status === "provisional_independent";
+				return (
+					<div key={n.id} className="flex items-start gap-2">
+						<button type="button" className="min-h-11 min-w-0 flex-1 text-left [overflow-wrap:anywhere]"
+							disabled={!!draft || !onSelect} onClick={() => onSelect?.(n.id)}>
+							<strong>{n.title}</strong> · {MASTERY_STATUS_LABELS[status]}
+							{!ready && <span className="block text-muted-foreground">Review before {node.title}</span>}
+							{n.description && <span className="block text-muted-foreground">{n.description}</span>}
+						</button>
+						{!draft && onExplain && <button type="button" className="min-h-11 text-primary underline"
+							aria-label={`Explain why ${node.title} needs ${n.title}`} disabled={saving || launching}
+							onClick={() => onExplain(n)}>Explain</button>}
+						{draft && <button type="button" aria-label={"Remove " + n.title} className="min-h-11"
+							onClick={() => change(ids.filter(id => id !== n.id))}>Remove</button>}
+					</div>
+				);
+			})}
+			{onSave && (draft ? <>
+				<input className="min-h-11 w-full rounded-lg border px-2" aria-label="Find prerequisites"
+					placeholder="Find prerequisites" value={query} onChange={event => setQuery(event.target.value)} />
+				<div className="max-h-48 overflow-auto">
+					{nodes.filter(n => n.id !== node.id && !ids.includes(n.id) && n.title.toLowerCase().includes(query.trim().toLowerCase()))
+						.map(n => <button key={n.id} type="button" className="block min-h-11 w-full text-left [overflow-wrap:anywhere]"
+							onClick={() => change([...ids, n.id])}>Add {n.title}</button>)}
+				</div>
+				{error && <p role="alert" className="text-destructive">{error}</p>}
+				<div className="flex flex-wrap gap-2">
+					<Button type="button" className="min-h-11" disabled={saving || !!error}
+						onClick={() => void onSave({...node, prerequisites: draft})}>Save prerequisites</Button>
+					<Button type="button" className="min-h-11" variant="ghost" disabled={saving}
+						onClick={() => { setDraft(null); setError(""); setQuery(""); }}>Cancel</Button>
+				</div>
+			</> : <Button type="button" className="min-h-11" variant="outline"
+				onClick={() => setDraft(node.prerequisites)}>Edit prerequisites</Button>)}
+		</section>
 	);
 }

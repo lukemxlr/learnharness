@@ -41,6 +41,7 @@ function normalizeNodes(raw: unknown): RoadmapNode[] | null {
 		if (typeof node.id !== "string" || !node.id.trim() || typeof node.title !== "string" || !node.title.trim()) {
 			return null;
 		}
+		if (node.prerequisites !== undefined && !isStringArray(node.prerequisites)) return null;
 		out.push({
 			id: node.id.trim(),
 			moduleId: typeof node.moduleId === "string" && node.moduleId.trim() ? node.moduleId.trim() : "mod_core",

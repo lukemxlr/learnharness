@@ -1,5 +1,5 @@
 import { ModelsNotConfiguredError, ProviderKeyMissingError, type EffectiveModelSpec } from "@/src/core";
-import { attachMaterialToGoal, getGoalWithReadiness, parseSettingsBody, runGoalArchitect, validateChatSettings } from "@/src/server";
+import { GoalLinkError, attachMaterialToGoal, getGoalWithReadiness, parseSettingsBody, runGoalArchitect, validateChatSettings } from "@/src/server";
 
 export const dynamic = "force-dynamic";
 
@@ -106,6 +106,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
 
 		return Response.json({ error: `Unknown architect action "${body.action}"` }, { status: 400 });
 	} catch (err) {
+		if (err instanceof GoalLinkError) return Response.json({ error: err.message }, { status: err.status });
 		if (err instanceof ModelsNotConfiguredError || err instanceof ProviderKeyMissingError) {
 			return Response.json(err.envelope, { status: 503 });
 		}

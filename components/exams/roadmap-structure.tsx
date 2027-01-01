@@ -46,7 +46,7 @@ export function RoadmapStructure({
 	launchingNodeId: string | null;
 	resumableTopicIds?: readonly string[];
 	onSelectNode: (nodeId: string, keyboardOpener?: HTMLButtonElement) => void;
-	onLaunchNode: (nodeId: string, mode: TopicLaunchMode, opts?: { fresh?: boolean }) => void;
+	onLaunchNode?: (nodeId: string, mode: TopicLaunchMode, opts?: { fresh?: boolean }) => void;
 }) {
 	const [list, setList] = useState(initialList);
 	const { query, filter, expanded, collapsed } = list;
@@ -179,7 +179,7 @@ export function RoadmapStructure({
 					</p>
 				</button>
 
-				<div className="flex flex-wrap items-center justify-end gap-2">
+				{onLaunchNode && <div className="flex flex-wrap items-center justify-end gap-2">
 					<Button
 						type="button"
 						size="sm"
@@ -217,7 +217,7 @@ export function RoadmapStructure({
 							Start fresh
 						</Button>
 					)}
-				</div>
+				</div>}
 			</div>
 		);
 	}

@@ -56,6 +56,7 @@ import { readAttachmentBytes, resolveAttachmentFile } from "./attachments.ts";
 import { extractDocumentFromBytes } from "./document-extract.ts";
 import { getLearnerMemorySnapshot, reconcileWatchpointsSync } from "./learner-memory.ts";
 import { assertCurrentSources, guardGoalEngine, sourceBrief } from "./goal-source-rules.ts";
+import { editableLinkGoal } from "./goal-links.ts";
 import { launchGoalSession } from "./goals.ts";
 import { createGoalMaterialTools, createOnDemandCoverageTracker } from "./goal-material-tools.ts";
 import { assembleMaterialBundle, type MaterialBundleSource } from "./material-bundle.ts";
@@ -160,7 +161,7 @@ export async function createMockExamSimulation(
 	opts?: { engine?: PiEngine; signal?: AbortSignal },
 ): Promise<MockExamSimulation> {
 	return withLongRunningProfileOperation("exam-sim:create", async () => {
-	const goal = input.goalId ? stores.goalsStore.getGoal(input.goalId) : null;
+	const goal = input.goalId ? editableLinkGoal(input.goalId) : null;
 	const subject = input.subject?.trim() || goal?.subject || "General";
 	const libraryRefs = parseLibraryRefArray([...(goal?.libraryRefs ?? []), ...(input.sourceLibraryRefs ?? []).filter(ref => !goal?.revokedSourceIds?.includes(ref.id))]);
 	const sourceMode: ExamSimSourceMode = input.sourceMode ?? (goal ? "goal_scope" : (input.sourceAttachmentIds?.length || libraryRefs.length) ? "uploaded_docs" : "prompt");
@@ -301,16 +302,14 @@ export async function createMockExamSimulation(
 
 	await enqueueSqliteExamSimWork(() => {
 		if (goal && !input.templateOnly) assertCurrentSources(goal);
+		const freshGoal = goal ? editableLinkGoal(goal.id) : null;
 		stores.examSimStore.saveSimulation(sim);
-		if (goal) {
-			const freshGoal = stores.goalsStore.getGoal(goal.id);
-			if (freshGoal && !freshGoal.linkedExamSimIds.includes(sim.id)) {
-				stores.goalsStore.saveGoal({
-					...freshGoal,
-					linkedExamSimIds: [sim.id, ...freshGoal.linkedExamSimIds],
-					updatedAt: now,
-				});
-			}
+		if (freshGoal && !freshGoal.linkedExamSimIds.includes(sim.id)) {
+			stores.goalsStore.saveGoal({
+				...freshGoal,
+				linkedExamSimIds: [sim.id, ...freshGoal.linkedExamSimIds],
+				updatedAt: now,
+			});
 		}
 	});
 	emit("exam-sim-changed", { simId: sim.id, ...(sim.goalId ? { goalId: sim.goalId } : {}) });

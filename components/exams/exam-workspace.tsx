@@ -51,6 +51,7 @@ import {
 	type RoadmapNode,
 	type Watchpoint,
 } from "@/src/core";
+import { ChapterOrder } from "./chapter-order";
 import { RoadmapGraph, type RoadmapNodeDisplayMeta } from "./roadmap-graph";
 import { needsReview, recommendedActionForTopic, RoadmapStructure, type TopicLaunchMode } from "./roadmap-structure";
 import { NodeInspector } from "./node-inspector";
@@ -90,6 +91,7 @@ export function ExamWorkspace({
 	const router = useRouter();
 	const { setFocusMode } = useSidebar();
 	const [data, setData] = useState<GoalWithReadiness>(initialData);
+	const archived = data.goal.status === "archived";
 	const [competencies, setCompetencies] = useState(initialCompetencies);
 	const [canonicalCompetencyIds, setCanonicalCompetencyIds] = useState<Record<string, string>>(
 		initialCanonicalCompetencyIds,
@@ -98,7 +100,8 @@ export function ExamWorkspace({
 	const [evidence, setEvidence] = useState(initialEvidence);
 	const [simulations, setSimulations] = useState(initialSimulations);
 	const [sessions, setSessions] = useState(initialSessions);
-	const [tab, setTab] = useState<WorkspaceTab>(initialData.goal.nodes.length === 0 ? "setup" : "plan");
+	const [requestedTab, setTab] = useState<WorkspaceTab>(initialData.goal.status !== "archived" && initialData.goal.nodes.length === 0 ? "setup" : "plan");
+	const tab = archived && requestedTab === "setup" ? "plan" : requestedTab;
 	const [coachOpened, setCoachOpened] = useState(initialData.goal.nodes.length === 0);
 	const [roadmapMode, setRoadmapMode] = useState<"graph" | "structure">("structure");
 	const [mapExpanded, setMapExpanded] = useState(false);
@@ -299,7 +302,7 @@ export function ExamWorkspace({
 		[data.goal.nodes, selectedNodeId],
 	);
 
-	async function launchSession(nodeId: string | undefined, mode: TopicLaunchMode, opts?: { fresh?: boolean }) {
+	async function launchSession(nodeId: string | undefined, mode: TopicLaunchMode, opts?: { fresh?: boolean; openingPrompt?: string }) {
 		setLaunchingNodeId(nodeId ?? "__next");
 		setBanner(null);
 		setBannerRetry(null);
@@ -307,7 +310,7 @@ export function ExamWorkspace({
 			const res = await fetch(`/api/goals/${encodeURIComponent(data.goal.id)}/sessions`, {
 				method: "POST",
 				headers: { "content-type": "application/json" },
-				body: JSON.stringify({ ...(nodeId ? { nodeId } : {}), mode, ...(opts?.fresh ? { fresh: true } : {}) }),
+				body: JSON.stringify({ ...(nodeId ? { nodeId } : {}), mode, fresh: opts?.fresh, openingPrompt: opts?.openingPrompt }),
 			});
 			const payload = (await res.json().catch(() => ({}))) as { chatId?: string; openingPrompt?: string; resumed?: boolean; error?: string };
 			if (!res.ok || !payload.chatId) {
@@ -325,31 +328,35 @@ export function ExamWorkspace({
 		}
 	}
 
-	async function saveNode(updated: RoadmapNode) {
+	async function savePlan(patch: Partial<Pick<GoalWithReadiness["goal"], "modules" | "nodes">>) {
+		if (archived || savingNode || addingTopic) return;
 		setSavingNode(true);
 		setBanner(null);
 		setBannerRetry(null);
 		try {
-			const nextNodes = data.goal.nodes.map((n) => (n.id === updated.id ? updated : n));
 			const res = await fetch(`/api/goals/${encodeURIComponent(data.goal.id)}`, {
 				method: "PUT",
 				headers: { "content-type": "application/json" },
-				body: JSON.stringify({ nodes: nextNodes }),
+				body: JSON.stringify(patch),
 			});
 			if (!res.ok) {
-				const err = (await res.json().catch(() => ({}))) as { error?: string };
-				setBanner(err.error ?? `Could not save "${updated.title}". Your edits are still here.`);
-				setBannerRetry(() => () => void saveNode(updated));
+				const err = await res.json().catch(() => ({}));
+				setBanner(err.error ?? "Could not save your plan. Please try again.");
+				setBannerRetry(() => () => void savePlan(patch));
 				return;
 			}
-			setData((await res.json()) as GoalWithReadiness);
-			setBanner(`Saved changes to "${updated.title}".`);
+			setData(await res.json());
+			setBanner("Study plan saved.");
 		} catch {
-			setBanner(`Network error while saving "${updated.title}". Please try again.`);
-			setBannerRetry(() => () => void saveNode(updated));
+			setBanner("Could not save your plan. Check your connection and try again.");
+			setBannerRetry(() => () => void savePlan(patch));
 		} finally {
 			setSavingNode(false);
 		}
+	}
+
+	function saveNode(updated: RoadmapNode) {
+		return savePlan({ nodes: data.goal.nodes.map(n => n.id === updated.id ? updated : n) });
 	}
 
 	async function deleteNode(nodeId: string) {
@@ -616,7 +623,7 @@ export function ExamWorkspace({
 				)}
 				<div className="flex-1" aria-hidden="true" />
 				<div className="relative flex shrink-0 items-center gap-1.5">
-					{data.goal.nodes.length > 0 && tab !== "plan" && tab !== "preparation" && tab !== "setup" && (
+					{!archived && data.goal.nodes.length > 0 && tab !== "plan" && tab !== "preparation" && tab !== "setup" && (
 						<Button
 							type="button"
 							size="sm"
@@ -675,7 +682,7 @@ export function ExamWorkspace({
 									<span>Archive plan</span>
 								</button>
 							)}
-							<button
+							{!archived && <button
 								type="button"
 								onClick={() => {
 									setGoalMenuOpen(false);
@@ -685,7 +692,7 @@ export function ExamWorkspace({
 							>
 								<Trash2Icon className="size-3.5" />
 								<span>Delete plan…</span>
-							</button>
+							</button>}
 						</div>
 					)}
 				</div>
@@ -700,7 +707,7 @@ export function ExamWorkspace({
 					{ id: "sessions" as const, label: `Sessions (${sessions.length})` },
 					{ id: "practice-exams" as const, label: `Practice Exams (${simulations.length})` },
 					{ id: "content" as const, label: "Linked content" },
-				];
+				].filter(item => !archived || item.id !== "setup");
 				return (
 					<div
 						role="tablist"
@@ -848,7 +855,7 @@ export function ExamWorkspace({
 							</div>
 						)}
 
-						{data.goal.adoptedProfile && (
+						{!archived && data.goal.adoptedProfile && (
 							<GoalAdoptedProfilePanel
 								goalId={data.goal.id}
 								profile={data.goal.adoptedProfile}
@@ -857,24 +864,25 @@ export function ExamWorkspace({
 						)}
 
 						{/* TAB 1: HYBRID STUDY PLAN */}
-						{tab === "plan" && <DailyGoal key={data.goal.id} goalId={data.goal.id} />}
-						{tab === "plan" && <Link className="inline-flex min-h-11 items-center underline underline-offset-4" href="/exams/week">Weekly plan across all goals</Link>}
+						{!archived && tab === "plan" && <DailyGoal key={data.goal.id} goalId={data.goal.id} />}
+						{!archived && tab === "plan" && <Link className="inline-flex min-h-11 items-center underline underline-offset-4" href="/exams/week">Weekly plan across all goals</Link>}
 						{tab === "plan" && (
 							<div className="space-y-4">
 								{data.goal.nodes.length === 0 ? (
 									<div className="rounded-2xl border border-border/60 bg-card/85 p-8 text-center space-y-3">
 										<h2 className="text-base font-semibold text-foreground">No topics in this study plan yet</h2>
+										{!archived && <>
 										<p className="mx-auto max-w-md text-sm text-muted-foreground leading-relaxed">
 											Chat with your AI Study Plan Coach, attach your syllabus or slides, or paste a topic list to build your interactive roadmap.
 										</p>
 										<Button type="button" size="sm" onClick={() => selectTab("setup")} className="min-h-11 gap-1.5">
 											<SparklesIcon className="size-3.5" />
 											<span>Open Study Plan Coach</span>
-										</Button>
+										</Button></>}
 									</div>
-								) : (
-									<>
-										{nextRecommendedNode && (
+								) : null}
+								<>
+										{!archived && nextRecommendedNode && (
 											<section aria-label="Next step" className="flex flex-wrap items-center gap-4 rounded-2xl border bg-card p-5">
 												<div className="min-w-0 grow basis-72 space-y-1 [overflow-wrap:anywhere]">
 													<p className="text-xs font-medium text-muted-foreground">Next step{!readyForExam && ` · ~${nextRecommendedNode.estimatedMinutes} min`}</p>
@@ -942,7 +950,7 @@ export function ExamWorkspace({
 												</button>
 											</div>
 
-											<div className="flex items-center gap-2">
+											{!archived && <div className="flex items-center gap-2">
 												{!addTopicOpen ? (
 													<Button
 														type="button"
@@ -984,7 +992,7 @@ export function ExamWorkspace({
 																))}
 															</select>
 														)}
-														<Button type="submit" size="xs" disabled={!newTopicTitle.trim() || addingTopic} className="min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 gap-1">
+														<Button type="submit" size="xs" disabled={!newTopicTitle.trim() || addingTopic || savingNode} className="min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 gap-1">
 															<PlusIcon className="size-3.5" />
 															<span>{addingTopic ? "Adding…" : "Add"}</span>
 														</Button>
@@ -999,9 +1007,13 @@ export function ExamWorkspace({
 														</Button>
 													</form>
 												)}
-											</div>
+											</div>}
 										</div>
 
+										{!archived && roadmapMode === "structure" && (
+											<ChapterOrder modules={data.goal.modules} nodes={data.goal.nodes}
+												saving={savingNode || addingTopic} onSave={savePlan} />
+										)}
 										{roadmapMode === "graph" ? (
 											<RoadmapGraph
 												metaByNodeId={metaByNodeId}
@@ -1028,16 +1040,16 @@ export function ExamWorkspace({
 													topicOpener.current = opener;
 													requestAnimationFrame(() => focusKeyboardVisible(planRoot.current?.querySelector<HTMLElement>("aside button") ?? null, true));
 												}}
-												onLaunchNode={(id, mode, opts) => void launchSession(id, mode, opts)}
+												onLaunchNode={archived ? undefined : (id, mode, opts) => void launchSession(id, mode, opts)}
 											/>
 										)}
-									</>
-								)}
+								</>
 							</div>
 						)}
 
 						{/* TAB 2: READINESS & GAPS */}
 						{tab === "preparation" && (
+							<fieldset disabled={archived}>
 							<ReadinessPanel
 								goal={data.goal}
 								readiness={data.readiness}
@@ -1055,10 +1067,11 @@ export function ExamWorkspace({
 								}
 								onOpenPracticeExams={() => selectTab("practice-exams")}
 							/>
+							</fieldset>
 						)}
 
 						{/* TAB 3: INTERACTIVE AI STUDY PLAN COACH */}
-						{coachOpened && (
+						{!archived && coachOpened && (
 							<div
 								hidden={tab !== "setup"}
 								className={cn(tab === "setup" && "flex flex-1 min-h-0 flex-col")}
@@ -1077,14 +1090,14 @@ export function ExamWorkspace({
 						{/* TAB 4: SESSIONS */}
 						{tab === "sessions" && (
 							<div className="space-y-4">
-								<div className="flex flex-wrap items-center gap-2">
+								{!archived && <div className="flex flex-wrap items-center gap-2">
 									<Button type="button" size="sm" onClick={() => void launchSession(undefined, "teach")} className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11">
 										Learn a Topic
 									</Button>
 									<Button type="button" size="sm" variant="outline" onClick={() => void launchSession(undefined, "practice")} className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11">
 										Practice Problems
 									</Button>
-								</div>
+								</div>}
 								{sessions.length === 0 ? (
 									<p className="rounded-xl border border-border/60 bg-card/80 p-6 text-center text-sm text-muted-foreground">
 										No study sessions linked to this goal yet.
@@ -1111,12 +1124,13 @@ export function ExamWorkspace({
 
 						{/* TAB 6: LINKED CONTENT (D01) */}
 						{tab === "content" && (
-							<GoalContentLinks goalId={data.goal.id} onChanged={() => void refresh()} />
+							<fieldset disabled={archived}><GoalContentLinks goalId={data.goal.id} onChanged={() => void refresh()} /></fieldset>
 						)}
 
 						{/* TAB 5: PRACTICE EXAMS */}
 						{tab === "practice-exams" && (
 							<div className="space-y-5">
+								{!archived && <>
 								<FeatureHint id="practice-exams" />
 								<div className="rounded-2xl border border-border/60 bg-card/85 p-5 space-y-4">
 									<div className="space-y-1">
@@ -1182,6 +1196,7 @@ export function ExamWorkspace({
 									</div>
 								</div>
 
+								</>}
 								{simulations.length > 0 && (
 									<div className="space-y-2.5">
 										{simulations.map((sim) => (
@@ -1212,12 +1227,12 @@ export function ExamWorkspace({
 															{sim.status === "graded" ? "View Results" : "Resume"}
 														</Link>
 													</Button>
-													<PracticeExamActions
+													{!archived && <PracticeExamActions
 														sim={sim}
 														goalId={data.goal.id}
 														onDelete={(id) => void handleDeleteSimulation(id)}
 														onUnlink={(id) => void handleUnlinkSimulation(id)}
-													/>
+													/>}
 												</div>
 											</div>
 										))}
@@ -1230,6 +1245,8 @@ export function ExamWorkspace({
 
 				{tab === "plan" && selectedNode && (
 					<NodeInspector
+						readOnly={archived}
+						metaByNodeId={metaByNodeId}
 						node={selectedNode}
 						sourcePaths={data.goal.latestMaterialCoverage
 							?.filter(item => item.sourceKind === "library_file" && item.status !== "unreadable")
@@ -1244,7 +1261,7 @@ export function ExamWorkspace({
 						watchpoints={watchpoints}
 						evidence={evidence}
 						launching={launchingNodeId !== null}
-						saving={savingNode}
+						saving={savingNode || addingTopic}
 						onClose={handleCloseInspector}
 						onSelectNode={(id) => setSelectedNodeId(id)}
 						onLaunch={(mode, opts) => void launchSession(selectedNode.id, mode, opts)}
