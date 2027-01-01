@@ -94,7 +94,44 @@ export interface ActivityInsightsPayload {
 	examSimTitles?: Record<string, string>;
 }
 
-export type TimeBudgetMinutes = 10 | 25 | 45;
+/** Quick choices shown directly on Today. */
+export const DIRECT_TIME_BUDGETS = [10, 25, 45] as const;
+/** Additional fixed choices offered under "More". */
+export const MORE_TIME_BUDGETS = [60, 90] as const;
+/** Preselected for every unit. The choice itself stays local to the current unit. */
+export const DEFAULT_TIME_BUDGET_MINUTES = 25;
+export const MIN_TIME_BUDGET_MINUTES = 1;
+export const MAX_TIME_BUDGET_MINUTES = 1440;
+
+export type DirectTimeBudgetMinutes = (typeof DIRECT_TIME_BUDGETS)[number];
+export type MoreTimeBudgetMinutes = (typeof MORE_TIME_BUDGETS)[number];
+export type PresetTimeBudgetMinutes = DirectTimeBudgetMinutes | MoreTimeBudgetMinutes;
+/** Minutes selected for the current unit, including a free custom duration (1–1440). */
+export type TimeBudgetMinutes = PresetTimeBudgetMinutes | (number & {});
+/** Actual time selection for the current unit. "unlimited" means no time limit. */
+export type TimeBudget = TimeBudgetMinutes | "unlimited";
+/** Fixed budgets carried by every dashboard or recommendation snapshot. */
+export const SNAPSHOT_TIME_BUDGETS = [...DIRECT_TIME_BUDGETS, ...MORE_TIME_BUDGETS, "unlimited"] as const;
+export type PresetTimeBudgetKey = `${PresetTimeBudgetMinutes}` | "unlimited";
+export type TimeBudgetKey = `${number}` | "unlimited";
+export type RecommendationsByBudget =
+	& Record<PresetTimeBudgetKey, RecommendedAction[]>
+	& Partial<Record<TimeBudgetKey, RecommendedAction[]>>;
+
+export function timeBudgetKey(budget: TimeBudget): TimeBudgetKey {
+	return budget === "unlimited" ? "unlimited" : `${budget}` as TimeBudgetKey;
+}
+
+/** Parses a query or form value into the actual unit budget; invalid values stay unset. */
+export function parseTimeBudget(raw: string | null | undefined): TimeBudget | undefined {
+	const value = raw?.trim();
+	if (!value) return undefined;
+	if (value === "unlimited") return "unlimited";
+	if (!/^\d+$/.test(value)) return undefined;
+	const minutes = Number(value);
+	if (!Number.isSafeInteger(minutes) || minutes < MIN_TIME_BUDGET_MINUTES || minutes > MAX_TIME_BUDGET_MINUTES) return undefined;
+	return minutes;
+}
 
 export type RecommendedActionKind =
 	| "blind_retest"
@@ -154,7 +191,7 @@ export interface DashboardSnapshot {
 	recentSessions: ChatListItem[];
 	/** Recent independent proofs for active skills. Older snapshots omit these. */
 	achievements?: Array<{ id: string; title: string; subject: string; at: string; proofCount: number }>;
-	recommendationsByBudget: Record<"10" | "25" | "45", RecommendedAction[]>;
+	recommendationsByBudget: RecommendationsByBudget;
 	memorySummary: {
 		totalCompetencies: number;
 		consolidated: number;

@@ -1,14 +1,18 @@
 /**
  * M2 + M4 Deterministic Adaptive Recommendation & Time-Budget Scheduler (Zone-3 pure, browser-safe).
  *
- * Ranks concrete next study actions for 10m, 25m, and 45m budgets using student-friendly copy
+ * Ranks concrete next study actions for the actual unit budget (10/25/45 directly,
+ * 60/90, free custom minutes or without a time limit) using student-friendly copy
  * and spoiler-free SessionLearningContext launch payloads.
  */
 
-import type {
-	FlashcardsDueSummary,
-	RecommendedAction,
-	TimeBudgetMinutes,
+import {
+	SNAPSHOT_TIME_BUDGETS,
+	timeBudgetKey,
+	type FlashcardsDueSummary,
+	type RecommendationsByBudget,
+	type RecommendedAction,
+	type TimeBudget,
 } from "../contracts/activity.ts";
 import type { GoalWithReadiness } from "../contracts/goals.ts";
 import type {
@@ -30,6 +34,8 @@ export interface RecommendationInput {
 	canonicalCompetencyIds?: LearnerMemorySnapshot["canonicalCompetencyIds"];
 	skippedIds?: ReadonlySet<string>;
 	recentlyShown?: (id: string) => boolean;
+	/** Actual selection for the current unit; adds its custom key to the snapshot map. */
+	budget?: TimeBudget;
 }
 
 function examUrgencyBonus(daysRemaining: number | null | undefined): number {
@@ -43,11 +49,19 @@ function examUrgencyBonus(daysRemaining: number | null | undefined): number {
 
 export function buildRecommendationsByBudget(
 	input: RecommendationInput,
-): Record<"10" | "25" | "45", RecommendedAction[]> {
-	return buildRecommendationSnapshot(input).recommendations;
+	requestedBudget?: TimeBudget,
+): RecommendationsByBudget {
+	return buildRecommendationSnapshot(input, requestedBudget).recommendations;
 }
 
-export function buildRecommendationSnapshot(input: RecommendationInput) {
+export function buildRecommendationsForBudget(
+	input: RecommendationInput,
+	budget: TimeBudget,
+): RecommendedAction[] {
+	return buildRecommendationSnapshot(input, budget).recommendations[timeBudgetKey(budget)] ?? [];
+}
+
+export function buildRecommendationSnapshot(input: RecommendationInput, requestedBudget?: TimeBudget) {
 	const skipped = input.skippedIds ?? new Set<string>();
 	const candidates: RecommendedAction[] = [];
 
@@ -93,9 +107,12 @@ export function buildRecommendationSnapshot(input: RecommendationInput) {
 		reason: "You recently saw a solution on a card. You can practice now. The independent check stays open until you solve a fresh problem after the waiting period.",
 	} : {};
 	const revealing = new Set(input.flashcards.solutionCompetencyIds?.map(canonical));
-	const checkFirst = competencies.some(c => c.state.dueState !== "none" && revealing.has(c.id)
-		&& !input.recentlyShown?.(c.id)
-		&& !skipped.has(`${c.state.dueState === "refresh_due" ? "refresh_check" : "blind_retest"}:${c.id}`));
+	const revealingDueIds = new Set(competencies
+		.filter(c => c.state.dueState !== "none" && revealing.has(c.id)
+			&& !input.recentlyShown?.(c.id)
+			&& !skipped.has(`${c.state.dueState === "refresh_due" ? "refresh_check" : "blind_retest"}:${c.id}`))
+		.map(c => c.id));
+	const checkFirst = revealingDueIds.size > 0;
 
 	// 1. Check My Knowledge (Blind Retests) for competencies with dueState === "blind_retest_due"
 	for (const comp of competencies) {
@@ -380,13 +397,37 @@ export function buildRecommendationSnapshot(input: RecommendationInput) {
 
 	candidates.sort((a, b) => b.priorityScore - a.priorityScore || a.id.localeCompare(b.id));
 
-	const pickForBudget = (budget: TimeBudgetMinutes): RecommendedAction[] => {
+	const isDueCheck = (action: RecommendedAction) =>
+		checkFirst && (action.kind === "blind_retest" || action.kind === "refresh_check")
+		&& (action.competencyIds ?? []).some(id => revealingDueIds.has(id));
+	const isRevealingRefresh = (action: RecommendedAction) =>
+		checkFirst && action.kind === "flashcards" && action.id === "flashcards:due";
+
+	const pickForBudget = (budget: TimeBudget): RecommendedAction[] => {
 		const seen = new Set<string>();
 		const available = candidates.filter(c => !skipped.has(c.id));
-		const fitting = available.filter(c => c.estimatedMinutes <= budget);
-		if (!fitting.length && available.length) {
-			if (!skipped.has(warmup.id) && warmup.estimatedMinutes <= budget) fitting.push(warmup);
-			fitting.push(...available.sort((a, b) => a.estimatedMinutes - b.estimatedMinutes));
+		let fitting: RecommendedAction[];
+		if (budget === "unlimited") {
+			// Without a time limit, pedagogical priority alone decides.
+			fitting = [...available];
+		} else {
+			fitting = available.filter(c => c.estimatedMinutes <= budget);
+			if (checkFirst && !fitting.some(isDueCheck)) {
+				// A solution-revealing card refresh must not jump ahead of a due independent check.
+				fitting = fitting.filter(c => !isRevealingRefresh(c));
+			}
+			if (!fitting.length && available.length) {
+				if (!skipped.has(warmup.id) && warmup.estimatedMinutes <= budget) fitting.push(warmup);
+				const fallback = [...available].sort((a, b) => {
+					if (checkFirst) {
+						const rank = (action: RecommendedAction) => isDueCheck(action) ? 0 : isRevealingRefresh(action) ? 2 : 1;
+						const difference = rank(a) - rank(b);
+						if (difference) return difference;
+					}
+					return a.estimatedMinutes - b.estimatedMinutes;
+				});
+				fitting.push(...fallback);
+			}
 		}
 		return fitting.filter(action => {
 			if (action.competencyIds?.some(id => seen.has(id))) return false;
@@ -395,13 +436,15 @@ export function buildRecommendationSnapshot(input: RecommendationInput) {
 		}).slice(0, 3);
 	};
 
+	const budgets = new Set<TimeBudget>(SNAPSHOT_TIME_BUDGETS);
+	const actualBudget = requestedBudget ?? input.budget;
+	if (actualBudget !== undefined) budgets.add(actualBudget);
+	const recommendations = {} as RecommendationsByBudget;
+	for (const budget of budgets) recommendations[timeBudgetKey(budget)] = pickForBudget(budget);
+
 	return {
 		competencies,
 		watchpoints,
-		recommendations: {
-			"10": pickForBudget(10),
-			"25": pickForBudget(25),
-			"45": pickForBudget(45),
-		},
+		recommendations,
 	};
 }

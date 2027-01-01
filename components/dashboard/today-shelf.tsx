@@ -5,16 +5,19 @@ import Link from "next/link";
 import { ArrowRightIcon, BookOpenCheckIcon, CheckIcon, ClockIcon, LayersIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { formatDateKey, formatShortDate, MASTERY_VISUALS, todayDateKey } from "@/components/ui/study-format";
-import { dueFlashcardsHref, type DashboardSnapshot, type RecommendedAction } from "@/src/core";
+import { timeBudgetPhrase } from "@/components/dashboard/time-budget";
+import { dueFlashcardsHref, type DashboardSnapshot, type RecommendedAction, type TimeBudget } from "@/src/core";
 
 const tabs = ["Continue", "Suggestions", "Achievements"] as const;
 
-export function TodayShelf({ snapshot, localDay, resumeId, suggestions, budget, launchingId, startAction, resetSkips }: {
+export function TodayShelf({ snapshot, localDay, resumeId, suggestions, budget, hasBudget = true, refreshing = false, launchingId, startAction, resetSkips }: {
 	snapshot: DashboardSnapshot;
 	localDay: string;
 	resumeId?: string;
 	suggestions: RecommendedAction[];
-	budget: number;
+	budget: TimeBudget;
+	hasBudget?: boolean;
+	refreshing?: boolean;
 	launchingId: string | null;
 	startAction: (action: RecommendedAction, opts?: { fresh?: boolean }) => void;
 	resetSkips?: () => void;
@@ -102,7 +105,7 @@ export function TodayShelf({ snapshot, localDay, resumeId, suggestions, budget, 
 							<div className="min-w-0 flex-[1_1_16rem] space-y-1">
 								<p className="text-sm text-muted-foreground">
 									{action.subject && action.subject + " · "}~{action.estimatedMinutes} min
-									{action.estimatedMinutes > budget && <span className="text-warning"> · over {budget} min</span>}
+									{budget !== "unlimited" && action.estimatedMinutes > budget && <span className="text-warning"> · over {budget} min</span>}
 								</p>
 								<p className="font-medium">{action.title}</p>
 								<p className="text-sm text-muted-foreground">{action.reason}</p>
@@ -119,8 +122,16 @@ export function TodayShelf({ snapshot, localDay, resumeId, suggestions, budget, 
 							</div>
 						</div>
 					))}
-					{!suggestions.length && <p className="py-5 text-sm text-muted-foreground">No other suggestions for {budget} minutes.</p>}
-					{resetSkips && <div className="py-2"><Button type="button" variant="ghost" onClick={resetSkips} className="min-h-11">Show skipped suggestions</Button></div>}
+					{!hasBudget ? (
+						<p className="py-5 text-sm text-muted-foreground">
+							{refreshing ? "Updating suggestions…" : `Could not load suggestions for ${timeBudgetPhrase(budget)}.`}
+						</p>
+					) : !suggestions.length ? (
+						<p className="py-5 text-sm text-muted-foreground">
+							{budget === "unlimited" ? "No other suggestions." : `No other suggestions for ${timeBudgetPhrase(budget)}.`}
+						</p>
+					) : null}
+					{hasBudget && resetSkips && <div className="py-2"><Button type="button" variant="ghost" onClick={resetSkips} className="min-h-11">Show skipped suggestions</Button></div>}
 				</>}
 				{tab === "Achievements" && <>
 					{achievements.map(item => (
