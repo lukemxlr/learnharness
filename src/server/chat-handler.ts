@@ -80,6 +80,7 @@ import { sideChats, type SideChatService } from "./side-chat.ts";
 import { ANTIGRAVITY_SIDE_CONTEXT_BUDGET_ERROR, SIDE_CONTEXT_BUDGET_ERROR, nativeSideBudget, sideBudgetRetryDrops, sideContextWindow } from "./side-context-budget.ts";
 import { clearForegroundTurnRequirement, registerTurn, rememberTurnFailure, requireForegroundTurn, settledTurnResponse, turnFailure, turnRequiresForeground, unregisterTurn } from "./turn-runs.ts";
 import { persistTurn, triggerExtraction, TurnPersistenceError } from "./turn-service.ts";
+import { lessonInstructions } from "../core/lesson-controls.ts";
 import { inferSessionMetadata } from "./session-metadata.ts";
 import { hasProbeDone, hasUnresolvedQuestion, isNeutralTailMarker, pendingPluginQuestionOf, pluginQuestionCallsOf, pluginQuestionResultMatches, questionCallsOf } from "../core/native-messages.ts";
 import { readPluginQuestionMessageAnnotation, samePluginQuestionOccurrence, type PluginQuestionOccurrence } from "../core/plugin-questions.ts";
@@ -1046,7 +1047,7 @@ export async function handleChatInput(
 		// point as the tool delta — the agent layer composes the system
 		// prompt fresh per turn, swapping in any enabled override segments.
 		promptSwitches: effective.agent.prompts,
-		memoryBrief: [tutorContext.brief, practice ? practiceBrief(practice, merged) : ""].filter(Boolean).join("\n\n") || undefined,
+		memoryBrief: [record.kind === "practice" ? "" : lessonInstructions(record.settings?.lesson), tutorContext.brief, practice ? practiceBrief(practice, merged) : ""].filter(Boolean).join("\n\n") || undefined,
 	};
 	// PRACTICE BRANCH (owner design, 2026-10-04): a kind:"practice"
 	// session builds the practitioner from turn 1 — no prober→teacher

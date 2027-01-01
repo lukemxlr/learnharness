@@ -282,6 +282,7 @@ export function PersonalProfilePage({
 
 					<section className="rounded-2xl border border-border bg-card/50 p-5">
 						<PreferencesStep
+							subjects={draft.subjects}
 							value={draft.preferences}
 							dailyGoalInput={dailyGoalInput}
 							disabled={busy}
