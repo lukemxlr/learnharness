@@ -16,7 +16,7 @@ const placement = { placement: "sidebar", surface: "sidebar" } as const;
 const destinations = [
 	{ id: "goals", href: "/exams", label: "Study Plans", testid: "nav-exams", icon: GraduationCapIcon, title: "Study plans, roadmaps, and practice exams" },
 	{ id: "library", href: "/library", label: "Study Library", testid: "nav-study-library", icon: FolderOpenIcon, title: "Books, folders & study files" },
-	{ id: "progress", href: "/memory", label: "Progress", testid: "nav-learning-profile", icon: BookOpenCheckIcon, title: "Mastery, weak spots & due reviews" },
+	{ id: "progress", href: "/progress", label: "Progress", testid: "nav-learning-profile", icon: BookOpenCheckIcon, title: "Mastery, weak spots & due reviews" },
 	{ id: "profile", href: "/profile", label: "Learning Profile", testid: "nav-personal-profile", icon: UserRoundIcon, title: "Voluntary background, goals, subjects & study preferences" },
 	{ id: "graph", href: "/graph", label: "Knowledge Graph", testid: "nav-knowledge-graph", icon: Share2Icon, title: "Visual concept map built from your notes and lessons" },
 ];
@@ -72,7 +72,7 @@ export function SidebarNavigation({ pathname, onNavigate }: { pathname: string |
 	}
 	function link(item: typeof today, inDialog: boolean) {
 		const active = pathname === item.href || (item.id === "today" && pathname === "/") ||
-			(item.id === "goals" && pathname?.startsWith("/exams/")) || (item.id === "progress" && pathname === "/activity");
+			(item.id === "goals" && pathname?.startsWith("/exams/")) || (item.id === "progress" && (pathname === "/activity" || pathname === "/memory" || pathname?.startsWith("/progress/")));
 		return <Link href={item.href} data-testid={inDialog ? undefined : item.testid} aria-current={active ? "page" : undefined}
 			title={item.title} onClick={() => navigate(item.href)}
 			className={cn(row, active && "bg-accent font-semibold text-foreground")}>

@@ -247,6 +247,8 @@ export interface AdvisoryPivot {
 }
 
 export interface LearningGoal {
+	milestones?: import("../goals/milestones.ts").Milestone[];
+	milestoneHistory?: {at: string; criteria: import("../goals/milestones.ts").Milestone[]}[];
 	coachPreferences?: import("../goals/coach.ts").CoachPreferences;
 	coachUndo?: { appliedAt: string; previous: ScopeCoachDraftPlan };
 	selfAssessments?: { nodeId: string; level: "new" | "unsure" | "confident"; at: string }[];

@@ -58,7 +58,7 @@ function entryLabel(entry: DailyGoalEntryView): string {
 	return "Study timer";
 }
 
-export function DailyGoal({ goalId }: { goalId?: string } = {}) {
+export function DailyGoal({ goalId, initialDate }: { initialDate?: string; goalId?: string } = {}) {
 	const [day, setDay] = useState<DayState | null>(null);
 	const [snapshot, setSnapshot] = useState<DailyGoalSnapshot | null>(null);
 	const [loading, setLoading] = useState(true);
@@ -87,7 +87,7 @@ export function DailyGoal({ goalId }: { goalId?: string } = {}) {
 		const syncDay = () => {
 			const nextToday = todayDateKey();
 			setDay((previous) => {
-				if (!previous) return { today: nextToday, selected: nextToday, pinned: false };
+				if (!previous) return { today: nextToday, selected: initialDate ?? nextToday, pinned: !!initialDate };
 				if (previous.today === nextToday) return previous;
 				if (!previous.pinned && previous.selected === previous.today) {
 					return { today: nextToday, selected: nextToday, pinned: false };
@@ -112,7 +112,7 @@ export function DailyGoal({ goalId }: { goalId?: string } = {}) {
 			clearTimeout(timer);
 			document.removeEventListener("visibilitychange", syncDay);
 		};
-	}, []);
+	}, [initialDate]);
 
 	const selectedDate = day?.selected ?? "";
 	const refresh = useCallback(async (): Promise<boolean> => {

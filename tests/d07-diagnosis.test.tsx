@@ -257,3 +257,65 @@ it("compares separate checks, allows planning without a test and saves an estima
 		globalThis.fetch = original;
 	}
 });
+
+it("E02 weights only valid goal proofs and retains previous criteria on recalculation", async () => {
+	const save = (criteria: unknown) => PUT(request({ milestones: criteria }), {params});
+	const application = {nodeId: node.id, proof:"application", weight:3};
+	const recall = {nodeId: node.id, proof:"recall", weight:1};
+	for (const change of [{weight:-1},{weight:1.2},{nodeId:"foreign"},{proof:"time"}]) {
+		assert.equal((await save([{...application,...change}])).status,400);
+	}
+	const { milestoneProgress } = await import("../src/core/goals/milestones.ts");
+	const check = () => milestoneProgress(getGoalWithReadiness(goal.id)!.goal, stores.learnerStore.readEvidence());
+	assert.equal(check().percent,null);
+	assert.equal((await save([application,recall])).status,200);
+	const { chatId } = await (await launch(node.id)).json();
+	finish(chatId,"R0",Date.parse("2026-01-03"));
+	assert.equal(check().percent,75);
+	assert.equal(check().rows.find(row=>!row.met)?.proof,"recall");
+	const { adjustEvidenceEntry } = await import("../src/server/learner-memory.ts");
+	const { getProgressActivity } = await import("../src/server/progress.ts");
+	const proof = check().rows[0]!.evidenceIds[0]!;
+	const range = {from:"2026-01-03",to:"2026-01-03",goalId:goal.id};
+	const before = getProgressActivity({...range,kind:"practice"});
+	assert.equal(before.summary.practiceSolved,1);
+	const filtered = getProgressActivity({...range,kind:"external",subjectFilter:"Other"});
+	assert.deepEqual(filtered.masterySeries,before.masterySeries);
+	assert.equal(filtered.summary.practiceSolved,0);
+	await adjustEvidenceEntry(proof,{action:"exclude",reasonCategory:"other"});
+	assert.equal(check().percent,0);
+	assert.equal(getProgressActivity(range).summary.practiceSolved,0);
+	await adjustEvidenceEntry(proof,{action:"restore",reasonCategory:"other"});
+	assert.equal(check().percent,75);
+	await save([{...application,weight:9999},recall]);
+	assert.equal(check().percent,99);
+	assert.equal(getGoalWithReadiness(goal.id)!.goal.milestoneHistory?.length,1);
+	await save([{...application,weight:0}]);
+	assert.equal(check().percent,null);
+	await save([{...application,proof:"confirmation"}]);
+	assert.equal(check().percent,0);
+	const second = await (await launch(node.id)).json();
+	finish(second.chatId,"R0",Date.parse("2026-02-01"));
+	assert.equal(check().percent,100);
+});
+
+it("E03 links two causes to one original without changing its assessment", async () => {
+	const {chatId} = await (await launch(node.id)).json();
+	finish(chatId,"R2",Date.parse("2026-02-05"));
+	const entry = stores.learnerStore.readEvidence().find(e=>e.chatId===chatId)!;
+	const {POST,GET} = await import("../app/api/progress/errors/route.ts");
+	const data = {id:crypto.randomUUID(), evidenceId:entry.id, task:"Identify the ion", causes:["Calculation","Sign"], correction:"Check charge."};
+	const post = (body:object)=>POST(new Request("http://localhost/api/progress/errors",{method:"POST",body:JSON.stringify(body)}));
+	assert.equal((await post({...data,evidenceId:"foreign"})).status,400);
+	assert.equal((await post({...data, fileIds:["missing"]})).status,400);
+	assert.equal((await post(data)).status,200);
+	const saved = await (await GET()).json();
+	assert.equal(saved.length,1);
+	assert.deepEqual(saved[0].causes,data.causes);
+	assert.equal(saved[0].correction,data.correction);
+	assert.equal(saved[0].evidenceId,entry.id);
+	assert.equal((await post({...data,correction:"stale"})).status,409);
+	assert.equal((await post({...data,updatedAt:saved[0].updatedAt, correction:"Check charge twice."})).status,200);
+	assert.equal((await (await GET()).json()).length,1);
+	assert.deepEqual(stores.learnerStore.readEvidence().find(e=>e.id===entry.id),entry);
+});

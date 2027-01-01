@@ -1,10 +1,12 @@
 import Link from "next/link";
 
-export function ProgressNav({ activity = false }: { activity?: boolean }) {
+export function ProgressNav({ activity = false, page }: { activity?: boolean; page?: 'overview' | 'errors' }) {
 	return (
 		<nav aria-label="Progress" className="flex flex-wrap gap-1 border-b border-border">
 			{[
-				{ href: "/memory", label: "Skills & weak spots", current: !activity },
+				{ href: "/progress", label: "Overview", current: page === "overview" },
+				{ href: "/progress/errors", label: "Errors", current: page === "errors" },
+				{ href: "/memory", label: "Skills & weak spots", current: !activity && !page },
 				{ href: "/activity", label: "Time & activity", current: activity },
 			].map(({ href, label, current }) => (
 				<Link prefetch={false} key={href} href={href} aria-current={current ? "page" : undefined}

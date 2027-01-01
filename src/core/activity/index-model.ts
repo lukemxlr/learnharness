@@ -423,7 +423,7 @@ interface EffortInput {
 
 export function projectActivityEffort(params: EffortInput) {
 	const now = params.now ?? new Date();
-	const rangeDays = Math.max(7, Math.min(365, params.rangeDays ?? 84));
+	const rangeDays = Math.max(1, Math.min(366, params.rangeDays ?? 84));
 	const subjectFilter = params.subjectFilter?.trim() || null;
 	const subjectFilterLower = subjectFilter ? subjectFilter.toLowerCase() : null;
 	const sameSubject = (candidate?: string | null): boolean =>

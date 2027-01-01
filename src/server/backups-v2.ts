@@ -33,6 +33,8 @@ import {
 } from "../core/contracts/backups.ts";
 import { CURRENT_CHAT_VERSION } from "../core/contracts/chat.ts";
 import { DAILY_GOAL_KV_KEY } from "../core/contracts/daily-goal.ts";
+import { parseMilestones } from "../core/goals/milestones.ts";
+import { errorPrefix, storedNote } from "../store/sqlite/error-notes.ts";
 import { WEEK_KEY, weekSchema } from "../store/sqlite/weekly-plan.ts";
 import { mergeDailyGoalStates, parseDailyGoalState } from "../core/daily-goal.ts";
 import type { MockExamSimulation } from "../core/contracts/exam-sim.ts";
@@ -853,6 +855,18 @@ function validateGoalJsonColumns(db: DatabaseSync, dbPath: string): void {
 		const id = String(row.id);
 		const location = `goals[${id}]`;
 		const payload = asStoredObject(parseStoredJson(row.payload_json, dbPath, location), dbPath, location);
+		try {
+			if (payload.milestones !== undefined) parseMilestones(null,payload.milestones);
+			if (payload.milestoneHistory !== undefined) {
+				if (!Array.isArray(payload.milestoneHistory)) throw new Error();
+				for (const revision of payload.milestoneHistory) {
+					if (!isStrictIsoUtcTimestamp(revision.at)) throw new Error();
+					parseMilestones(null,revision.criteria);
+				}
+			}
+		} catch {
+			stagedSemanticFailure(dbPath,location,"Invalid milestone criteria");
+		}
 		requirePayloadIdMatchesRow(payload, id, dbPath, location);
 		for (const key of ["kind", "title", "subject", "status", "createdAt", "updatedAt"]) {
 			storedString(payload, key, dbPath, location);
@@ -1078,7 +1092,11 @@ function validateKvStateJsonColumns(db: DatabaseSync, dbPath: string): void {
 		const key = String(row.key);
 		const location = `kv_state[${key}]`;
 		const payload = asStoredObject(parseStoredJson(row.payload_json, dbPath, location), dbPath, location);
-		if (isContextKey(key)) {
+		if (key.startsWith(errorPrefix)) {
+			const parsed = storedNote.safeParse(payload);
+			if (!parsed.success || errorPrefix + parsed.data.id !== key || !isStrictIsoUtcTimestamp(row.updated_at) || parsed.data.updatedAt !== row.updated_at)
+				stagedSemanticFailure(dbPath,location,"Invalid error entry");
+		} else if (isContextKey(key)) {
 			if (!isStrictIsoUtcTimestamp(row.updated_at) || !validContextData(key,payload)) {
 				stagedSemanticFailure(dbPath,location,"Invalid tutor context data");
 			}
@@ -2921,6 +2939,12 @@ function mergeSqliteDatabasesInStaging(mergedDbPath: string, incomingDbPath: str
 						ON CONFLICT(key) DO UPDATE SET updated_at = excluded.updated_at, payload_json = excluded.payload_json`,
 					)
 					.run(new Date().toISOString(), JSON.stringify(mergedCurator));
+			}
+			const mergeNote = targetDb.prepare(`INSERT INTO kv_state(key,updated_at,payload_json) VALUES (?,?,?)
+				ON CONFLICT(key) DO UPDATE SET updated_at=excluded.updated_at,payload_json=excluded.payload_json
+				WHERE excluded.updated_at > kv_state.updated_at`);
+			for (const row of incomingDb.prepare("SELECT key,updated_at,payload_json FROM kv_state WHERE key>=? AND key<?").iterate(errorPrefix,"error_note;")) {
+				mergeNote.run(row.key!,row.updated_at!,row.payload_json!);
 			}
 			const incomingPracticeReviewsStmt = incomingDb.prepare(
 				`SELECT kv.key, kv.updated_at, kv.payload_json

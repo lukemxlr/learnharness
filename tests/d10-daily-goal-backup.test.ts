@@ -36,6 +36,27 @@ function local(day: number, hour: number, minute: number): Date {
 	return new Date(2026, 11, day, hour, minute, 0, 0);
 }
 
+test("E03 error notes merge independently and survive replacement", async () => {
+	const {saveErrorNote,listErrorNotes}=await import("../src/server/error-notes.ts");
+	const {createGoal,updateGoal,getGoalWithReadiness}=await import("../src/server/goals.ts");
+	const goal=createGoal({kind:"learning_goal",title:"Ratios",subject:"Math",topics:["Units"]});
+	const criterion={nodeId:goal.nodes[0]!.id,proof:"application",weight:1};
+	updateGoal(goal.id,{milestones:[criterion]});
+	updateGoal(goal.id,{milestones:[{...criterion,weight:3}]});
+	const first=saveErrorNote({id:crypto.randomUUID(),task:"Ratio",causes:["Calculation","Units"]})!;
+	const backup=await createBackupSnapshotV2Async({dataDir,reason:"manual"});
+	saveErrorNote({...first,correction:"Convert units first"});
+	saveErrorNote({id:crypto.randomUUID(),task:"Signs"});
+	await restoreBackupSnapshotV2Async({id:backup.id,dataDir,mode:"merge"});
+	assert.equal(listErrorNotes().length,2);
+	assert.equal(listErrorNotes().find(note=>note.id===first.id)?.correction,"Convert units first");
+	await restoreBackupSnapshotV2Async({id:backup.id,dataDir,mode:"replace"});
+	assert.deepEqual(listErrorNotes(),[first]);
+	const restored=getGoalWithReadiness(goal.id)!.goal;
+	assert.equal(restored.milestones?.[0]?.weight,3);
+	assert.deepEqual(restored.milestoneHistory?.[0]?.criteria,[criterion]);
+});
+
 test("D10 daily goal, timer entries, external time and corrections survive replicate and merge restores", async () => {
 	const day = "2026-12-29";
 	setDailyGoalMinutes(50, local(29, 10, 0));

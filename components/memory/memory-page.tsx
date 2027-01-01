@@ -126,11 +126,11 @@ function subjectKey(subject?: string | null): string {
 	return subject?.trim().toLowerCase() ?? "";
 }
 
-export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemorySnapshot }) {
+export function MemoryPage({ initialSnapshot, entryId, improve }: { entryId?: string; improve?: boolean; initialSnapshot: LearnerMemorySnapshot }) {
 	const router = useRouter();
 	const { open: openSettings } = useSettingsDialog();
 	const [snapshot, setSnapshot] = useState<LearnerMemorySnapshot>(initialSnapshot);
-	const [tab, setTab] = useState<TabId>("topics");
+	const [tab, setTab] = useState<TabId>(entryId ? "history" : improve ? "improve" : "topics");
 	const [subjectFilter, selectSubject] = useState("");
 	const subjectOptions = useMemo(() => {
 		const options = new Map<string, string>();
@@ -143,7 +143,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 	const matchesSubject = useCallback((subject?: string | null) => !subjectFilter || subjectKey(subject) === subjectFilter, [subjectFilter]);
 	const [statusFilter, selectStatus] = useState<StatusFilter>("all");
 	const [showResolvedWp, setShowResolvedWp] = useState(false);
-	const [showExcludedHistory, setShowExcludedHistory] = useState(false);
+	const [showExcludedHistory, setShowExcludedHistory] = useState(!!entryId);
 	const [menuOpen, setMenuOpen] = useState(false);
 	const [curatorBusy, setCuratorBusy] = useState(false);
 	const [banner, setBanner] = useState<string | null>(null);
@@ -1459,7 +1459,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 
 												return (
 													<div
-														key={entry.id}
+														key={entry.id} id={"evidence-" + entry.id}
 														className={cn(
 															"rounded-xl border bg-card/85 px-4 py-3.5 space-y-2",
 															excluded ? "border-dashed border-border/80 bg-card/55" : "border-border/60",
@@ -1503,6 +1503,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																	<p>
 																		<strong className="text-foreground">Question:</strong> {entry.promptSummary}
 																	</p>
+																	<Link className="inline-flex min-h-11 items-center underline" href={"/progress/errors?entry="+encodeURIComponent(entry.id)}>Record an error</Link>
 																	{entry.learnerAnswerSummary && (
 																		<p>
 																			<strong className="text-foreground">Your answer:</strong>{" "}

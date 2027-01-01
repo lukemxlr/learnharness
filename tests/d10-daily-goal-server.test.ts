@@ -42,6 +42,31 @@ function local(year: number, month: number, day: number, hour: number, minute: n
 	return new Date(year, month - 1, day, hour, minute, 0, 0);
 }
 
+it("E01 filters the shared time ledger before overlap and keeps the selected local day", async () => {
+	const { getProgressActivity } = await import("../src/server/progress.ts");
+	const date = "2024-02-29";
+	const goal = createGoal({kind: "learning_goal", title: "Optics", subject: "Physics", topics: ["Light"]});
+	const entry = addDailyGoalExternalEntry({date, goalId: goal.id, minutes: 30, startTime: "14:00"}).entries.at(-1)!;
+	const other = addDailyGoalExternalEntry({date, subject: "Art", minutes: 30, startTime: "14:20"}).entries.at(-1)!;
+	try {
+		const range = {from: date, to: date};
+		const all = getProgressActivity(range);
+		assert.equal(all.heatmapDays.length, 1);
+		assert.equal(all.summary.totalMinutes, 50);
+		assert.equal(all.summary.totalMinutes, getDailyLearningTime({date}).totalMinutes);
+		assert.equal(getProgressActivity({...range, goalId: goal.id}).summary.totalMinutes, 30);
+		assert.equal(getProgressActivity({...range, subjectFilter: "physics", kind: "external"}).summary.totalMinutes, 30);
+		assert.equal(getProgressActivity({...range, kind: "timer"}).summary.totalMinutes, 0);
+		updateDailyGoalEntry(other.id, {minutes: 10});
+		assert.equal(getProgressActivity(range).summary.totalMinutes, 30);
+		assert.throws(() => getProgressActivity({...range, to: "2024-02-28"}));
+	} finally {
+		deleteDailyGoalEntry(entry.id);
+		deleteDailyGoalEntry(other.id);
+		deleteGoal(goal.id);
+	}
+});
+
 describe("D10 server daily goal, timer, external time and corrections", () => {
 	it("shares the profile target without copying time logs and keeps entries on profile deletion", async () => {
 		const { getPersonalProfile, savePersonalProfile, clearPersonalProfile } = await import("../src/server/personal-profile.ts");

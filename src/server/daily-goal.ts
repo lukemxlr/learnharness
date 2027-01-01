@@ -95,7 +95,7 @@ function loadState(): DailyGoalState {
 }
 
 // Keep the target in the voluntary profile only. The time log survives profile deletion.
-function projectionState(): DailyGoalState {
+export function projectionState(): DailyGoalState {
 	return { ...loadState(), dailyGoalMinutes: getPersonalProfile().preferences.dailyGoalMinutes ?? null };
 }
 
@@ -186,13 +186,14 @@ function commit(state: DailyGoalState): DailyGoalState {
 	return state;
 }
 
-function collectActivityEstimate(): DailyActivityEstimate {
+export function collectActivityEstimate(include: (kind: import("../core/contracts/activity.ts").ActivityKind, subject: string, id?: string, goalId?: string | null) => boolean = () => true): DailyActivityEstimate {
 	const intervals: DailyGoalActivityInterval[] = [];
 	const untimed: DailyGoalUntimedActivity[] = [];
 	for (const summary of stores.chatStore.listChats()) {
 		const chat = stores.chatStore.getChat(summary.id);
 		if (!chat) continue;
 		const goalId = chat.learningContext?.goalId ?? null;
+		if (!include(chat.kind === "practice" ? "practice" : "lesson", chat.learningContext?.subject?.trim() || "General", chat.id, goalId)) continue;
 		for (const burst of extractChatActivityBursts(chat)) {
 			intervals.push({
 				startMs: burst.startMs,
@@ -202,6 +203,7 @@ function collectActivityEstimate(): DailyActivityEstimate {
 		}
 	}
 	for (const sim of stores.examSimStore.listFullSimulations()) {
+		if (!include("exam", sim.subject || "Exam Practice", sim.id, sim.goalId)) continue;
 		const minutes = computeExamSimActivityMinutes(sim);
 		if (minutes <= 0) continue;
 		const submitted = sim.submittedAt ?? sim.updatedAt;
@@ -226,7 +228,7 @@ function collectActivityEstimate(): DailyActivityEstimate {
 				.filter((group) => group.minutes > 0 && group.hour >= 0 && group.hour < 24)
 				.sort((a, b) => a.hour - b.hour);
 			for (const group of groups) {
-				if (group.minutes > 0 && (group.hour < 0 || group.hour >= 24)) {
+				if (group.minutes > 0 && (group.hour < 0 || group.hour >= 24) && include("cards", group.subject)) {
 					untimed.push({ date: dateKey, minutes: group.minutes });
 				}
 			}
@@ -235,7 +237,7 @@ function collectActivityEstimate(): DailyActivityEstimate {
 				// Same-hour groups are packed back-to-back so they stay additive while a timer still overlaps once.
 				const startMs = Math.max(hourStartMs, cursorMs);
 				const endMs = startMs + group.minutes * MS_PER_MINUTE;
-				intervals.push({ startMs, endMs });
+				if (include("cards", group.subject)) intervals.push({ startMs, endMs });
 				cursorMs = endMs;
 			}
 		}

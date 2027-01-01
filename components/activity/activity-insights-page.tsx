@@ -1,6 +1,8 @@
 "use client";
 
 import { ProgressNav } from "@/components/progress-nav";
+import { DailyGoal } from "@/components/dashboard/daily-goal";
+import { activityKinds } from "@/src/core";
 
 /**
  * M2 Student-Friendly Activity & Progress Over Time (/activity).
@@ -33,6 +35,8 @@ import type { ActivityDayBucket, ActivityInsightsPayload } from "@/src/core";
 import { cn } from "@/lib/utils";
 
 const RANGE_OPTIONS = [
+	{ days: 7, label: "Week", caption: "Last 7 days" },
+	{ days: 30, label: "Month", caption: "Last 30 days" },
 	{ days: 84, label: "12 weeks", caption: "Last 12 weeks" },
 	{ days: 182, label: "26 weeks", caption: "Last 26 weeks" },
 	{ days: 365, label: "1 year", caption: "Last 12 months" },
@@ -132,7 +136,11 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 		};
 	}, []);
 
-	const fetchInsights = useCallback(async (days: number, subject: string) => {
+	const [filters, setFilters] = useState({from:"",to:"",goalId:"",kind:""});
+	const [loadedFilters, setLoadedFilters] = useState(filters);
+	const [dates, setDates] = useState({from:"",to:""});
+	const fetchInsights = useCallback(async (days: number, subject: string, extra = filters) => {
+		setFilters(extra);
 		abortRef.current?.abort();
 		const controller = new AbortController();
 		abortRef.current = controller;
@@ -141,6 +149,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 		setFilterError(null);
 		try {
 			const params = new URLSearchParams({ days: String(days) });
+			for (const [key,value] of Object.entries(extra)) if (value) params.set(key,value);
 			if (subject) params.set("subject", subject);
 			const res = await fetch(`/api/activity/insights?${params.toString()}`, {
 				cache: "no-store",
@@ -154,6 +163,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 			const next = (await res.json()) as ActivityInsightsPayload;
 			if (seq !== fetchSeqRef.current) return;
 			setInsights(next);
+			setLoadedFilters(extra);
 			setLoadedRangeDays(days);
 			setLoadedSubject(subject);
 			setSelectedWeekStart(null);
@@ -172,9 +182,10 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 		} finally {
 			if (seq === fetchSeqRef.current) setLoadingFilter(false);
 		}
-	}, []);
+	}, [filters]);
 
 	useEffect(() => () => abortRef.current?.abort(), []);
+	useServerEvent("daily-goal-changed", () => void fetchInsights(rangeDays, subjectFilter));
 
 	useServerEvent("chats-changed", () => void fetchInsights(rangeDays, subjectFilter));
 	useServerEvent("activity-index-changed", () => void fetchInsights(rangeDays, subjectFilter));
@@ -332,7 +343,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 		};
 	}, [insights.masterySeries]);
 
-	const activeRangeCaption = RANGE_OPTIONS.find((o) => o.days === rangeDays)?.caption ?? `Last ${rangeDays} days`;
+	const activeRangeCaption = loadedFilters.from ? loadedFilters.from + " – " + loadedFilters.to : RANGE_OPTIONS.find((o) => o.days === loadedRangeDays)?.caption ?? `Last ${loadedRangeDays} days`;
 
 	const activeDays = useMemo(
 		() => insights.heatmapDays.filter(hasDayActivity).sort((a, b) => a.date.localeCompare(b.date)),
@@ -421,7 +432,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 					<section className="study-focus rounded-xl p-6 flex flex-wrap items-center justify-between gap-4">
 						<div className="space-y-1">
 							<p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-								Study activity · past 7 days
+								Study activity · {loadedFilters.from ? insights.heatmapDays.slice(-7)[0]?.date + " – " + loadedFilters.to : "past 7 days"}
 							</p>
 							<p className="text-xl font-semibold text-foreground">
 								{last7DaysSummary.minutes > 0
@@ -431,13 +442,13 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 												: ""
 										}`
 									: last7DaysSummary.solved > 0
-										? `${last7DaysSummary.solved} problem${last7DaysSummary.solved === 1 ? "" : "s"} solved in the last 7 days`
+										? `${last7DaysSummary.solved} problem${last7DaysSummary.solved === 1 ? "" : "s"} solved`
 										: last7DaysSummary.reviews > 0
-											? `${last7DaysSummary.reviews} card review${last7DaysSummary.reviews === 1 ? "" : "s"} in the last 7 days`
-											: "No study sessions in the past week"}
+											? `${last7DaysSummary.reviews} card review${last7DaysSummary.reviews === 1 ? "" : "s"}`
+											: "No study sessions in this period"}
 							</p>
 							<p className="text-xs text-muted-foreground">
-								{RANGE_OPTIONS.find((r) => r.days === loadedRangeDays)?.caption ?? `Last ${Math.round(loadedRangeDays / 7)} weeks`}
+								{activeRangeCaption}
 								{loadedSubject ? ` (${loadedSubject})` : ""}: {formatMinutes(insights.summary.totalMinutes)} total ·{" "}
 								{insights.summary.activeDays} active day{insights.summary.activeDays === 1 ? "" : "s"}
 								{latestActiveWeek && latestActiveWeek.totalMinutes > 0
@@ -525,6 +536,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 									onClick={() => {
 										setRangeDays(loadedRangeDays);
 										setSubjectFilter(loadedSubject);
+										setFilters(loadedFilters);
 										setFilterError(null);
 									}}
 									className="min-h-11"
@@ -547,19 +559,20 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 							</div>
 
 							<div className="flex flex-wrap items-center gap-2">
-								<div className="inline-flex rounded-xl border border-border/70 bg-background/70 p-0.5">
+								<div className="inline-flex flex-wrap rounded-xl border border-border/70 bg-background/70 p-0.5">
 									{RANGE_OPTIONS.map((opt) => (
 										<button
 											key={opt.days}
 											type="button"
-											aria-pressed={rangeDays === opt.days}
+											aria-pressed={!filters.from && rangeDays === opt.days}
 											onClick={() => {
 												setRangeDays(opt.days);
-												void fetchInsights(opt.days, subjectFilter);
+												setDates({from:"",to:""});
+												void fetchInsights(opt.days, subjectFilter, {...filters,from:"",to:""});
 											}}
 											className={cn(
 												"min-h-11 rounded-lg px-3 py-1 text-xs font-medium transition-colors",
-												rangeDays === opt.days
+												!filters.from && rangeDays === opt.days
 													? "bg-accent text-foreground"
 													: "text-muted-foreground hover:text-foreground",
 											)}
@@ -569,6 +582,21 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 									))}
 								</div>
 
+								<form className="flex flex-wrap items-center gap-2" onSubmit={event => {
+									event.preventDefault();
+									void fetchInsights(rangeDays,subjectFilter,{...filters,...dates});
+								}}>
+									{(["from","to"] as const).map(key => <label key={key} className="text-sm capitalize">{key} <input required type="date" className="min-h-11 rounded-lg border px-2" value={dates[key]} min={key === "to" ? dates.from : undefined} onChange={event => setDates({...dates,[key]:event.target.value})}/></label>)}
+									<button className="min-h-11 rounded-lg border px-3 text-sm">Apply dates</button>
+								</form>
+								<select aria-label="Learning goal" className="min-h-11 max-w-full rounded-lg border bg-background px-2" value={filters.goalId} onChange={event=>void fetchInsights(rangeDays,subjectFilter,{...filters,goalId:event.target.value})}>
+									<option value="">All goals</option>
+									{insights.goals?.map(g=><option key={g.id} value={g.id}>{g.title}</option>)}
+								</select>
+								<select aria-label="Activity type" className="min-h-11 rounded-lg border bg-background px-2" value={filters.kind} onChange={event=>void fetchInsights(rangeDays,subjectFilter,{...filters,kind:event.target.value})}>
+									<option value="">All activity types</option>
+									{activityKinds.map(k=><option key={k} value={k}>{k}</option>)}
+								</select>
 								{(insights.subjects.length > 0 || subjectFilter) && (
 									<select
 										value={subjectFilter}
@@ -603,7 +631,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 							onSelectDate={(bucket) => setSelectedDay(bucket)}
 						/>}
 
-						{selectedDay && activeDays.length > 0 && (
+						{selectedDay && (
 							<div
 								data-testid="activity-day-detail"
 								className="min-w-0 border-t border-border/50 pt-4 text-xs space-y-3"
@@ -647,6 +675,12 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 									)}
 								</div>
 
+								{selectedDay.time && <p className="text-sm text-muted-foreground">
+									Estimated {selectedDay.time.basis.estimatedMinutes} min · External {selectedDay.time.basis.externalMinutes} min · Timer {selectedDay.time.basis.timerMinutes} min · Corrections {selectedDay.time.correctionMinutes} min · Overlap removed {selectedDay.time.overlapMinutes} min
+								</p>}
+								<details key={selectedDay.date}><summary className="cursor-pointer py-3">Edit learning time for this day (all activities)</summary>
+									<DailyGoal initialDate={selectedDay.date} />
+								</details>
 								{(Object.keys(selectedDay.bySubjectMinutes).length > 1 ||
 									selectedDay.sessionIds[0] ||
 									selectedDay.examSimMinutes > 0) && (
@@ -672,13 +706,13 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 												...selectedDay.sessionIds.map((sid, idx) => ({
 													key: `chat:${sid}`,
 													href: `/chat/${encodeURIComponent(sid)}`,
-													label: insights.sessionTitles?.[sid] || `Study session ${idx + 1}`,
+													label: (insights.sessionTitles?.[sid] || `Study session ${idx + 1}`) + " · " + formatMinutes(selectedDay.durations?.[sid] ?? 0),
 													kind: "Session" as const,
 												})),
 												...(selectedDay.examSimIds ?? []).map((eid, idx) => ({
 													key: `exam:${eid}`,
 													href: `/exams/sim/${eid}`,
-													label: insights.examSimTitles?.[eid] || `Practice exam ${idx + 1}`,
+													label: (insights.examSimTitles?.[eid] || `Practice exam ${idx + 1}`) + " · " + formatMinutes(selectedDay.durations?.[eid] ?? 0),
 													kind: "Practice exam" as const,
 												})),
 											];
@@ -967,7 +1001,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 								</div>
 
 								<div className="space-y-2">
-									<p className="text-xs font-semibold text-foreground">When you usually study</p>
+									<p className="text-xs font-semibold text-foreground">When you usually study · in-app estimates only</p>
 									{timeOfDayBuckets.map((b) => (
 										<div key={b.label} className="space-y-1 text-xs">
 											<div className="flex justify-between text-muted-foreground">
@@ -988,6 +1022,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 
 						{/* Chart 2: Topics Mastered Without Help */}
 						<section className="rounded-2xl border border-border/60 bg-card/85 p-5 space-y-3.5">
+							<p className="text-xs text-muted-foreground">All subjects · past year · unaffected by activity filters</p>
 							<div className="space-y-2">
 								<div>
 									<h2 className="text-xl font-semibold text-foreground">Topics Mastered Without Help</h2>

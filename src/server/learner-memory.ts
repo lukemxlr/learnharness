@@ -505,6 +505,10 @@ function nativeAnswer(details: Partial<QuestionAnswerData>) {
 	return details.text?.trim() || undefined;
 }
 
+export function originalTaskStatement(entry: EvidenceEntry) {
+	return extractReevalOriginalContext(entry)?.statement || entry.promptSummary;
+}
+
 function extractReevalOriginalContext(entry: EvidenceEntry) {
 	const chat = entry.chatId && stores.chatStore.getChat(entry.chatId);
 	if (!chat || !entry.toolCallId) return null;

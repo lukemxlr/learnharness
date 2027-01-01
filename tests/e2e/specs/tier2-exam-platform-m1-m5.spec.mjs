@@ -244,7 +244,7 @@ test.describe("Tier 2 — M1-M5 Exam Preparation Platform (WebKit / iPad Safari)
 						["/", "Today"],
 						["/dashboard", "Today", "nav-dashboard"],
 						["/exams", "Study Plans", "nav-exams"],
-						["/memory", "Progress", "nav-learning-profile"],
+						[pace === "menu" ? "/progress" : "/memory", "Progress", "nav-learning-profile"],
 						...(pace === "menu" ? [["/dashboard", "Today", "nav-dashboard"]] : []),
 						["/activity", "Progress"],
 					];

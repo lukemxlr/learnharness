@@ -6,7 +6,12 @@ import type { ChatListItem } from "./chat.ts";
 import type { GoalWithReadiness } from "./goals.ts";
 import type { SessionLearningContext } from "./learner.ts";
 
+export const activityKinds = ["lesson", "practice", "exam", "cards", "external", "timer", "correction"] as const;
+export type ActivityKind = typeof activityKinds[number];
+
 export interface ActivityDayBucket {
+	time?: import("./daily-goal.ts").DailyLearningTimeDay;
+	durations?: Record<string, number>;
 	/** YYYY-MM-DD */
 	date: string;
 	focusedMinutes: number;
@@ -68,6 +73,7 @@ export interface WeeklyEffortBucket {
 }
 
 export interface ActivityInsightsPayload {
+	goals?: { id: string; title: string }[];
 	rangeDays: number;
 	subjectFilter: string | null;
 	subjects: string[];

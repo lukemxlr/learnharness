@@ -79,6 +79,16 @@ export interface EvidenceAdjustment {
 	model?: string;
 }
 
+export interface ErrorNote {
+	id:string;
+	task:string;
+	evidenceId?:string;
+	updatedAt:string;
+	causes:string[];
+	correction:string;
+	files:import("./library.ts").LibraryRef[];
+}
+
 export interface EvidenceEntry {
 	/** Observed attempt conditions survive corrections and replay. */
 	independence?: "uncertain" | "assisted" | "automated" | "stuck";

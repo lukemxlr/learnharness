@@ -120,7 +120,14 @@ export function isIndependentFreeRecallProof(entry: EvidenceEntry): boolean {
 	return true;
 }
 
-function isSetbackEvidence(entry: EvidenceEntry): boolean {
+export function isIndependentRecallProof(entry: EvidenceEntry): boolean {
+	if (entry.priorKnowledgeCheck && entry.questionMode === "recall") {
+		return isIndependentFreeRecallProof({...entry, questionMode:"free_recall"});
+	}
+	return isIndependentFreeRecallProof(entry);
+}
+
+export function isSetbackEvidence(entry: EvidenceEntry): boolean {
 	if (isEvidenceExcluded(entry) || entry.isDiagnostic) return false;
 	const { assessment } = effectiveAssessmentOf(entry);
 	if (

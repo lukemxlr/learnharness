@@ -1,3 +1,4 @@
+import { parseMilestones } from "../core/goals/milestones.ts";
 import { evidenceGroups } from "../core/goals/source-rules.ts";
 import { assertCurrentSources, goalSources, guardGoalEngine, sourceBrief } from "./goal-source-rules.ts";
 import { defaultPractice } from "../core/practice-config.ts";
@@ -372,6 +373,7 @@ function assertValidRoadmap(nodes: readonly RoadmapNode[]) {
 export function updateGoal(
 	id: string,
 	patch: Partial<{
+		milestones: unknown;
 		selfAssessment: { nodeId: string; level: "new" | "unsure" | "confident" | null };
 		title: string;
 		subject: string;
@@ -448,6 +450,13 @@ export function updateGoal(
 		assertValidRoadmap(patch.nodes);
 		next.nodes = linkCompetenciesForNodes(next, patch.nodes);
 		if (next.selfAssessments) next.selfAssessments = next.selfAssessments.filter(a => next.nodes.some(n => n.id === a.nodeId));
+	}
+	if (patch.milestones !== undefined) {
+		const criteria = parseMilestones(next, patch.milestones);
+		if (existing.milestones && JSON.stringify(existing.milestones) !== JSON.stringify(criteria)) {
+			next.milestoneHistory = [...(existing.milestoneHistory ?? []), {at: next.updatedAt, criteria: existing.milestones}];
+		}
+		next.milestones = criteria;
 	}
 	if (patch.selfAssessment) {
 		const { nodeId, level } = patch.selfAssessment;

@@ -134,6 +134,7 @@ export * from "./activity/index-model.ts";
 export { styles as lessonStyles, type Style as LessonStyle, type Lesson } from "./lesson-controls.ts";
 export * from "./daily-goal.ts";
 export * from "./weekly-plan.ts";
+export * from "./goals/milestones.ts";
 export * from "./goals/dag.ts";
 export * as goalSourceRules from "./goals/source-rules.ts";
 export * from "./goals/coach.ts";
