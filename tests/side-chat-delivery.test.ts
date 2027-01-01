@@ -27,7 +27,7 @@ const { stores: { chatStore } } = await import("../src/server/stores.ts");
 const { createSideChatService } = await import("../src/server/side-chat.ts");
 const { handleChatRequest } = await import("../src/server/chat-handler.ts");
 const { createTeacherAgent, composeInstructions } = await import("../src/agent/teacher-agent.ts");
-const { awaitCompaction, projectedContextTokens } = await import("../src/server/compaction.ts");
+const { ensureCompacted, awaitCompaction, projectedContextTokens } = await import("../src/server/compaction.ts");
 const { runningTurn } = await import("../src/server/turn-runs.ts");
 const { buildAnswer, normalizeOptions, resolveCorrect } = await import("../src/core/question-core.ts");
 const { sideConversationEntries, sideSegmentId } = await import("../src/core/side-chat.ts");
@@ -103,6 +103,77 @@ async function mainInput(chatId: string, input: unknown, service: ReturnType<typ
 		body: JSON.stringify({ chatId, input }) }), (opts) => createTeacherAgent(undefined, { ...opts, engine }), service);
 	if (response.ok) { const turn = runningTurn(chatId); if (turn) await new Response(turn.subscribe()).text(); }
 	return { response, contexts };
+}
+
+for (const delivered of [false, true]) {
+	it(`excludes revoked document exchanges from main model context (previously delivered: ${delivered})`, async () => {
+		const f = fixture();
+		const { uploadToLibrary } = await import("../src/server/library.ts");
+		const { sha256Hex } = await import("../src/server/source-excerpts.ts");
+		const bytes = Buffer.from(`PRIVATE PASSAGE ${delivered}`);
+		const { added } = await uploadToLibrary({ parentId: null, files: [{ relativePath: `notes-${delivered}.txt`, bytes }], dataDir: process.env.LH_DATA_DIR! });
+		const source = { sourceKind: "library_file", sourceId: added[0]!.id, versionHash: sha256Hex(bytes) } as const;
+		const access = (mode: "all" | "off") => chatStore.saveSettings(f.chatId, { ...chatStore.getChat(f.chatId)!.settings, libraryAccess: { mode, allowedIds: [] } });
+		access("all");
+		const response = await f.service.ask(f.chatId, { anchor: f.anchor, text: "PRIVATE QUESTION", quotes: [bytes.toString()], source });
+		const reader = await seenPartial(response);
+		assert.equal(f.service.snapshot(f.chatId)[0]?.messages.at(-1)?.pending, true);
+		access("off");
+		assert.deepEqual(f.service.snapshot(f.chatId), []);
+		access("all");
+		f.finish("PRIVATE ANSWER");
+		while (!(await reader.read()).done) { /* drain */ }
+		const answer = { type: "answer", toolCallId: "check", answer: gradedAnswer() };
+		if (delivered) {
+			const first = await mainInput(f.chatId, answer, f.service);
+			assert.match(JSON.stringify(first.contexts), /PRIVATE PASSAGE/);
+		}
+		access("off");
+		const next = await mainInput(f.chatId, delivered ? { type: "text", text: "Continue" } : answer, f.service);
+		assert.equal(next.contexts.length, 1);
+		assert.doesNotMatch(JSON.stringify(next.contexts[0]!.messages), /PRIVATE (PASSAGE|QUESTION|ANSWER)/);
+		const saved = chatStore.getChat(f.chatId)!;
+		assert.match(JSON.stringify(saved.sideChats), /PRIVATE ANSWER/);
+		assert.equal(JSON.stringify(saved.messages).includes("PRIVATE PASSAGE"), delivered);
+		if (delivered) {
+			const legacy = newCompactionMarker("PRIVATE ANSWER", { firstKeptMessageId: saved.messages.at(-1)!.id, tokensBefore: 100, at });
+			chatStore.saveMessages(f.chatId, [...saved.messages, legacy]);
+			const faux = createFauxCore({});
+			for (const round of [1, 2]) {
+				const history = chatStore.getChat(f.chatId)!.messages;
+				chatStore.saveMessages(f.chatId, [...history, newUserMessage(`Safe lesson ${round}`), newUserMessage("x".repeat(100_000))]);
+				let transcript = "";
+				await ensureCompacted({
+					chatStore, engine: { model: faux.getModel(), streamFn: faux.streamSimple },
+					modelId: "faux:test", kind: "teach", thresholdTokens: 1, systemPromptTokens: 100,
+					summarize: async prompt => {
+						transcript = prompt;
+						return { summary: `Safe summary ${round}`, usage: fauxAssistantMessage("ok").usage };
+					},
+				}, f.chatId);
+				assert.ok(transcript.includes(`Safe lesson ${round}`));
+				if (round === 2) assert.ok(transcript.includes("Safe summary 1"));
+				assert.doesNotMatch(transcript, /PRIVATE (PASSAGE|QUESTION|ANSWER)/);
+				const turn = await mainInput(f.chatId, { type: "text", text: "Continue" }, f.service);
+				const context = JSON.stringify(turn.contexts[0]!.messages);
+				assert.ok(context.includes(`Safe summary ${round}`), "keep the redacted summary");
+				assert.doesNotMatch(context, /PRIVATE (PASSAGE|QUESTION|ANSWER)/);
+			}
+			// A second blocked thread was not among the exclusions when the summary was made.
+			const { sideSafeHistory } = await import("../src/server/side-source-access.ts");
+			const current = chatStore.getChat(f.chatId)!;
+			const marker = current.messages.find(m => m.role === "custom" && m.customType === "side-question");
+			assert.ok(marker?.role === "custom");
+			const second = { ...current.sideChats![0]!, id: "another-thread" };
+			const extra = { ...marker, id: "another-marker", details: { threadId: second.id } };
+			const revoked = sideSafeHistory({ ...current, sideChats: [...current.sideChats!, second], messages: [extra, ...current.messages] });
+			assert.equal(activeCompactionOf(revoked)?.content, "");
+		}
+		access("all");
+		assert.equal(f.service.snapshot(f.chatId).length, 1);
+		await uploadToLibrary({ parentId: null, files: [{ relativePath: `notes-${delivered}.txt`, bytes: Buffer.from(`replacement ${delivered}`) }], dataDir: process.env.LH_DATA_DIR! });
+		assert.deepEqual(f.service.snapshot(f.chatId), []);
+	});
 }
 
 describe("reasoning option × side-request composition", () => {

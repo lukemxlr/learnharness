@@ -3,6 +3,7 @@
 import { FlashcardLink } from "@/components/flashcard-link";
 import type { ProblemSkipReason } from "@/src/core";
 import { createContext, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps } from "react";
+import { createPortal } from "react-dom";
 import { usePathname } from "next/navigation";
 import Link from "next/link";
 import { type PracticeDraftSlot, composerDraft, DRAFT_LOGOUT, clearComposerDrafts } from "./composer-draft";
@@ -13,7 +14,16 @@ import { submissionImages, type BuiltinSubmissionCapture, type PrepareBuiltinSub
 import { SubmittedImages } from "./submitted-images";
 import { usePageSurfaceBoundary, SurfaceRegion } from "./plugin-surfaces";
 import { RightPanelRegion, RightPanelRevealButton } from "./right-panel";
-import { NATIVE_SIDE_PANEL, NATIVE_SIDE_PANEL_IDENTITY, rightPanelOrigin } from "./right-panel-state";
+import { NATIVE_SIDE_PANEL, NATIVE_SIDE_PANEL_IDENTITY, rightPanelOrigin, type RightPanelState } from "./right-panel-state";
+import { DocumentReaderPanel } from "./document-reader-panel";
+import {
+	SourceReferencesContext,
+	type OpenSideQuestionArgs,
+	type SourceActionSource,
+	type SourceReferencesContextValue,
+	type SourceReaderRequest,
+} from "./source-references";
+import { authorizeFreshSourceTutorAccess, createLibraryAccessRefreshRunner } from "./source-access";
 import { useDemoTranscriptRows, useRestoredDemoPanels } from "./demo-transcript";
 import { useNativeFloatingSideThread } from "./native-floating-side-thread";
 import { useSessionPlanOpening } from "./session-plan-opening";
@@ -74,6 +84,9 @@ import {
 	sideEntryPoints,
 	sideSegmentId,
 	textPartMessageId,
+	collectSourceExcerptsFromMessages,
+	isValidLibraryEntryId,
+	shortSourceName,
 	kbdEventForAction as kbdEventForChat,
 	type ChatInput,
 	type ChatSettings,
@@ -308,6 +321,7 @@ export function Chat({
 	practiceConfig,
 	initialLibraryAccess,
 	initialAmbiguousLibraryIds,
+	initialSourceId,
 	studyPlanTopic,
 	kind = "teach",
 }: {
@@ -340,6 +354,7 @@ export function Chat({
 	practiceConfig?: import("@/src/core").PracticeConfig;
 	initialLibraryAccess?: SessionLibraryAccess;
 	initialAmbiguousLibraryIds?: string[];
+	initialSourceId?: string;
 	studyPlanTopic?: { goalId: string; id: string; title: string };
 }) {
 	// Reattach plumbing (background-turn runner wave): the hook holds the
@@ -1855,13 +1870,30 @@ export function Chat({
 	// One durable companion per explanation/check, in teaching AND practice.
 	// Main requests append new raw exchanges from every thread; closing only hides the UI.
 	const workingRef = useRef("");
+	const [libraryAccess, setLibraryAccess] = useState<SessionLibraryAccess | undefined>(initialLibraryAccess);
+	const libraryAccessRunner = useMemo(() => createLibraryAccessRefreshRunner({ chatId, onAccess: setLibraryAccess }), [chatId]);
+	const changeLibraryAccess = useCallback((next: SessionLibraryAccess | undefined) => {
+		libraryAccessRunner.cancel();
+		setLibraryAccess(next);
+	}, [libraryAccessRunner]);
+	useEffect(() => {
+		setLibraryAccess(initialLibraryAccess);
+		return () => libraryAccessRunner.cancel();
+	}, [initialLibraryAccess, libraryAccessRunner]);
+	const refreshLibraryAccess = useCallback(() => libraryAccessRunner.refresh(), [libraryAccessRunner]);
+	const checkFreshSourceTutorAccess = useCallback((source: SourceActionSource) => authorizeFreshSourceTutorAccess({
+		sourceKind: source.sourceKind,
+		sourceId: source.sourceId,
+		versionHash: source.versionHash,
+		refreshAccess: libraryAccessRunner.refresh,
+	}), [libraryAccessRunner]);
 	const sideThread = useSideThread(chatId, nativeMessages, () => {
 		// Plugin editors own opaque answer/submission values. Only host Thinking
 		// is safe helper context; read its live draft without introspecting the renderer.
 		if (pendingPlugin) return pendingPlugin.showThinking ? pluginQuestionDraft(pendingPlugin).thinking : "";
 		if (activeProblem?.pluginProblem) return pluginProblemDraft(activeProblem.pluginProblem).thinking;
 		return workingRef.current;
-	}, storedDraft, { canonicalMessages, historyReady: !busy && (status === "ready" || status === "error") });
+	}, storedDraft, { canonicalMessages, historyReady: !busy && (status === "ready" || status === "error") }, checkFreshSourceTutorAccess);
 	const [memoryPanelOpen, setMemoryPanelOpen] = useState(false);
 	const memoryToggleRef = useRef<HTMLButtonElement>(null);
 	const handleCloseMemoryPanel = useCallback(() => {
@@ -2052,6 +2084,166 @@ export function Chat({
 		editComment: (citation, source) => setCitationEdit({ citation, link: source.link, start: source.start, host: source.host, input: source.host.closest<HTMLElement>("[data-file-path-input]") ?? undefined }),
 		openSource,
 	}), [openSource]);
+
+	// ── D02: source reading panel (right-panel tab, coexists with Side question) ──
+	const sourceExcerpts = useMemo(() => collectSourceExcerptsFromMessages(nativeMessages as never[]), [nativeMessages]);
+	const sourceExcerptMap = useMemo(() => new Map(sourceExcerpts.map((item) => [item.id, item])), [sourceExcerpts]);
+	const [sourceReader, setSourceReader] = useState<SourceReaderRequest | null>(null);
+	const sourceReaderRef = useRef<SourceReaderRequest | null>(sourceReader);
+	sourceReaderRef.current = sourceReader;
+	const [sourceReaderRoot, setSourceReaderRoot] = useState<HTMLDivElement | null>(null);
+	const sourceReaderEntryRef = useRef<{ id: string; panel: RightPanelState } | null>(null);
+	const sourceReaderSerial = useRef(0);
+	const sourceReaderRequestSerial = useRef(0);
+	const sourceReaderOpen = sourceReader !== null;
+
+	const appendComposerPrompt = useCallback(async (snippet: string, source: SourceActionSource) => {
+		const trimmed = snippet.trim();
+		if (!trimmed || !source) return false;
+		if (!(await checkFreshSourceTutorAccess(source))) return false;
+		const existing = textRef.current;
+		const next = existing.trim() ? `${existing.replace(/\s+$/, "")}\n\n${trimmed}` : trimmed;
+		applyText(next);
+		storedDraft?.save(next);
+		requestAnimationFrame(() => {
+			const input = composerInputRef.current;
+			if (input && isInteractionScopeEligible(input, controller, "direct")) input.focus({ preventScroll: true });
+		});
+		return true;
+	}, [applyText, storedDraft, controller, checkFreshSourceTutorAccess]);
+
+	const openSourceReader = useCallback((request: SourceReaderRequest) => {
+		const receipt = request.excerptId ? sourceExcerptMap.get(request.excerptId) : undefined;
+		const sourceKind = receipt?.sourceKind ?? request.sourceKind;
+		const sourceId = receipt?.sourceId ?? request.sourceId;
+		if (!sourceKind || !sourceId) return;
+		const next: SourceReaderRequest = {
+			...request,
+			sourceKind,
+			sourceId,
+			displayName: request.displayName ?? receipt?.displayName,
+			excerptId: request.excerptId ?? receipt?.id,
+			opener: request.opener ?? sourceReaderRef.current?.opener ?? null,
+			requestId: ++sourceReaderRequestSerial.current,
+		};
+		setSourceReader(next);
+		void refreshLibraryAccess();
+		const entry = sourceReaderEntryRef.current;
+		if (entry) entry.panel.select(entry.id);
+	}, [sourceExcerptMap, refreshLibraryAccess]);
+
+	const openSourceSideQuestion = useCallback(async (args: OpenSideQuestionArgs) => {
+		const text = args.text.trim();
+		if (!text || !args.sourceKind || !args.sourceId || !args.versionHash) return false;
+		if (!(await checkFreshSourceTutorAccess({
+			sourceKind: args.sourceKind,
+			sourceId: args.sourceId,
+			versionHash: args.versionHash,
+		}))) return false;
+		const sourceMessageId = args.messageId ?? sideThread.currentSegmentId ?? undefined;
+		if (!sourceMessageId || !sideSegmentId(nativeMessages, sourceMessageId)) return false;
+		openSideThread({
+			anchor: args.anchor ? { kind: "element", element: args.anchor } : { kind: "composer" },
+			sourceMessageId,
+			passage: { text: text.slice(0, 4000), sourceMessageId,
+				source: { sourceKind: args.sourceKind, sourceId: args.sourceId, versionHash: args.versionHash } },
+		});
+		return true;
+	}, [checkFreshSourceTutorAccess, nativeMessages, openSideThread, sideThread.currentSegmentId]);
+
+	const returnToSourceStatement = useCallback(() => {
+		const reader = sourceReaderRef.current;
+		if (!reader) return;
+		const view = transcriptElementRef.current;
+		const panel = findSurfaceBoundary(surfaceTarget)?.rightPanel;
+		const panelEl = rightPanelRef.current;
+		const opener = reader.opener && reader.opener.isConnected ? reader.opener : null;
+		const fallback = view && reader.excerptId
+			? view.querySelector<HTMLElement>(`[data-source-reference="${reader.excerptId}"]`)
+			: null;
+		const target = opener ?? fallback;
+		const reveal = () => {
+			if (!target || !view || !view.contains(target)) return;
+			scrollSessionTarget(target, view, scrollContextRef.current);
+			target.classList.add("lh-source-highlight");
+			window.setTimeout(() => target.classList.remove("lh-source-highlight"), 2_000);
+			try { target.focus({ preventScroll: true }); } catch { /* non-focusable fallback */ }
+		};
+		if (panelEl?.hasAttribute("data-single-pane") && panel) {
+			panel.hide();
+			requestAnimationFrame(() => requestAnimationFrame(reveal));
+		} else {
+			reveal();
+		}
+	}, [surfaceTarget]);
+
+	const sourceReferencesContext = useMemo<SourceReferencesContextValue>(() => ({
+		chatId,
+		excerpts: sourceExcerptMap,
+		access: libraryAccess,
+		sessionContext: true,
+		openReader: openSourceReader,
+		openSideQuestion: openSourceSideQuestion,
+		askTutor: appendComposerPrompt,
+		currentSegmentId: sideThread.currentSegmentId ?? null,
+		refreshAccess: refreshLibraryAccess,
+	}), [chatId, sourceExcerptMap, libraryAccess, openSourceReader, openSourceSideQuestion, appendComposerPrompt, sideThread.currentSegmentId, refreshLibraryAccess]);
+
+	// The reader is an ephemeral right-panel entry: it never rewrites the saved
+	// side-question layout and disappears cleanly when the page boundary ends.
+	useLayoutEffect(() => {
+		if (!sourceReaderOpen) return;
+		const boundary = findSurfaceBoundary(surfaceTarget);
+		const panel = boundary?.rightPanel;
+		const slot = panel?.region.querySelector<HTMLElement>("[data-right-panel-mounts]");
+		if (!panel || !slot || !slot.isConnected) return;
+		const id = `source-reader-${++sourceReaderSerial.current}`;
+		const root = slot.ownerDocument.createElement("div");
+		root.tabIndex = -1;
+		root.dataset.rightPanelEntry = "";
+		root.className = "relative flex min-h-0 min-w-0 flex-1 flex-col outline-none";
+		slot.append(root);
+		sourceReaderEntryRef.current = { id, panel };
+		panel.add({
+			id,
+			title: sourceReaderRef.current?.displayName ? shortSourceName(sourceReaderRef.current.displayName) : "Document",
+			root,
+			opener: sourceReaderRef.current?.opener ?? null,
+			close: () => setSourceReader(null),
+		});
+		setSourceReaderRoot(root);
+		return () => {
+			if (sourceReaderEntryRef.current?.id === id) sourceReaderEntryRef.current = null;
+			panel.remove(id, !boundary.signal.aborted);
+			root.remove();
+			setSourceReaderRoot(null);
+		};
+	}, [sourceReaderOpen, surfaceTarget]);
+
+	useEffect(() => {
+		const entry = sourceReaderEntryRef.current;
+		if (!entry || !sourceReader) return;
+		entry.panel.update(entry.id, sourceReader.displayName ? shortSourceName(sourceReader.displayName) : "Document");
+		if (entry.panel.getSnapshot().active !== entry.id) entry.panel.select(entry.id);
+	}, [sourceReader]);
+
+	const handledInitialSourceRef = useRef<string | null>(null);
+	useEffect(() => {
+		if (!initialSourceId || handledInitialSourceRef.current === initialSourceId) return;
+		if (!isValidLibraryEntryId(initialSourceId)) return;
+		if (!findSurfaceBoundary(surfaceTarget)) return;
+		handledInitialSourceRef.current = initialSourceId;
+		openSourceReader({ sourceKind: "library_file", sourceId: initialSourceId });
+	}, [initialSourceId, surfaceTarget, openSourceReader]);
+
+	const readerSourceHasReceipts = sourceReader
+		? sourceExcerpts.some((item) => item.sourceKind === sourceReader.sourceKind && item.sourceId === sourceReader.sourceId)
+		: false;
+	const closeSourceReader = useCallback(() => setSourceReader(null), []);
+	const updateSourceReaderTitle = useCallback((displayName: string) => {
+		setSourceReader((previous) => previous && previous.displayName !== displayName ? { ...previous, displayName } : previous);
+	}, []);
+
 	useEffect(() => {
 		if (dictation.active) {
 			dictationWasActiveRef.current = true;
@@ -2826,6 +3018,7 @@ export function Chat({
 		>
 		<JobsContext.Provider value={jobs}>
 		<SavedDispatchReturnsContext.Provider value={dispatchReturns}>
+		<SourceReferencesContext.Provider value={sourceReferencesContext}>
 		<CitationActionsContext.Provider value={citationActions}>
 		{/* The session surface: the transcript column (header + scroller) and
 		    the plan-tree panel as full-height SIBLINGS — the panel spans top to
@@ -2961,7 +3154,7 @@ export function Chat({
 						<PhaseChip phase={phases.at(-1) ?? "probe"} />
 					)}
 					<FlashcardLink from="session" id={chatId} />
-					<SessionLibraryControl chatId={chatId} initialAccess={initialLibraryAccess} initialAmbiguousIds={initialAmbiguousLibraryIds} />
+					<SessionLibraryControl chatId={chatId} initialAccess={libraryAccess ?? initialLibraryAccess} initialAmbiguousIds={initialAmbiguousLibraryIds} onChange={changeLibraryAccess} />
 					<Hint label="Study Progress for this session" side="bottom">
 						<button
 							ref={memoryToggleRef}
@@ -3701,8 +3894,28 @@ export function Chat({
 					/>
 				</SideThreadPanel>
 			)} />
+			{sourceReader && sourceReaderRoot ? createPortal(
+				<DocumentReaderPanel
+					key={sourceReader.requestId ?? 0}
+					sourceKind={sourceReader.sourceKind}
+					sourceId={sourceReader.sourceId}
+					excerpt={sourceReader.excerptId ? sourceExcerptMap.get(sourceReader.excerptId) ?? null : null}
+					access={libraryAccess}
+					sessionContext
+					statementMessageId={sourceReader.messageId}
+					hasReadExcerpt={readerSourceHasReceipts}
+					onBackToStatement={sourceReader.excerptId || sourceReader.messageId ? returnToSourceStatement : undefined}
+					onAskTutor={appendComposerPrompt}
+					onAskSideQuestion={openSourceSideQuestion}
+					onClose={closeSourceReader}
+					onTitleChange={updateSourceReaderTitle}
+					refreshAccess={refreshLibraryAccess}
+				/>,
+				sourceReaderRoot,
+			) : null}
 		</div>
 		</CitationActionsContext.Provider>
+		</SourceReferencesContext.Provider>
 		</SavedDispatchReturnsContext.Provider>
 		</JobsContext.Provider>
 		</SessionMermaidContext.Provider>

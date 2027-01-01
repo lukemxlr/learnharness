@@ -24,6 +24,8 @@ import { extractDocumentFromBytes } from "./document-extract.ts";
 import type { MaterialCoverageEntry } from "../core/contracts/goals.ts";
 import type { MaterialBundleSource } from "./material-bundle.ts";
 import { inspectPdfBytes, MAX_INSPECT_PDF_PAGES, type InspectedPdfDocument } from "./pdf-page-inspector.ts";
+import { serializeSourceReference, type SourceExcerpt } from "../core/source-references.ts";
+import { buildSourceExcerpt, sha256Hex } from "./source-excerpts.ts";
 
 export interface OnDemandCoverageTracker {
 	onMaterialInspected: NonNullable<GoalMaterialToolHooks["onMaterialInspected"]>;
@@ -168,12 +170,13 @@ interface LoadedSource {
 	bytes: Uint8Array;
 	mimeType: AttachmentMimeType;
 	displayName: string;
+	versionHash: string;
 }
 
-function textResult(text: string, isError = false): AgentToolResult<{ ok: boolean }> {
+function textResult(text: string, isError = false, extraDetails?: Record<string, unknown>): AgentToolResult<{ ok: boolean } & Record<string, unknown>> {
 	return {
 		content: [{ type: "text", text } satisfies TextContent],
-		details: { ok: !isError },
+		details: { ok: !isError, ...(extraDetails ?? {}) },
 	};
 }
 
@@ -255,9 +258,23 @@ export function createGoalMaterialTools(
 			return out;
 		}
 
-		const result: LoadedSource = { source: src, bytes, mimeType, displayName };
+		const result: LoadedSource = { source: src, bytes, mimeType, displayName, versionHash: sha256Hex(bytes) };
 		loadedCache.set(src.sourceId, result);
 		return result;
+	}
+
+	function excerptFor(
+		loaded: LoadedSource,
+		fields: Pick<SourceExcerpt, "unit" | "page" | "charStart" | "charEnd" | "text" | "visual">,
+	): SourceExcerpt {
+		return buildSourceExcerpt({
+			sourceKind: loaded.source.sourceKind === "attachment" ? "attachment" : "library_file",
+			sourceId: loaded.source.sourceId,
+			displayName: loaded.source.displayName,
+			mimeType: loaded.mimeType,
+			versionHash: loaded.versionHash,
+			...fields,
+		});
 	}
 
 	async function getPdfTriage(loaded: LoadedSource, signal?: AbortSignal): Promise<InspectedPdfDocument> {
@@ -369,12 +386,13 @@ export function createGoalMaterialTools(
 						pagesRead: [1],
 						visualsInspected: 1,
 					});
+					const excerpt = excerptFor(loaded, { unit: "image", charStart: 0, charEnd: 0, text: "", visual: true });
 					return {
 						content: [
-							{ type: "text", text: `Image material: ${loaded.displayName}` } satisfies TextContent,
+							{ type: "text", text: `Image material: ${loaded.displayName}\nSource link: ${serializeSourceReference(excerpt.id)}` } satisfies TextContent,
 							{ type: "image", data: processed.data, mimeType: processed.mimeType } satisfies ImageContent,
 						],
-						details: { ok: true },
+						details: { ok: true, sourceExcerpts: [excerpt] },
 					};
 				}
 
@@ -527,6 +545,7 @@ export function createGoalMaterialTools(
 							);
 						}
 
+						const sourceExcerpts: SourceExcerpt[] = [];
 						for (const pg of selected) {
 							const info = mdByPage.get(pg);
 							const kind = info?.kind ?? "empty";
@@ -543,7 +562,17 @@ export function createGoalMaterialTools(
 								charBudget = Math.max(0, charBudget - body.length);
 								textCharsUsed += body.length;
 							}
-							textChunks.push(`--- Page ${pg} (${kind}) ---\n${body}`);
+							let sourceLine = "";
+							if (md.length > 0 && body.length > 0) {
+								const excerpt = excerptFor(loaded, { unit: "page", page: pg, charStart: 0, charEnd: body.length, text: body });
+								sourceExcerpts.push(excerpt);
+								sourceLine = `\nSource link: ${serializeSourceReference(excerpt.id)}`;
+							} else if (renderedImages.some((img) => img.page === pg)) {
+								const excerpt = excerptFor(loaded, { unit: "page", page: pg, charStart: 0, charEnd: 0, text: "", visual: true });
+								sourceExcerpts.push(excerpt);
+								sourceLine = `\nSource link: ${serializeSourceReference(excerpt.id)}`;
+							}
+							textChunks.push(`--- Page ${pg} (${kind}) ---\n${body}${sourceLine}`);
 						}
 
 						hooks.onMaterialInspected?.({
@@ -559,7 +588,7 @@ export function createGoalMaterialTools(
 							content.push({ type: "text", text: `[Rendered visual: ${loaded.displayName} — Page ${img.page}]` });
 							content.push({ type: "image", data: img.data, mimeType: img.mimeType });
 						}
-						return { content, details: { ok: true } };
+						return { content, details: { ok: true, ...(sourceExcerpts.length ? { sourceExcerpts } : {}) } };
 					} catch (err) {
 						return textResult(
 							`Could not read pages of "${loaded.displayName}": ${err instanceof Error ? err.message : String(err)}`,
@@ -602,7 +631,15 @@ export function createGoalMaterialTools(
 							offsetEnd: end,
 							totalChars: fullText.length,
 						});
-						return textResult(`${header}\n\n${slice || "(end of document)"}${footer}`);
+						const excerpt = slice.length > 0
+							? excerptFor(loaded, { unit: "text", charStart: offset, charEnd: end, text: slice })
+							: undefined;
+						const sourceLine = excerpt ? `\n\nSource link: ${serializeSourceReference(excerpt.id)}` : "";
+						return textResult(
+							`${header}\n\n${slice || "(end of document)"}${footer}${sourceLine}`,
+							false,
+							excerpt ? { sourceExcerpts: [excerpt] } : undefined,
+						);
 					} catch (err) {
 						return textResult(
 							`Could not read "${loaded.displayName}": ${err instanceof Error ? err.message : String(err)}`,

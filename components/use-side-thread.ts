@@ -5,12 +5,12 @@
  * subscribe to a still-running answer. No close-time commits or tutor notes. */
 import type { composerDraft } from "./composer-draft";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { randomUuid, serializeCitation, sideSegmentId, type LhMessage, type TextSelector, type SideChatMessage, type SideChatThread } from "@/src/core";
+import { randomUuid, serializeCitation, sideSegmentId, type SourceIdentity, type LhMessage, type TextSelector, type SideChatMessage, type SideChatThread } from "@/src/core";
 import { useServerEvent, useServerResync } from "./server-events";
 import type { FloatingFrame } from "./floating-window-geometry";
 
 export type SideThreadAnchor = { kind: "range"; range: Range } | { kind: "element"; element: HTMLElement } | { kind: "composer" };
-export interface SidePassage { imageSupported?: boolean | null; image?: string; text: string; sourceMessageId: string; selector?: Omit<TextSelector, "text"> }
+export interface SidePassage { source?: SourceIdentity; imageSupported?: boolean | null; image?: string; text: string; sourceMessageId: string; selector?: Omit<TextSelector, "text"> }
 export interface SideThreadOpenArgs {
 	anchor: SideThreadAnchor;
 	passage?: SidePassage;
@@ -104,7 +104,7 @@ async function readThreads(chatId: string, signal?: AbortSignal): Promise<SideTh
 	return payload;
 }
 
-export function useSideThread(chatId: string, messages: readonly LhMessage[], getWorking?: () => string, stored?: ReturnType<typeof composerDraft> | null, restoreHistory?: SideThreadRestoreHistory) {
+export function useSideThread(chatId: string, messages: readonly LhMessage[], getWorking?: () => string, stored?: ReturnType<typeof composerDraft> | null, restoreHistory?: SideThreadRestoreHistory, authorizeSource?: (source: SourceIdentity) => Promise<boolean>) {
 	const [state, setState] = useState<SideThreadState | null>(null);
 	const [threads, setThreads] = useState<SideChatThread[]>([]);
 	const stateRef = useRef(state);
@@ -134,7 +134,7 @@ export function useSideThread(chatId: string, messages: readonly LhMessage[], ge
 		serial.current++;
 		connection.current?.controller.abort(); connection.current = null;
 	}, []);
-	const uncertain = useRef<{ segmentId: string; text: string; quote?: string; image?: string; requestId: string } | null>(null);
+	const uncertain = useRef<{ segmentId: string; text: string; quote?: string; source?: SourceIdentity; image?: string; requestId: string } | null>(null);
 	const drafts = useRef(new Map<string, string>());
 	const [, syncExternalDraft] = useState(0);
 	const draftFor = useCallback((threadId: string) => drafts.current.get(threadId) ?? stored?.field("side", threadId).read() ?? "", [stored]);
@@ -310,22 +310,27 @@ export function useSideThread(chatId: string, messages: readonly LhMessage[], ge
 		const quote = passage ? serializeCitation({ version: 1, chatId, messageId: passage.sourceMessageId, text: passage.text,
 			...(passage.selector ?? { start: 0, end: passage.text.length, prefix: "", suffix: "" }) }) : undefined;
 		const previous = uncertain.current;
-		const requestId = previous?.segmentId === current.segmentId && previous.text === text && previous.quote === quote && previous.image === passage?.image
+		const requestId = previous?.segmentId === current.segmentId && previous.text === text && previous.quote === quote && previous.source === passage?.source && previous.image === passage?.image
 			? previous.requestId : `ask_${randomUuid().replaceAll("-", "")}`;
-		uncertain.current = { segmentId: current.segmentId, text, quote, image: passage?.image, requestId };
+		uncertain.current = { segmentId: current.segmentId, text, quote, source: passage?.source, image: passage?.image, requestId };
 		detach();
 		const controller = new AbortController(); const token = serial.current;
 		connection.current = { controller, token };
 		revision.current++;
 		dispatch({ type: "start", threadId: current.threadId });
 		try {
+			const source = retry ? current.messages.findLast((message) => message.role === "user")?.source : passage?.source;
+			if (source) {
+				if (!await authorizeSource?.(source)) throw new Error("The document changed or is no longer shared with this session.");
+				if (!currentConnection(token)) return false;
+			}
 			const existing = threadsRef.current.some((thread) => thread.id === current.threadId);
 			const working = current.segmentId === sideSegmentId(messagesRef.current) ? workingRef.current?.() : undefined;
 			const response = await fetch(`/api/chats/${chatId}/side-chats`, {
 				method: "POST", headers: { "Content-Type": "application/json" }, signal: controller.signal,
 				body: JSON.stringify({ ...(existing ? { threadId: current.threadId } : { anchor: {
 					messageId: current.segmentId, partId: `${current.segmentId}-t0`, blockIndex: 0, blockText: "This teaching segment and its question.",
-				} }), text, image: passage?.image, quotes: passage ? [passage.text] : [], ...(quote ? { quoteCitations: [quote] } : {}), requestId, ...(retry ? { retry: true, threadId: current.threadId } : {}), ...(working ? { working } : {}) }),
+				} }), text, source: passage?.source, image: passage?.image, quotes: passage ? [passage.text] : [], ...(quote ? { quoteCitations: [quote] } : {}), requestId, ...(retry ? { retry: true, threadId: current.threadId } : {}), ...(working ? { working } : {}) }),
 			});
 			if (!response.ok) { await consume(response, current.threadId, current.segmentId, token); return false; }
 			// Accepted and durable before streaming: the UI can clear its draft,
@@ -341,7 +346,7 @@ export function useSideThread(chatId: string, messages: readonly LhMessage[], ge
 			if (currentConnection(token)) dispatch({ type: "error", threadId: current.threadId, error: String((error as Error).message ?? error), question: text });
 			return false;
 		}
-	}, [chatId, cancelRestore, consume, currentConnection, detach, dispatch, refresh]);
+	}, [chatId, cancelRestore, consume, currentConnection, detach, dispatch, refresh, authorizeSource]);
 	const stop = useCallback(() => {
 		const current = stateRef.current;
 		if (current) void fetch(`/api/chats/${chatId}/side-chats/${current.threadId}/stop`, { method: "POST" }).catch(() => {});

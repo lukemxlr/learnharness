@@ -38,6 +38,7 @@ import {
 import { mdComponents } from "@/components/md-blocks";
 import { repairMathForDisplay, transformMathDelimiters } from "@/src/core";
 import { rehypeGluePunctuation } from "@/components/md-nobreak";
+import { rehypeSourceReferences } from "@/components/source-references";
 
 export type MessageProps = HTMLAttributes<HTMLDivElement> & {
   from: LhViewMessage["role"];
@@ -376,12 +377,22 @@ export const streamdownRemend = { htmlTags: false };
 // after sanitize/harden (its class survives) and before rehype-katex, which
 // Streamdown appends after the list.
 const [hardenPlugin, hardenOptions] = defaultRehypePlugins.harden as [unknown, Record<string, unknown>];
+const [sanitizePlugin, sanitizeOptions] = defaultRehypePlugins.sanitize as [unknown, { protocols?: Record<string, string[]> }];
+const sanitizeProtocols = sanitizeOptions.protocols ?? {};
 export const streamdownRehypePlugins = [
   ...Object.values({
     ...defaultRehypePlugins,
+    sanitize: [sanitizePlugin, {
+      ...sanitizeOptions,
+      protocols: {
+        ...sanitizeProtocols,
+        href: Array.from(new Set([...(sanitizeProtocols.href ?? []), "lh-source"])),
+      },
+    }],
     harden: [hardenPlugin, { ...hardenOptions, allowedImagePrefixes: [] }],
   }),
   rehypeGluePunctuation,
+  rehypeSourceReferences,
 ] as NonNullable<StreamdownProps["rehypePlugins"]>;
 
 export const MessageResponse = memo(

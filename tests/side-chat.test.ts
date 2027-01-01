@@ -409,6 +409,38 @@ function setup(opts: { tokensPerSecond?: number } = {}) {
 }
 
 describe("side chat service", () => {
+	it("checks the current document on send and rechecks the saved source on retry", async () => {
+		const { service, chatId, anchor, answer, contexts } = setup();
+		const { uploadToLibrary, createLibraryFolder, moveOrRenameLibraryEntry } = await import("../src/server/library.ts");
+		const { sha256Hex } = await import("../src/server/source-excerpts.ts");
+		const folder = await createLibraryFolder({ name: "Allowed", dataDir: TMP_DATA });
+		const bytes = Buffer.from("source passage");
+		const { added } = await uploadToLibrary({ parentId: folder.id, files: [{ relativePath: "notes.txt", bytes }], dataDir: TMP_DATA });
+		const source = { sourceKind: "library_file", sourceId: added[0]!.id, versionHash: sha256Hex(bytes) };
+		const body = { anchor, text: "why?", quotes: ["source passage"], source };
+		const input = parseSideAskInput(body);
+		assert.deepEqual(input.source, source);
+		assert.throws(() => parseSideAskInput({ ...body, source: { ...source, versionHash: "" } }), SideChatInputError);
+		assert.equal((await service.ask(chatId, input)).status, 403);
+		chatStore.saveSettings(chatId, { libraryAccess: { mode: "selected", allowedIds: [folder.id] } });
+		assert.equal((await service.ask(chatId, { ...input, source: { ...input.source!, versionHash: "0".repeat(64) } })).status, 403);
+		answer(fauxAssistantMessage("", { stopReason: "error", errorMessage: "upstream 500" }));
+		await readAll(await service.ask(chatId, input));
+		const thread = chatStore.getChat(chatId)!.sideChats![0]!;
+		assert.deepEqual(thread.messages[0]!.source, source);
+		const retry = parseSideAskInput({ threadId: thread.id, retry: true });
+		chatStore.saveSettings(chatId, { libraryAccess: { mode: "off", allowedIds: [] } });
+		assert.equal((await service.ask(chatId, retry)).status, 403);
+		chatStore.saveSettings(chatId, { libraryAccess: { mode: "selected", allowedIds: [folder.id] } });
+		assert.equal(service.snapshot(chatId).length, 1);
+		await moveOrRenameLibraryEntry(source.sourceId, { parentId: null, dataDir: TMP_DATA });
+		assert.deepEqual(service.snapshot(chatId), []);
+		assert.equal((await service.ask(chatId, parseSideAskInput({ threadId: thread.id, text: "follow up" }))).status, 403);
+		assert.equal((await service.ask(chatId, retry)).status, 403);
+		assert.equal((await service.ask(chatId, input)).status, 403);
+		assert.equal(contexts.length, 1);
+	});
+
 	it("answers a first question: NDJSON wire, saved thread, usage, events, untouched messages", async () => {
 		const { service, chatId, anchor, answer, contexts } = setup();
 		const events: string[] = [];

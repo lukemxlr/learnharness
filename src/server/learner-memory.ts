@@ -10,6 +10,7 @@
  * - Spoiler-safe right-hand Session Side Panel view & silent-diagnostic Tutor Brief.
  */
 
+import { canSendSideThread } from "./side-source-access.ts";
 import { createHash, randomUUID } from "node:crypto";
 import type { ChatRecord } from "../core/contracts/chat.ts";
 import { isGoalTopicTeachingChat } from "../core/contracts/goals.ts";
@@ -507,7 +508,8 @@ function nativeAnswer(details: Partial<QuestionAnswerData>) {
 function extractReevalOriginalContext(entry: EvidenceEntry) {
 	const chat = entry.chatId && stores.chatStore.getChat(entry.chatId);
 	if (!chat || !entry.toolCallId) return null;
-	const sideHints = (start: number, end: number) => sideMessagesDuring(chat, start, end)
+	const shared = { ...chat, sideChats: chat.sideChats?.filter(thread => canSendSideThread(thread, chat)) };
+	const sideHints = (start: number, end: number) => sideMessagesDuring(shared, start, end)
 		.filter(side => side.role === "assistant" && side.text?.trim())
 		.map(side => side.text.slice(0, 400));
 	const isConclusion = entry.dedupeKey === `chat:${chat.id}:conclude:${entry.toolCallId}`;

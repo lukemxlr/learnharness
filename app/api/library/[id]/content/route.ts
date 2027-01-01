@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { libraryFileResponseHeaders, readLibraryDocumentExtracted, resolveLibraryEntryById } from "@/src/server";
 
@@ -23,5 +24,8 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
 	if (query.get("download") === "1") {
 		headers.set("Content-Disposition", (headers.get("Content-Disposition") ?? "attachment").replace(/^inline/, "attachment"));
 	}
-	return new Response(new Uint8Array(fs.readFileSync(/* turbopackIgnore: true */ resolved.absPath)), { headers });
+	const bytes = fs.readFileSync(/* turbopackIgnore: true */ resolved.absPath);
+	const version = query.get("version");
+	if (version !== null && version !== createHash("sha256").update(bytes).digest("hex")) return new Response(null, { status: 409, headers });
+	return new Response(new Uint8Array(bytes), { headers });
 }

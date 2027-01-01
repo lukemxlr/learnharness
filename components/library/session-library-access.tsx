@@ -6,12 +6,14 @@ import { Button } from "@/components/ui/button";
 import { DEFAULT_SESSION_LIBRARY_ACCESS, type LibraryRef, type SessionLibraryAccess } from "@/src/core";
 import { LibraryDialog, LibraryPicker, libraryRequest } from "./library-picker";
 
-export function SessionLibraryControl({ chatId, initialAccess = DEFAULT_SESSION_LIBRARY_ACCESS, initialAmbiguousIds = [] }: {
+export function SessionLibraryControl({ chatId, initialAccess = DEFAULT_SESSION_LIBRARY_ACCESS, initialAmbiguousIds = [], onChange }: {
 	chatId: string;
 	initialAccess?: SessionLibraryAccess;
 	initialAmbiguousIds?: string[];
+	onChange?: (access: SessionLibraryAccess) => void;
 }) {
 	const [access, setAccess] = useState(initialAccess);
+	useEffect(() => { setAccess(initialAccess); }, [initialAccess]);
 	const [ambiguousIds, setAmbiguousIds] = useState(initialAmbiguousIds);
 	const [open, setOpen] = useState(false);
 	const [ready, setReady] = useState(false);
@@ -27,6 +29,7 @@ export function SessionLibraryControl({ chatId, initialAccess = DEFAULT_SESSION_
 				method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ libraryAccess: next }),
 			});
 			setAccess(result.libraryAccess);
+			onChange?.(result.libraryAccess);
 			// An explicit save is the conscious decision: paused legacy grants are
 			// either re-selected above or stay unselected like any other file.
 			setAmbiguousIds([]);

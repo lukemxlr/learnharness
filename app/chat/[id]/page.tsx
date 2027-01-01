@@ -15,9 +15,9 @@ export default async function ChatPage({
 	searchParams,
 }: {
 	params: Promise<{ id: string }>;
-	searchParams: Promise<{ prompt?: string }>;
+	searchParams: Promise<{ prompt?: string; source?: string }>;
 }) {
-	const [{ id }, { prompt }] = await Promise.all([params, searchParams]);
+	const [{ id }, { prompt, source }] = await Promise.all([params, searchParams]);
 	const auth = await requirePageAuth(`/chat/${encodeURIComponent(id)}`);
 	// Partition tab storage by profile and login without exposing the cookie or data path.
 	const session = auth.authenticated ? (await cookies()).get(USER_AUTH_COOKIE_NAME)?.value : null;
@@ -61,6 +61,7 @@ export default async function ChatPage({
 			practiceConfig={chat.settings?.practice}
 			initialLibraryAccess={effectiveLibraryAccess}
 			initialAmbiguousLibraryIds={ambiguousLibraryIds}
+			initialSourceId={typeof source === "string" ? source : undefined}
 			initialError={turnFailure(chat.id)}
 			initialConfigured={slotsConfigured(record?.models)}
 			initialPrompt={prompt}
