@@ -4,9 +4,87 @@
 
 import type { MasteryStatus } from "./learner.ts";
 import type { LibraryRef } from "./library.ts";
+import type { ExplanationDepth, HintStyle, PersonalProfileGoal } from "../learner/personal-profile.ts";
 
 export type GoalKind = "exam" | "learning_goal";
 export type GoalStatus = "active" | "completed" | "archived";
+export type GoalLinkKind = "session" | "exercise" | "card";
+
+export const GOAL_PROFILE_FIELD_KEYS = [
+	"subjectId",
+	"subjectName",
+	"strengths",
+	"difficulties",
+	"targetGrade",
+	"instructions",
+	"explanationDepth",
+	"hintStyle",
+	"dailyGoalMinutes",
+	"freeformNotes",
+	"learningGoals",
+] as const;
+export type GoalProfileFieldKey = (typeof GOAL_PROFILE_FIELD_KEYS)[number];
+
+/** Explicitly confirmed, editable snapshot copied once from the personal profile into a goal. */
+export interface GoalAdoptedProfileFields {
+	subjectId?: string;
+	subjectName?: string;
+	strengths?: string;
+	difficulties?: string;
+	targetGrade?: string;
+	instructions?: string;
+	explanationDepth?: ExplanationDepth;
+	hintStyle?: HintStyle;
+	dailyGoalMinutes?: number;
+	freeformNotes?: string;
+	learningGoals?: PersonalProfileGoal[];
+}
+
+export interface GoalAdoptedProfile {
+	confirmedAt: string;
+	fields: GoalAdoptedProfileFields;
+}
+
+export interface GoalLinkSessionItem {
+	id: string;
+	title: string;
+	kind: "teach" | "practice";
+	updatedAt: string;
+	primaryGoalId?: string;
+	linked: boolean;
+}
+
+export interface GoalLinkExerciseItem {
+	id: string;
+	title: string;
+	subject: string;
+	status: string;
+	createdAt: string;
+	primaryGoalId?: string;
+	linked: boolean;
+}
+
+export interface GoalLinkCardItem {
+	id: string;
+	question: string;
+	answer: string;
+	deckNames: string[];
+	linked: boolean;
+}
+
+export interface GoalLinkedContent {
+	goalId: string;
+	linked: {
+		sessions: GoalLinkSessionItem[];
+		exercises: GoalLinkExerciseItem[];
+		cards: GoalLinkCardItem[];
+	};
+	available: {
+		sessions: GoalLinkSessionItem[];
+		exercises: GoalLinkExerciseItem[];
+		cards: GoalLinkCardItem[];
+	};
+}
 
 export type MaterialCoverageStatus =
 	| "full"
@@ -193,6 +271,10 @@ export interface LearningGoal {
 	advisoryPivots: AdvisoryPivot[];
 	linkedSessionIds: string[];
 	linkedExamSimIds: string[];
+	/** Existing flashcard proposition IDs linked by reference; optional for legacy goals. */
+	linkedCardIds?: string[];
+	/** One-time snapshot of explicitly confirmed, user-edited profile fields (optional for legacy goals). */
+	adoptedProfile?: GoalAdoptedProfile;
 	createdAt: string;
 	updatedAt: string;
 }

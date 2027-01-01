@@ -61,6 +61,7 @@ import {
 	type ChatRecordWithModifiedAt,
 } from "../core/contracts/migration.ts";
 import { sanitizeUserSettings } from "../core/settings.ts";
+import { parseGoalAdoptedProfileSnapshot } from "../core/goals/creation.ts";
 import {
 	emptySourceOrganization,
 	parseSourceOrganization,
@@ -858,6 +859,19 @@ function validateGoalJsonColumns(db: DatabaseSync, dbPath: string): void {
 		}
 		for (const key of ["linkedSessionIds", "linkedExamSimIds"]) {
 			storedStringArrayField(payload, key, dbPath, location);
+		}
+		if (payload.linkedCardIds !== undefined) {
+			const cardIds = storedStringArrayField(payload, "linkedCardIds", dbPath, location);
+			if (cardIds.some((cardId) => cardId.trim().length === 0)) {
+				stagedSemanticFailure(dbPath, `${location}.linkedCardIds`, "card IDs must not be empty");
+			}
+		}
+		if (payload.adoptedProfile !== undefined) {
+			const profile = storedObjectField(payload, "adoptedProfile", dbPath, location);
+			const parsedProfile = parseGoalAdoptedProfileSnapshot(profile);
+			if (!parsedProfile.ok) {
+				stagedSemanticFailure(dbPath, `${location}.adoptedProfile`, parsedProfile.error);
+			}
 		}
 		const scope = storedObjectField(payload, "scopeContract", dbPath, location);
 		const scopeLocation = `${location}.scopeContract`;

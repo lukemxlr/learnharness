@@ -108,7 +108,10 @@ const MAX_PER_TASK_PDF_PAGES = 8;
 
 export function listExamSimulations(goalId?: string): MockExamSimulationSummary[] {
 	const all = stores.examSimStore.listSimulations();
-	return goalId ? all.filter((s) => s.goalId === goalId) : all;
+	if (!goalId) return all;
+	const goal = stores.goalsStore.getGoal(goalId);
+	const linked = new Set(goal?.linkedExamSimIds ?? []);
+	return all.filter((s) => s.goalId === goalId || linked.has(s.id));
 }
 
 function enrichClientSimulation(sim: MockExamSimulation): MockExamSimulation {
@@ -2506,22 +2509,36 @@ export async function launchExamFollowUpSession(
 	};
 }
 
-export function deleteExamSimulation(id: string): boolean {
+export function deleteExamSimulation(id: string, context?: string | { goalId?: string }): boolean {
+	const contextGoalId = typeof context === "string" ? context : context?.goalId;
 	const existing = stores.examSimStore.getSimulation(id);
+	if (!existing) return false;
+	// A secondary goal link must never delete an exercise whose primary goal is elsewhere.
+	if (contextGoalId && existing.goalId !== contextGoalId) return false;
 	const deleted = stores.examSimStore.deleteSimulation(id);
 	if (deleted) {
 		removeExamSimFromActivityIndexNow(id);
-		if (existing?.goalId) {
-			const goal = stores.goalsStore.getGoal(existing.goalId);
-			if (goal && goal.linkedExamSimIds.includes(id)) {
-				stores.goalsStore.saveGoal({
-					...goal,
-					linkedExamSimIds: goal.linkedExamSimIds.filter((sid) => sid !== id),
-					updatedAt: new Date().toISOString(),
-				});
-				emit("goals-changed", { goalId: existing.goalId });
-			}
+		// D01: one exercise can be linked into several goals; deleting the original
+		// prunes every stale reference, not only the primary goal's link.
+		const nowIso = new Date().toISOString();
+		let goalsDirty = false;
+		for (const goal of stores.goalsStore.listGoals()) {
+			if (!(goal.linkedExamSimIds ?? []).includes(id)) continue;
+			stores.goalsStore.saveGoal({
+				...goal,
+				linkedExamSimIds: goal.linkedExamSimIds.filter((sid) => sid !== id),
+				updatedAt: nowIso,
+			});
+			goalsDirty = true;
 		}
+		if (existing?.goalId) {
+			const primary = stores.goalsStore.getGoal(existing.goalId);
+			if (primary && primary.updatedAt !== nowIso) {
+				stores.goalsStore.saveGoal({ ...primary, updatedAt: nowIso });
+			}
+			goalsDirty = true;
+		}
+		if (goalsDirty) emit("goals-changed", existing?.goalId ? { goalId: existing.goalId } : {});
 		emit("exam-sim-changed", { simId: id, ...(existing?.goalId ? { goalId: existing.goalId } : {}) });
 	}
 	return deleted;

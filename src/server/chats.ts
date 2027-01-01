@@ -223,10 +223,10 @@ function finishChatRecordDeletion(chatId: string): number {
 		const nowIso = new Date().toISOString();
 		let goalsDirty = false;
 		for (const goal of stores.goalsStore.listGoals()) {
-			if (!goal.linkedSessionIds.includes(chatId)) continue;
+			if (!(goal.linkedSessionIds ?? []).includes(chatId)) continue;
 			stores.goalsStore.saveGoal({
 				...goal,
-				linkedSessionIds: goal.linkedSessionIds.filter((id) => id !== chatId),
+				linkedSessionIds: (goal.linkedSessionIds ?? []).filter((id) => id !== chatId),
 				updatedAt: nowIso,
 			});
 			goalsDirty = true;

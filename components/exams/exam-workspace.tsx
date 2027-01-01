@@ -54,13 +54,16 @@ import { needsReview, recommendedActionForTopic, RoadmapStructure, type TopicLau
 import { NodeInspector } from "./node-inspector";
 import { ReadinessPanel } from "./readiness-panel";
 import { ScopeArchitectPanel } from "./scope-architect-panel";
+import { GoalContentLinks } from "./goal-content-links";
+import { GoalAdoptedProfilePanel } from "./goal-adopted-profile";
+import { PracticeExamActions } from "./practice-exam-actions";
 import { ExamMaterialPicker } from "@/components/library/exam-material-picker";
 import { FeatureHint } from "@/components/onboarding/onboarding-guide";
 import type { LibraryRef } from "@/src/core";
 import type { AttachmentRef } from "@/src/core";
 import { cn } from "@/lib/utils";
 
-type WorkspaceTab = "plan" | "preparation" | "setup" | "sessions" | "practice-exams";
+type WorkspaceTab = "plan" | "preparation" | "setup" | "sessions" | "practice-exams" | "content";
 
 export function ExamWorkspace({
 	initialData,
@@ -114,7 +117,6 @@ export function ExamWorkspace({
 	const [newTopicModuleId, setNewTopicModuleId] = useState<string>(initialData.goal.modules[0]?.id ?? "");
 	const [goalMenuOpen, setGoalMenuOpen] = useState(false);
 	const [confirmGoalAction, setConfirmGoalAction] = useState<"archive" | "delete" | null>(null);
-	const [confirmDeleteSimId, setConfirmDeleteSimId] = useState<string | null>(null);
 	const [mutatingGoal, setMutatingGoal] = useState(false);
 
 	const planRoot = useRef<HTMLDivElement>(null);
@@ -210,13 +212,13 @@ export function ExamWorkspace({
 		};
 	}, [goalMenuOpen]);
 
-	// Honor deep links (?tab=practice-exams | ?tab=preparation | ?tab=setup | ?tab=sessions | legacy ?tab=mock-exams)
+	// Honor deep links (?tab=practice-exams | ?tab=preparation | ?tab=setup | ?tab=sessions | ?tab=content | legacy ?tab=mock-exams)
 	useEffect(() => {
 		if (typeof window === "undefined") return;
 		const params = new URLSearchParams(window.location.search);
 		const rawTab = params.get("tab");
 		if (rawTab === "mock-exams" || rawTab === "practice-exams") setTab("practice-exams");
-		else if (rawTab === "plan" || rawTab === "preparation" || rawTab === "setup" || rawTab === "sessions") {
+		else if (rawTab === "plan" || rawTab === "preparation" || rawTab === "setup" || rawTab === "sessions" || rawTab === "content") {
 			setTab(rawTab);
 			if (rawTab === "setup") setCoachOpened(true);
 		}
@@ -522,17 +524,46 @@ export function ExamWorkspace({
 		setBanner(null);
 		setBannerRetry(null);
 		try {
-			const res = await fetch(`/api/exams/simulations/${encodeURIComponent(simId)}`, { method: "DELETE" });
+			const res = await fetch(
+				`/api/exams/simulations/${encodeURIComponent(simId)}?goalId=${encodeURIComponent(data.goal.id)}`,
+				{ method: "DELETE" },
+			);
 			if (!res.ok) {
 				setBanner("Could not delete practice exam.");
 				setBannerRetry(() => () => void handleDeleteSimulation(simId));
 				return;
 			}
 			setSimulations((prev) => prev.filter((s) => s.id !== simId));
-			setConfirmDeleteSimId(null);
 		} catch {
 			setBanner("Network error while deleting practice exam. Please try again.");
 			setBannerRetry(() => () => void handleDeleteSimulation(simId));
+		}
+	}
+
+	async function handleUnlinkSimulation(simId: string) {
+		setBanner(null);
+		setBannerRetry(null);
+		try {
+			const res = await fetch(
+				`/api/goals/${encodeURIComponent(data.goal.id)}/links?kind=exercise&id=${encodeURIComponent(simId)}`,
+				{ method: "DELETE" },
+			);
+			if (!res.ok) {
+				setBanner("Could not unlink practice exam.");
+				setBannerRetry(() => () => void handleUnlinkSimulation(simId));
+				return;
+			}
+			setSimulations((prev) => prev.filter((s) => s.id !== simId));
+			setData((prev) => ({
+				...prev,
+				goal: {
+					...prev.goal,
+					linkedExamSimIds: (prev.goal.linkedExamSimIds ?? []).filter((id) => id !== simId),
+				},
+			}));
+		} catch {
+			setBanner("Network error while unlinking practice exam. Please try again.");
+			setBannerRetry(() => () => void handleUnlinkSimulation(simId));
 		}
 	}
 
@@ -665,6 +696,7 @@ export function ExamWorkspace({
 					{ id: "setup" as const, label: "Study Plan Coach" },
 					{ id: "sessions" as const, label: `Sessions (${sessions.length})` },
 					{ id: "practice-exams" as const, label: `Practice Exams (${simulations.length})` },
+					{ id: "content" as const, label: "Linked content" },
 				];
 				return (
 					<div
@@ -811,6 +843,14 @@ export function ExamWorkspace({
 									</Button>
 								</div>
 							</div>
+						)}
+
+						{data.goal.adoptedProfile && (
+							<GoalAdoptedProfilePanel
+								goalId={data.goal.id}
+								profile={data.goal.adoptedProfile}
+								onSaved={(updated) => setData(updated)}
+							/>
 						)}
 
 						{/* TAB 1: HYBRID STUDY PLAN */}
@@ -1063,6 +1103,11 @@ export function ExamWorkspace({
 							</div>
 						)}
 
+						{/* TAB 6: LINKED CONTENT (D01) */}
+						{tab === "content" && (
+							<GoalContentLinks goalId={data.goal.id} onChanged={() => void refresh()} />
+						)}
+
 						{/* TAB 5: PRACTICE EXAMS */}
 						{tab === "practice-exams" && (
 							<div className="space-y-5">
@@ -1161,37 +1206,12 @@ export function ExamWorkspace({
 															{sim.status === "graded" ? "View Results" : "Resume"}
 														</Link>
 													</Button>
-													{confirmDeleteSimId === sim.id ? (
-														<span className="inline-flex items-center gap-1">
-															<Button
-																type="button"
-																size="sm"
-																variant="destructive"
-																onClick={() => void handleDeleteSimulation(sim.id)}
-																className="min-h-9 [@media(pointer:coarse)]:min-h-11 px-2.5 text-xs"
-															>
-																Delete
-															</Button>
-															<Button
-																type="button"
-																size="sm"
-																variant="outline"
-																onClick={() => setConfirmDeleteSimId(null)}
-																className="min-h-9 [@media(pointer:coarse)]:min-h-11 px-2.5 text-xs"
-															>
-																Cancel
-															</Button>
-														</span>
-													) : (
-														<button
-															type="button"
-															aria-label={`Delete ${sim.title}`}
-															onClick={() => setConfirmDeleteSimId(sim.id)}
-															className="flex size-9 [@media(pointer:coarse)]:size-11 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-destructive"
-														>
-															<Trash2Icon className="size-3.5" />
-														</button>
-													)}
+													<PracticeExamActions
+														sim={sim}
+														goalId={data.goal.id}
+														onDelete={(id) => void handleDeleteSimulation(id)}
+														onUnlink={(id) => void handleUnlinkSimulation(id)}
+													/>
 												</div>
 											</div>
 										))}
