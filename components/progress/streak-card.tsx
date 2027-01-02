@@ -19,6 +19,7 @@ const INPUT_CLASS =
 export function StreakCard({ initial }: { initial?: StudyStreakOverview }) {
 	const [overview, setOverview] = useState<StudyStreakOverview | undefined>(initial);
 	const [editing, setEditing] = useState(false);
+	const [showAllActivityMilestones, setShowAllActivityMilestones] = useState(false);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState("");
 	const [savedNotice, setSavedNotice] = useState("");
@@ -130,7 +131,33 @@ export function StreakCard({ initial }: { initial?: StudyStreakOverview }) {
 
 	const { streak, state, milestones } = overview;
 	const { rules } = state;
-	const activityMilestones = milestones.filter((m) => m.isActivityOnly).slice(0, 4);
+	const allActivityMilestones = milestones.filter((m) => m.isActivityOnly);
+	const featuredActivityMilestones = (() => {
+		const picked: typeof allActivityMilestones = [];
+		const seen = new Set<string>();
+		const add = (m?: (typeof allActivityMilestones)[number]) => {
+			if (!m || seen.has(m.id)) return;
+			seen.add(m.id);
+			picked.push(m);
+		};
+		// Pick across all activity milestone types (streak, active days incl. 100d, total hours, subject hours incl. 50h, custom)
+		const pickNextOrLast = (metric: string) => {
+			const group = allActivityMilestones.filter((m) => !m.isCustom && m.metric === metric);
+			return group.find((m) => !m.achieved) ?? group.at(-1);
+		};
+		add(pickNextOrLast("streak_days"));
+		add(pickNextOrLast("active_days"));
+		add(allActivityMilestones.find((m) => m.id === "active_days:100"));
+		add(pickNextOrLast("total_hours"));
+		for (const m of allActivityMilestones.filter((x) => !x.isCustom && x.metric === "subject_hours")) {
+			add(m);
+		}
+		for (const m of allActivityMilestones.filter((x) => x.isCustom)) {
+			add(m);
+		}
+		return picked;
+	})();
+	const activityMilestones = showAllActivityMilestones ? allActivityMilestones : featuredActivityMilestones;
 
 	const ruleChips: string[] = [
 		`Min ${rules.minMinutesPerDay} min/day`,
@@ -374,16 +401,36 @@ export function StreakCard({ initial }: { initial?: StudyStreakOverview }) {
 			)}
 
 			{activityMilestones.length > 0 && (
-				<div className="space-y-2 border-t border-border/60 pt-3">
-					<div className="flex items-center justify-between gap-2">
+				<div data-testid="activity-milestones-section" className="space-y-2 border-t border-border/60 pt-3">
+					<div className="flex flex-wrap items-center justify-between gap-2">
 						<p className="text-xs font-medium text-foreground">Activity milestones</p>
-						<span className="text-[11px] text-muted-foreground">
-							Time & regularity only · separate from mastery
-						</span>
+						<div className="flex items-center gap-2">
+							<span className="text-[11px] text-muted-foreground">
+								Time & regularity only · separate from mastery
+							</span>
+							{allActivityMilestones.length > featuredActivityMilestones.length && (
+								<Button
+									type="button"
+									variant="ghost"
+									size="xs"
+									data-testid="activity-milestones-toggle-all"
+									onClick={() => setShowAllActivityMilestones((v) => !v)}
+									className="min-h-11 text-xs"
+								>
+									{showAllActivityMilestones
+										? "Show highlights"
+										: `Show all (${allActivityMilestones.length})`}
+								</Button>
+							)}
+						</div>
 					</div>
 					<div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
 						{activityMilestones.map((m) => (
-							<div key={m.id} className="rounded-lg border border-border/70 bg-background/60 px-3 py-2 text-xs">
+							<div
+								key={m.id}
+								data-testid={`activity-milestone-${m.id}`}
+								className="rounded-lg border border-border/70 bg-background/60 px-3 py-2 text-xs"
+							>
 								<div className="flex items-center justify-between gap-2">
 									<span className="font-medium text-foreground">{m.title}</span>
 									<span className="text-muted-foreground">

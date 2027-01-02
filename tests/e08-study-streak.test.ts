@@ -307,4 +307,122 @@ describe("E08 server persistence, anti-duplicate congratulations across vacation
 			"Dismissed celebration must survive V2 backup merge without firing again",
 		);
 	});
+
+	it("guards against prototype keys, computes exact non-overlapping/midnight/non-future subject hours, enforces minMinutes with requireDailyGoal, prevents un-dismissed re-celebration on drop/restore, preserves all custom milestones on V2 merge, and validates strictly", async () => {
+		const today = core.toDateKey(new Date());
+
+		// Finding 1 (P1): dismiss_celebration with inherited Object.prototype key ("constructor") must reject and never corrupt V2 backup
+		assert.throws(
+			() => server.mutateStudyStreak({ action: "dismiss_celebration", milestoneId: "constructor" }),
+			"Inherited prototype property 'constructor' must be rejected by dismiss_celebration",
+		);
+		const safeBackup = await server.createBackupSnapshotV2Async({ dataDir, reason: "manual", includeLibrary: false });
+		const dryRun = await server.restoreBackupSnapshotV2Async({ id: safeBackup.id, dataDir, mode: "merge", dryRun: true });
+		assert.equal(dryRun.dryRun, true);
+
+		// Finding 2 (P1):
+		// 2a: Two identical timed external Physics entries (11:00–11:30) -> 30 subject minutes (not 60)
+		server.addDailyGoalExternalEntry({ date: today, startTime: "11:00", minutes: 30, subject: "Physics", activity: "Sheet A" });
+		server.addDailyGoalExternalEntry({ date: today, startTime: "11:00", minutes: 30, subject: "Physics", activity: "Sheet B" });
+		// 2b: Mathematics timer crossing midnight (23:30 yesterday -> 00:30 today) -> 60 subject minutes (not 30)
+		const yesterday = core.addDailyGoalDays(today, -1);
+		const startMidnight = new Date(`${yesterday}T23:30:00`);
+		const endMidnight = new Date(startMidnight.getTime() + 60 * 60_000);
+		server.startDailyGoalTimer({ subject: "Mathematics", activity: "Late study" }, startMidnight);
+		server.stopDailyGoalTimer(endMidnight);
+		// 2c: 600 external minutes dated in 2030 must NOT count today or trigger a 10h milestone
+		server.addDailyGoalExternalEntry({ date: "2030-05-01", minutes: 600, subject: "Chemistry", activity: "Future plan" });
+
+		const metricsView = server.getStudyStreakOverview();
+		assert.equal(metricsView.metrics.subjectMinutes["Physics"], 30, "Overlapping timed external entries must not double-count subject minutes");
+		assert.equal(metricsView.metrics.subjectMinutes["Mathematics"], 60, "Midnight-crossing timer must count full 60 minutes across both days");
+		assert.equal(metricsView.metrics.subjectMinutes["Chemistry"] ?? 0, 0, "Future-dated 2030 entries must not count today");
+		assert.equal(
+			metricsView.pendingCelebrations.some((c) => c.milestoneId === "subject_hours:chemistry:10"),
+			false,
+			"Future-dated 2030 entries must not trigger a 10h congratulation today",
+		);
+
+		// Finding 3 (P2): requireDailyGoal=true must STILL enforce minMinutesPerDay
+		const streakBoth = core.computeStudyStreak({
+			days: [
+				{ date: "2027-01-01", totalMinutes: 10, internalMinutes: 10, externalMinutes: 0, goalMinutes: 10, goalReached: true, practiceSolved: 0, flashcardReviews: 0 },
+			],
+			rules: {
+				...core.createDefaultStudyStreakRules(),
+				minMinutesPerDay: 30,
+				requireDailyGoal: true,
+			},
+			studyModes: core.createDefaultStudyModesState("2027-01-01T00:00:00.000Z"),
+			today: "2027-01-01",
+		});
+		assert.equal(streakBoth.currentStreak, 0, "10 min meeting a 10-min goal must not qualify when minMinutesPerDay is 30");
+
+		// Finding 4 (P2): Un-dismissed celebration that drops below threshold on delete/edit must NOT re-appear on re-add
+		resetAll();
+		const m1h = server.mutateStudyStreak({
+			action: "add_custom_milestone",
+			title: "1 hour Biology",
+			category: "subject_knowledge",
+			metric: "subject_hours",
+			target: 1,
+			subject: "Biology",
+		});
+		const bioId = m1h.milestones.find((m) => m.title === "1 hour Biology")!.id;
+		const addedBio = server.addDailyGoalExternalEntry({ date: today, minutes: 60, subject: "Biology", activity: "Reading" });
+		const bioEntry = addedBio.entries.find((e) => e.kind === "external" && e.subject === "Biology")!;
+		// Banner visible once (not dismissed)
+		assert.equal(server.getStudyStreakOverview().pendingCelebrations.some((c) => c.milestoneId === bioId), true);
+		// Delete entry -> drops below 1h -> disappears
+		server.deleteDailyGoalEntry(bioEntry.id);
+		assert.equal(server.getStudyStreakOverview().pendingCelebrations.some((c) => c.milestoneId === bioId), false);
+		// Re-add entry -> must NOT re-appear as a duplicate congratulation
+		server.addDailyGoalExternalEntry({ date: today, minutes: 60, subject: "Biology", activity: "Re-added" });
+		assert.equal(
+			server.getStudyStreakOverview().pendingCelebrations.some((c) => c.milestoneId === bioId),
+			false,
+			"Un-dismissed celebration that disappeared on edit must never re-appear as a duplicate",
+		);
+
+		// Finding 5 (P2): V2 merge of 30 local + 1 incoming custom milestones must preserve ALL 31 without silent drop
+		const baseState = core.createDefaultStudyStreakState("2027-01-01T10:00:00.000Z");
+		const local30 = Array.from({ length: 30 }, (_, i) => ({
+			id: `cm_local_${i}`,
+			title: `Local goal ${i + 1}`,
+			category: "endurance" as const,
+			metric: "active_days" as const,
+			target: i + 1,
+			createdAt: "2027-01-01T10:00:00.000Z",
+		}));
+		const merged31 = core.mergeStudyStreakStates(
+			{ ...baseState, customMilestones: local30 },
+			{
+				...baseState,
+				updatedAt: "2027-01-02T10:00:00.000Z",
+				customMilestones: [
+					{
+						id: "cm_incoming_31",
+						title: "Incoming goal 31",
+						category: "endurance",
+						metric: "active_days",
+						target: 99,
+						createdAt: "2027-01-02T10:00:00.000Z",
+					},
+				],
+			},
+		);
+		assert.equal(merged31.customMilestones.length, 31, "V2 merge must preserve all 31 distinct custom milestones");
+		assert.equal(core.parseStudyStreakState(merged31).ok, true, "Merged 31 custom milestones must pass V2 parser validation");
+
+		// Finding 7 (P2): Unknown rule keys and non-ISO timestamps must be rejected strictly
+		assert.throws(
+			() => server.mutateStudyStreak({ action: "update_rules", rules: { minMinutesPerDays: 45 } }),
+			"Unknown rule key 'minMinutesPerDays' must be rejected instead of silently ignored",
+		);
+		const badTimestamp = core.parseStudyStreakState({
+			...baseState,
+			celebratedMilestones: { "streak:3": { reachedAt: "1/2/2026" } },
+		});
+		assert.equal(badTimestamp.ok, false, "Non-ISO timestamp '1/2/2026' must be rejected by parseStudyStreakState");
+	});
 });

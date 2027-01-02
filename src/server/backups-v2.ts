@@ -3077,10 +3077,14 @@ function mergeSqliteDatabasesInStaging(mergedDbPath: string, incomingDbPath: str
 						...parsedStudyStreak.state,
 						updatedAt: incStudyStreak.updated_at,
 					});
+					const validatedMergedStreak = parseStudyStreakState(mergedStreak);
+					if (!validatedMergedStreak.ok) {
+						throw new Error(`Study streak merge failed: ${validatedMergedStreak.error}`);
+					}
 					upsertKvState.run(
 						STUDY_STREAK_KV_KEY,
-						mergedStreak.updatedAt,
-						JSON.stringify(mergedStreak),
+						validatedMergedStreak.state.updatedAt,
+						JSON.stringify(validatedMergedStreak.state),
 					);
 				}
 			}

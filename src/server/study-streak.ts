@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { toDateKey } from "../core/activity/index-model.ts";
-import { addDailyGoalDays, projectDailyLearningTimeSeries } from "../core/daily-goal.ts";
+import { addDailyGoalDays, projectDailyLearningTime, projectDailyLearningTimeSeries } from "../core/daily-goal.ts";
 import { errorRecovery, isIndependentUnassistedProof, resolveLearnerSettings } from "../core/learner/status.ts";
 import { milestoneProgress } from "../core/goals/milestones.ts";
 import {
@@ -33,6 +33,39 @@ export class StudyStreakError extends Error {
 	) {
 		super(message);
 		this.name = "StudyStreakError";
+	}
+}
+
+const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const ALLOWED_RULE_KEYS = new Set([
+	"minMinutesPerDay",
+	"targetDaysPerWeek",
+	"restWeekdays",
+	"includeExternalTime",
+	"requireDailyGoal",
+	"celebrationsEnabled",
+	"animationsEnabled",
+]);
+
+function assertAllowedKeys(obj: Record<string, unknown>, allowed: ReadonlySet<string>, context: string) {
+	for (const key of Object.keys(obj)) {
+		if (!allowed.has(key)) {
+			throw new StudyStreakError(`Unknown ${context} field: ${key}`);
+		}
+	}
+}
+
+function addLocalDatesBetween(startMs: number, endMs: number, today: string, target: Set<string>) {
+	if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs < startMs) return;
+	let cursor = toDateKey(new Date(startMs));
+	const last = toDateKey(new Date(endMs));
+	const cap = last < today ? last : today;
+	let guard = 0;
+	while (cursor <= cap && guard < 366) {
+		target.add(cursor);
+		if (cursor >= cap) break;
+		cursor = addDailyGoalDays(cursor, 1);
+		guard++;
 	}
 }
 
@@ -70,7 +103,6 @@ function collectStreakDaysAndTotals(now: Date): {
 	const from = rawStart < floorStart ? floorStart : rawStart;
 
 	const days: StreakDayInput[] = [];
-	const netTimerByDate = new Map<string, number>();
 	const chunks = expandDateRangeChunks(from, today, 365);
 	for (const chunk of chunks) {
 		const fullSeries = projectDailyLearningTimeSeries({
@@ -93,11 +125,6 @@ function collectStreakDaysAndTotals(now: Date): {
 			const full = fullSeries[i]!;
 			const internal = internalSeries[i]!;
 			const idxDay = index.days[full.date];
-			const netTimer = Math.max(
-				0,
-				full.totalMinutes - full.basis.estimatedMinutes - full.basis.externalMinutes - full.correctionMinutes,
-			);
-			if (netTimer > 0) netTimerByDate.set(full.date, netTimer);
 			days.push({
 				date: full.date,
 				totalMinutes: full.totalMinutes,
@@ -120,43 +147,95 @@ function collectStreakDaysAndTotals(now: Date): {
 		}
 	}
 
-	// Aggregate per-subject minutes across activity index + external/correction entries + non-overlapping timer minutes.
+	// Aggregate exact per-subject minutes up to `today` using projectDailyLearningTime so timed overlaps are
+	// deduplicated, midnight-crossing timers span both days accurately, and future entries (> today) never count.
 	const goalsById = new Map(stores.goalsStore.listGoals().map((g) => [g.id, g]));
-	const subjectMinutes: Record<string, number> = {};
-	for (const dayBucket of Object.values(index.days)) {
+	const subjectDisplayNames = new Map<string, string>();
+	const subjectDates = new Map<string, Set<string>>();
+	const registerSubjectDate = (rawSubject: string | undefined, dateKey: string) => {
+		const trimmed = rawSubject?.trim();
+		if (!trimmed || dateKey > today) return;
+		const key = trimmed.toLowerCase();
+		if (!subjectDisplayNames.has(key)) subjectDisplayNames.set(key, trimmed);
+		let set = subjectDates.get(key);
+		if (!set) {
+			set = new Set<string>();
+			subjectDates.set(key, set);
+		}
+		set.add(dateKey);
+	};
+	const entrySubject = (entry: { subject?: string; goalId?: string | null }) =>
+		entry.subject?.trim() || (entry.goalId ? goalsById.get(entry.goalId)?.subject?.trim() : undefined);
+
+	for (const [dateKey, dayBucket] of Object.entries(index.days)) {
+		if (dateKey > today) continue;
 		for (const [subj, mins] of Object.entries(dayBucket.bySubjectMinutes)) {
-			if (!subj.trim() || mins <= 0) continue;
-			subjectMinutes[subj] = (subjectMinutes[subj] ?? 0) + mins;
+			if (mins > 0) registerSubjectDate(subj, dateKey);
 		}
 	}
-	const timerRawByDate = new Map<string, Array<{ subj: string; minutes: number }>>();
 	for (const entry of dailyState.entries) {
-		const subj = entry.subject?.trim() || (entry.goalId ? goalsById.get(entry.goalId)?.subject?.trim() : undefined);
+		const subj = entrySubject(entry);
 		if (!subj) continue;
-		if (entry.kind === "correction") {
-			subjectMinutes[subj] = Math.max(0, (subjectMinutes[subj] ?? 0) + entry.minutes);
-		} else if (entry.kind === "external" && entry.minutes > 0) {
-			subjectMinutes[subj] = (subjectMinutes[subj] ?? 0) + entry.minutes;
-		} else if (entry.kind === "timer") {
+		if (entry.kind === "timer") {
+			const key = subj.toLowerCase();
+			if (!subjectDisplayNames.has(key)) subjectDisplayNames.set(key, subj);
+			let set = subjectDates.get(key);
+			if (!set) {
+				set = new Set<string>();
+				subjectDates.set(key, set);
+			}
 			for (const seg of entry.segments) {
 				if (!seg.endAt) continue;
-				const mins = Math.max(0, Math.round((Date.parse(seg.endAt) - Date.parse(seg.startAt)) / 60_000));
-				if (mins <= 0) continue;
-				const segDate = toDateKey(new Date(seg.startAt));
-				const list = timerRawByDate.get(segDate) ?? [];
-				list.push({ subj, minutes: mins });
-				timerRawByDate.set(segDate, list);
+				addLocalDatesBetween(Date.parse(seg.startAt), Date.parse(seg.endAt), today, set);
+			}
+		} else {
+			if (entry.date <= today) registerSubjectDate(subj, entry.date);
+			if (entry.kind === "external" && entry.startTime) {
+				const nextDay = addDailyGoalDays(entry.date, 1);
+				if (nextDay <= today) registerSubjectDate(subj, nextDay);
 			}
 		}
 	}
-	for (const [date, list] of timerRawByDate) {
-		const budget = netTimerByDate.get(date) ?? 0;
-		const totalRaw = list.reduce((s, item) => s + item.minutes, 0);
-		if (budget <= 0 || totalRaw <= 0) continue;
-		const scale = Math.min(1, budget / totalRaw);
-		for (const item of list) {
-			subjectMinutes[item.subj] = (subjectMinutes[item.subj] ?? 0) + Math.round(item.minutes * scale);
+	if (dailyState.timer.segments.length > 0) {
+		const timerSubj = entrySubject(dailyState.timer);
+		if (timerSubj) {
+			const key = timerSubj.toLowerCase();
+			if (!subjectDisplayNames.has(key)) subjectDisplayNames.set(key, timerSubj);
+			let set = subjectDates.get(key);
+			if (!set) {
+				set = new Set<string>();
+				subjectDates.set(key, set);
+			}
+			for (const seg of dailyState.timer.segments) {
+				const endMs = seg.endAt ? Date.parse(seg.endAt) : nowMs;
+				addLocalDatesBetween(Date.parse(seg.startAt), endMs, today, set);
+			}
 		}
+	}
+
+	const subjectMinutes: Record<string, number> = {};
+	for (const [subjKey, dates] of subjectDates) {
+		if (dates.size === 0) continue;
+		const displayName = subjectDisplayNames.get(subjKey)!;
+		const subjectEntries = dailyState.entries.filter((e) => entrySubject(e)?.toLowerCase() === subjKey);
+		const timerMatches = entrySubject(dailyState.timer)?.toLowerCase() === subjKey;
+		const subjectDailyState = {
+			...dailyState,
+			entries: subjectEntries,
+			timer: timerMatches ? dailyState.timer : { status: "idle" as const, segments: [] },
+		};
+		const subjectActivity = collectActivityEstimate((_, s) => s.trim().toLowerCase() === subjKey);
+		let total = 0;
+		for (const dateKey of dates) {
+			const projected = projectDailyLearningTime({
+				date: dateKey,
+				state: subjectDailyState,
+				activity: subjectActivity,
+				nowMs,
+			});
+			total += projected.totalMinutes;
+		}
+		if (total > 0) subjectMinutes[displayName] = total;
 	}
 
 	return { today, days, totalActiveDays, totalMinutes, subjectMinutes };
@@ -245,20 +324,28 @@ export function getStudyStreakOverview(now = new Date()): StudyStreakOverview {
 	const metrics = collectAchievementMetrics(now, streak, totals);
 	const firstEval = computeAchievementsOverview({ state: initialState, metrics });
 
-	// Record any brand-new reached milestone IDs once so recalculations, vacations, or retroactive corrections
-	// never produce duplicate congratulations.
+	// Record any brand-new reached milestone IDs once AND close any un-dismissed celebrations that dropped
+	// below threshold (e.g. after retroactive deletion) so re-crossing never triggers a duplicate congratulation.
 	let finalState = initialState;
-	if (firstEval.newlyAchievedIds.length > 0) {
+	if (firstEval.newlyAchievedIds.length > 0 || firstEval.droppedPendingIds.length > 0) {
 		finalState = withAppTransaction((db) => {
 			const fresh = readStudyStreak(db);
 			const nextCelebrated = { ...fresh.celebratedMilestones };
 			let changed = false;
 			for (const id of firstEval.newlyAchievedIds) {
-				if (nextCelebrated[id]) continue;
+				if (Object.prototype.hasOwnProperty.call(nextCelebrated, id)) continue;
 				nextCelebrated[id] = fresh.rules.celebrationsEnabled
 					? { reachedAt: nowIso }
 					: { reachedAt: nowIso, dismissedAt: nowIso };
 				changed = true;
+			}
+			for (const id of firstEval.droppedPendingIds) {
+				if (!Object.prototype.hasOwnProperty.call(nextCelebrated, id)) continue;
+				const rec = nextCelebrated[id]!;
+				if (!rec.dismissedAt) {
+					nextCelebrated[id] = { ...rec, dismissedAt: nowIso };
+					changed = true;
+				}
 			}
 			if (!changed) return fresh;
 			return writeStudyStreak(db, { ...fresh, celebratedMilestones: nextCelebrated }, nowIso);
@@ -288,10 +375,15 @@ export function mutateStudyStreak(raw: unknown, now = new Date()): StudyStreakOv
 		const state = readStudyStreak(db);
 
 		if (action === "update_rules") {
+			assertAllowedKeys(data, new Set(["action", "rules"]), "request");
 			if (!data.rules || typeof data.rules !== "object" || Array.isArray(data.rules)) {
 				throw new StudyStreakError("rules object is required.");
 			}
 			const patch = data.rules as Record<string, unknown>;
+			assertAllowedKeys(patch, ALLOWED_RULE_KEYS, "rules");
+			if (Object.keys(patch).length === 0) {
+				throw new StudyStreakError("At least one streak rule field is required.");
+			}
 			const merged = {
 				...state.rules,
 				...(patch.minMinutesPerDay !== undefined ? { minMinutesPerDay: patch.minMinutesPerDay } : {}),
@@ -306,6 +398,7 @@ export function mutateStudyStreak(raw: unknown, now = new Date()): StudyStreakOv
 			if (!parsed.ok) throw new StudyStreakError(parsed.error);
 			writeStudyStreak(db, { ...state, rules: parsed.rules }, nowIso);
 		} else if (action === "add_custom_milestone") {
+			assertAllowedKeys(data, new Set(["action", "title", "category", "metric", "target", "subject"]), "request");
 			if (state.customMilestones.length >= STUDY_STREAK_CUSTOM_MILESTONES_MAX) {
 				throw new StudyStreakError(`At most ${STUDY_STREAK_CUSTOM_MILESTONES_MAX} custom milestones are supported.`);
 			}
@@ -315,7 +408,7 @@ export function mutateStudyStreak(raw: unknown, now = new Date()): StudyStreakOv
 				category: data.category,
 				metric: data.metric,
 				target: data.target,
-				subject: data.subject,
+				...(data.subject !== undefined ? { subject: data.subject } : {}),
 				createdAt: nowIso,
 			});
 			if (!parsed.ok) throw new StudyStreakError(parsed.error);
@@ -325,6 +418,7 @@ export function mutateStudyStreak(raw: unknown, now = new Date()): StudyStreakOv
 				nowIso,
 			);
 		} else if (action === "delete_custom_milestone") {
+			assertAllowedKeys(data, new Set(["action", "id"]), "request");
 			const rawId = typeof data.id === "string" ? data.id.trim() : "";
 			const id = rawId.startsWith("custom:") ? rawId.slice("custom:".length) : rawId;
 			if (!id || !state.customMilestones.some((m) => m.id === id)) {
@@ -336,10 +430,15 @@ export function mutateStudyStreak(raw: unknown, now = new Date()): StudyStreakOv
 				nowIso,
 			);
 		} else if (action === "dismiss_celebration") {
+			assertAllowedKeys(data, new Set(["action", "milestoneId"]), "request");
 			const milestoneId = typeof data.milestoneId === "string" ? data.milestoneId.trim() : "";
-			if (!milestoneId) throw new StudyStreakError("milestoneId is required.");
-			const existing = state.celebratedMilestones[milestoneId];
-			if (!existing) throw new StudyStreakError("Celebration not found.", 404);
+			if (!milestoneId || FORBIDDEN_KEYS.has(milestoneId)) {
+				throw new StudyStreakError("Invalid milestoneId.");
+			}
+			if (!Object.prototype.hasOwnProperty.call(state.celebratedMilestones, milestoneId)) {
+				throw new StudyStreakError("Celebration not found.", 404);
+			}
+			const existing = state.celebratedMilestones[milestoneId]!;
 			const nextCelebrated = {
 				...state.celebratedMilestones,
 				[milestoneId]: {
@@ -349,6 +448,7 @@ export function mutateStudyStreak(raw: unknown, now = new Date()): StudyStreakOv
 			};
 			writeStudyStreak(db, { ...state, celebratedMilestones: nextCelebrated }, nowIso);
 		} else if (action === "dismiss_all_celebrations") {
+			assertAllowedKeys(data, new Set(["action"]), "request");
 			const nextCelebrated = { ...state.celebratedMilestones };
 			for (const [id, rec] of Object.entries(nextCelebrated)) {
 				if (!rec.dismissedAt) {

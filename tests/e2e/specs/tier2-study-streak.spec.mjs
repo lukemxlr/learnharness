@@ -68,6 +68,8 @@ test("E08: personal study streak bridges auto-ended vacation and missed daily go
 		await expect(page.getByTestId("activity-streak-card")).toBeVisible();
 		await expect(page.getByTestId("streak-current-value")).toContainText("3 days");
 		await expect(page.getByTestId("streak-best-value")).toContainText("Personal best: 3 days");
+		await expect(page.getByTestId("activity-milestone-active_days:100")).toBeVisible();
+		await expect(page.getByTestId("activity-milestone-subject_hours:mathematics:50")).toBeVisible();
 
 		await expect(async () => {
 			if (!(await page.getByTestId("streak-settings-form").isVisible())) {

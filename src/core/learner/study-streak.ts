@@ -18,6 +18,8 @@ export const STUDY_STREAK_VERSION = 1 as const;
 export const STUDY_STREAK_MIN_MINUTES_MIN = 1;
 export const STUDY_STREAK_MIN_MINUTES_MAX = 240;
 export const STUDY_STREAK_CUSTOM_MILESTONES_MAX = 30;
+/** Higher storage ceiling so V2 backup merges can preserve distinct personal goals from both sides without dropping. */
+export const STUDY_STREAK_CUSTOM_MILESTONES_STORAGE_MAX = 200;
 
 export const ACHIEVEMENT_CATEGORIES = [
 	"regularity",
@@ -197,9 +199,22 @@ export function createDefaultStudyStreakState(nowIso = "1970-01-01T00:00:00.000Z
 
 const CATEGORY_SET = new Set<string>(ACHIEVEMENT_CATEGORIES);
 const METRIC_SET = new Set<string>(CUSTOM_MILESTONE_METRICS);
+const FORBIDDEN_RECORD_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const STRICT_ISO_UTC_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
+
+function hasOwn(obj: object, key: string): boolean {
+	return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+function isSafeRecordKey(key: string): boolean {
+	return key.trim().length > 0 && key.length <= 160 && !FORBIDDEN_RECORD_KEYS.has(key);
+}
 
 function isIsoUtc(value: unknown): value is string {
-	return typeof value === "string" && value.trim().length > 0 && Number.isFinite(Date.parse(value));
+	if (typeof value !== "string" || !STRICT_ISO_UTC_RE.test(value)) return false;
+	const ms = Date.parse(value);
+	if (!Number.isFinite(ms)) return false;
+	return new Date(ms).toISOString().startsWith(value.slice(0, 19));
 }
 
 function hasAlnum(value: string): boolean {
@@ -371,8 +386,8 @@ export function parseStudyStreakState(
 	if (!Array.isArray(obj.customMilestones)) {
 		return { ok: false, error: "customMilestones must be an array." };
 	}
-	if (obj.customMilestones.length > STUDY_STREAK_CUSTOM_MILESTONES_MAX) {
-		return { ok: false, error: `At most ${STUDY_STREAK_CUSTOM_MILESTONES_MAX} custom milestones are supported.` };
+	if (obj.customMilestones.length > STUDY_STREAK_CUSTOM_MILESTONES_STORAGE_MAX) {
+		return { ok: false, error: `At most ${STUDY_STREAK_CUSTOM_MILESTONES_STORAGE_MAX} custom milestones are supported.` };
 	}
 	const customMilestones: CustomActivityMilestone[] = [];
 	const seenIds = new Set<string>();
@@ -391,7 +406,7 @@ export function parseStudyStreakState(
 	}
 	const celebratedMilestones: Record<string, CelebratedMilestoneRecord> = {};
 	for (const [id, rec] of Object.entries(obj.celebratedMilestones as Record<string, unknown>)) {
-		if (!id.trim() || id.length > 160 || !rec || typeof rec !== "object" || Array.isArray(rec)) {
+		if (!isSafeRecordKey(id) || !rec || typeof rec !== "object" || Array.isArray(rec)) {
 			return { ok: false, error: "Invalid celebratedMilestones entry." };
 		}
 		const recObj = rec as Record<string, unknown>;
@@ -435,7 +450,7 @@ export function sanitizeStudyStreakState(raw: unknown): StudyStreakState {
 	if (Array.isArray(obj.customMilestones)) {
 		for (const item of obj.customMilestones) {
 			const m = parseCustomActivityMilestone(item);
-			if (m.ok && !seen.has(m.milestone.id) && customMilestones.length < STUDY_STREAK_CUSTOM_MILESTONES_MAX) {
+			if (m.ok && !seen.has(m.milestone.id) && customMilestones.length < STUDY_STREAK_CUSTOM_MILESTONES_STORAGE_MAX) {
 				seen.add(m.milestone.id);
 				customMilestones.push(m.milestone);
 			}
@@ -444,7 +459,7 @@ export function sanitizeStudyStreakState(raw: unknown): StudyStreakState {
 	const celebratedMilestones: Record<string, CelebratedMilestoneRecord> = {};
 	if (obj.celebratedMilestones && typeof obj.celebratedMilestones === "object" && !Array.isArray(obj.celebratedMilestones)) {
 		for (const [id, rec] of Object.entries(obj.celebratedMilestones as Record<string, unknown>)) {
-			if (!id.trim() || !rec || typeof rec !== "object" || Array.isArray(rec)) continue;
+			if (!isSafeRecordKey(id) || !rec || typeof rec !== "object" || Array.isArray(rec)) continue;
 			const r = rec as Record<string, unknown>;
 			if (!isIsoUtc(r.reachedAt)) continue;
 			celebratedMilestones[id] = {
@@ -462,7 +477,7 @@ export function sanitizeStudyStreakState(raw: unknown): StudyStreakState {
 	};
 }
 
-/** Merges two study_streak states for V2 backup merge-restore, preserving all dismissals so duplicates never fire. */
+/** Merges two study_streak states for V2 backup merge-restore, preserving all custom milestones and dismissals. */
 export function mergeStudyStreakStates(current: StudyStreakState, incoming: StudyStreakState): StudyStreakState {
 	const incomingNewer = Date.parse(incoming.updatedAt) > Date.parse(current.updatedAt);
 	const rules = incomingNewer ? incoming.rules : current.rules;
@@ -471,15 +486,17 @@ export function mergeStudyStreakStates(current: StudyStreakState, incoming: Stud
 	for (const m of current.customMilestones) customMap.set(m.id, m);
 	for (const m of incoming.customMilestones) {
 		if (!customMap.has(m.id) || incomingNewer) {
-			if (customMap.size < STUDY_STREAK_CUSTOM_MILESTONES_MAX || customMap.has(m.id)) {
-				customMap.set(m.id, m);
-			}
+			customMap.set(m.id, m);
 		}
 	}
 
-	const celebrated: Record<string, CelebratedMilestoneRecord> = { ...current.celebratedMilestones };
+	const celebrated: Record<string, CelebratedMilestoneRecord> = {};
+	for (const [id, rec] of Object.entries(current.celebratedMilestones)) {
+		if (isSafeRecordKey(id)) celebrated[id] = rec;
+	}
 	for (const [id, inc] of Object.entries(incoming.celebratedMilestones)) {
-		const ex = celebrated[id];
+		if (!isSafeRecordKey(id)) continue;
+		const ex = hasOwn(celebrated, id) ? celebrated[id] : undefined;
 		if (!ex) {
 			celebrated[id] = inc;
 		} else {
@@ -530,7 +547,7 @@ export function computeStudyStreak(options: {
 			(rules.minMinutesPerDay <= 1 && (day.practiceSolved > 0 || day.flashcardReviews > 0));
 		const qualified =
 			rules.requireDailyGoal && day.goalMinutes !== null
-				? effectiveMinutes >= day.goalMinutes
+				? hasMinActivity && effectiveMinutes >= day.goalMinutes
 				: hasMinActivity;
 
 		const modeView = resolveModeForDate(studyModes, day.date);
@@ -831,6 +848,7 @@ export function computeAchievementsOverview(options: {
 }): {
 	milestones: AchievementMilestoneView[];
 	newlyAchievedIds: string[];
+	droppedPendingIds: string[];
 	pendingCelebrations: MilestoneCelebration[];
 } {
 	const { state, metrics } = options;
@@ -841,7 +859,7 @@ export function computeAchievementsOverview(options: {
 		const current = currentValueForMetric(def.metric, metrics, def.subject);
 		const remaining = Math.max(0, def.target - current);
 		const achieved = current >= def.target;
-		const celebrated = state.celebratedMilestones[def.id];
+		const celebrated = hasOwn(state.celebratedMilestones, def.id) ? state.celebratedMilestones[def.id] : undefined;
 		milestones.push({
 			id: def.id,
 			title: def.title,
@@ -866,7 +884,7 @@ export function computeAchievementsOverview(options: {
 		const current = currentValueForMetric(custom.metric, metrics, custom.subject);
 		const remaining = Math.max(0, custom.target - current);
 		const achieved = current >= custom.target;
-		const celebrated = state.celebratedMilestones[id];
+		const celebrated = hasOwn(state.celebratedMilestones, id) ? state.celebratedMilestones[id] : undefined;
 		milestones.push({
 			id,
 			title: custom.title,
@@ -889,10 +907,16 @@ export function computeAchievementsOverview(options: {
 	}
 
 	const newlyAchievedIds: string[] = [];
+	const droppedPendingIds: string[] = [];
 	const pendingCelebrations: MilestoneCelebration[] = [];
 	for (const m of milestones) {
-		if (!m.achieved) continue;
-		const existing = state.celebratedMilestones[m.id];
+		const existing = hasOwn(state.celebratedMilestones, m.id) ? state.celebratedMilestones[m.id] : undefined;
+		if (!m.achieved) {
+			if (existing && !existing.dismissedAt) {
+				droppedPendingIds.push(m.id);
+			}
+			continue;
+		}
 		if (!existing) {
 			newlyAchievedIds.push(m.id);
 		} else if (state.rules.celebrationsEnabled && !existing.dismissedAt) {
@@ -906,7 +930,7 @@ export function computeAchievementsOverview(options: {
 		}
 	}
 
-	return { milestones, newlyAchievedIds, pendingCelebrations };
+	return { milestones, newlyAchievedIds, droppedPendingIds, pendingCelebrations };
 }
 
 export function earliestDateKey(dates: ReadonlyArray<string | undefined>, fallback: string): string {
