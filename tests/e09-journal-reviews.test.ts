@@ -379,6 +379,79 @@ describe("E09 automatic reviews, private journal, separated text/attachment shar
 		const exportedAfter = server.exportJournalData({ format: "markdown", now: jan02 });
 		assert.doesNotMatch(exportedAfter.content, /OPTICS_FIG\.png/, "Previously revoked attachment must never be resurrected by stale edit");
 
+		// Swapping a shared attachment's file SHA under the SAME attachment ID must NEVER inherit shared=true!
+		server.mutateJournalReviews(
+			{
+				action: "update_sharing",
+				entryId: entry.id,
+				shareTextWithReviews: true,
+				attachmentShares: { att_pub: true },
+			},
+			jan02,
+		);
+		server.mutateJournalReviews(
+			{
+				action: "save_entry",
+				entry: {
+					id: entry.id,
+					date: "2026-12-23",
+					title: "Optics note swapped",
+					body: "Snell law reflection with swapped file.",
+					attachments: [
+						{ id: "att_priv", kind: "image", label: "PRIVATE_ONLY.png", attachmentId: "a".repeat(64) },
+						{ id: "att_pub", kind: "image", label: "NEW_PRIVATE_FILE.png", attachmentId: "c".repeat(64) },
+					],
+				},
+			},
+			jan02,
+		);
+		const afterSwap = server.getJournalReviewsOverview(jan02);
+		const swappedAtt = afterSwap.entries.find((e) => e.id === entry.id)!.attachments.find((a) => a.id === "att_pub")!;
+		assert.equal(swappedAtt.shared, false, "Swapping file SHA under same attachment ID must reset shared to false");
+		assert.doesNotMatch(JSON.stringify(afterSwap.reviews), /NEW_PRIVATE_FILE\.png/);
+
+		// V2 merge of a legacy backup containing persisted sharedReflections must strip them to [] in merged state
+		const legacyIncoming: ReturnType<typeof core.createDefaultJournalReviewsState> = {
+			...core.createDefaultJournalReviewsState("2027-01-01T10:00:00.000Z"),
+			reviews: [
+				{
+					id: "rev_legacy_1",
+					periodKind: "week",
+					periodKey: "week:2026-12-14",
+					from: "2026-12-14",
+					to: "2026-12-20",
+					label: "Weekly review · 2026-12-14 – 2026-12-20",
+					generatedAt: "2027-01-01T10:00:00.000Z",
+					metrics: {
+						totalMinutes: 30,
+						activeDays: 1,
+						prevTotalMinutes: 0,
+						prevActiveDays: 0,
+						independentProofCount: 0,
+						confirmedProgressCount: 0,
+						activeWeakSpotCount: 0,
+					},
+					independentSuccesses: [],
+					confirmedProgress: [],
+					stillNeedsPractice: [],
+					sharedReflections: [
+						{
+							entryId: entry.id,
+							date: "2026-12-15",
+							excerpt: "UNIQUE_LEGACY_REFLECTION",
+							sharedAttachments: [],
+						},
+					],
+				},
+			],
+		};
+		const mergedLegacy = core.mergeJournalReviewsStates(afterSwap.state, legacyIncoming);
+		assert.doesNotMatch(
+			JSON.stringify(mergedLegacy.reviews),
+			/UNIQUE_LEGACY_REFLECTION/,
+			"mergeJournalReviewsStates must strip legacy persisted sharedReflections on merge",
+		);
+
 		// Finding 4 (P1): 101 review-shared entries in one completed week must produce stable review IDs & valid V2 backup!
 		resetAll();
 		for (let i = 0; i < 101; i++) {

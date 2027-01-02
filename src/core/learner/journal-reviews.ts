@@ -700,25 +700,30 @@ export function mergeJournalReviewsStates(
 		}
 	}
 
+	const stripPersistedReflections = (r: PeriodReviewRecord): PeriodReviewRecord =>
+		r.sharedReflections.length > 0 ? { ...r, sharedReflections: [] } : r;
+
 	const reviewMap = new Map<string, PeriodReviewRecord>();
-	for (const r of current.reviews) reviewMap.set(r.periodKey, r);
+	for (const r of current.reviews) reviewMap.set(r.periodKey, stripPersistedReflections(r));
 	for (const r of incoming.reviews) {
-		const ex = reviewMap.get(r.periodKey);
+		const cleanIncoming = stripPersistedReflections(r);
+		const ex = reviewMap.get(cleanIncoming.periodKey);
 		if (!ex) {
-			reviewMap.set(r.periodKey, r);
+			reviewMap.set(cleanIncoming.periodKey, cleanIncoming);
 		} else {
 			// Preserve readAt if either side read it so merging never resurfaces an already-read notice
-			const readAt = ex.readAt ?? r.readAt;
+			const readAt = ex.readAt ?? cleanIncoming.readAt;
 			const snoozedUntilDate =
-				ex.snoozedUntilDate && r.snoozedUntilDate
-					? ex.snoozedUntilDate > r.snoozedUntilDate
+				ex.snoozedUntilDate && cleanIncoming.snoozedUntilDate
+					? ex.snoozedUntilDate > cleanIncoming.snoozedUntilDate
 						? ex.snoozedUntilDate
-						: r.snoozedUntilDate
-					: (ex.snoozedUntilDate ?? r.snoozedUntilDate);
-			reviewMap.set(r.periodKey, {
-				...(Date.parse(r.generatedAt) > Date.parse(ex.generatedAt) ? r : ex),
+						: cleanIncoming.snoozedUntilDate
+					: (ex.snoozedUntilDate ?? cleanIncoming.snoozedUntilDate);
+			reviewMap.set(cleanIncoming.periodKey, {
+				...(Date.parse(cleanIncoming.generatedAt) > Date.parse(ex.generatedAt) ? cleanIncoming : ex),
 				...(readAt ? { readAt } : {}),
 				...(snoozedUntilDate ? { snoozedUntilDate } : {}),
+				sharedReflections: [],
 			});
 		}
 	}

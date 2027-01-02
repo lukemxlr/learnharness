@@ -404,8 +404,9 @@ export function mutateJournalReviews(raw: unknown, now = new Date()): JournalRev
 
 			// Sharing is strictly controlled via `update_sharing` only:
 			// - New entries & new attachments ALWAYS start private (`false`).
-			// - Editing an existing entry preserves server-side sharing flags so stale tabs can NEVER resurrect revoked shares.
-			const existingAttShareById = new Map(existing?.attachments.map((a) => [a.id, a.shared]) ?? []);
+			// - Editing an existing entry preserves server-side sharing flags ONLY when the attachment file reference
+			//   (kind, attachmentId, libraryId) is unchanged — swapping a file under the same ID resets `shared: false`.
+			const existingAttById = new Map(existing?.attachments.map((a) => [a.id, a]) ?? []);
 			let rawAttachments: unknown = [];
 			if (candidate.attachments !== undefined) {
 				if (!Array.isArray(candidate.attachments)) {
@@ -428,10 +429,20 @@ export function mutateJournalReviews(raw: unknown, now = new Date()): JournalRev
 					} else {
 						attId = `att_${randomUUID().replace(/-/g, "").slice(0, 10)}`;
 					}
+					const prevAtt = existingAttById.get(attId);
+					const nextAttachmentId =
+						typeof a.attachmentId === "string" && a.attachmentId.trim() ? a.attachmentId.trim().toLowerCase() : undefined;
+					const nextLibraryId =
+						typeof a.libraryId === "string" && a.libraryId.trim() ? a.libraryId.trim() : undefined;
+					const sameFileRef =
+						Boolean(prevAtt) &&
+						prevAtt!.kind === a.kind &&
+						prevAtt!.attachmentId === nextAttachmentId &&
+						prevAtt!.libraryId === nextLibraryId;
 					return {
 						...a,
 						id: attId,
-						shared: existingAttShareById.get(attId) ?? false,
+						shared: sameFileRef ? prevAtt!.shared : false,
 					};
 				});
 			}
