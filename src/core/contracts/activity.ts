@@ -193,6 +193,7 @@ export interface FlashcardsDueSummary {
 export interface DashboardSnapshot {
 	reviewPool?: import("../learner/mixed-review.ts").ReviewPool;
 	studyModes?: import("../learner/study-modes.ts").StudyModesOverview;
+	studyStreak?: import("../learner/study-streak.ts").StudyStreakOverview;
 	isColdStart: boolean;
 	exams: GoalWithReadiness[];
 	learningGoals: GoalWithReadiness[];

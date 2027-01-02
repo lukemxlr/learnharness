@@ -2,6 +2,7 @@
 
 import { ProgressNav } from "@/components/progress-nav";
 import { DailyGoal } from "@/components/dashboard/daily-goal";
+import { StreakCard } from "@/components/progress/streak-card";
 import { activityKinds } from "@/src/core";
 
 /**
@@ -480,6 +481,8 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 							</Link>
 						</Button>
 					</section>
+
+					<StreakCard />
 
 					{rebuildError && (
 						<div

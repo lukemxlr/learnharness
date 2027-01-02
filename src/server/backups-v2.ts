@@ -54,6 +54,12 @@ import { PERSONAL_PROFILE_KV_KEY } from "../store/sqlite/personal-profile.ts";
 import { parseStudyModesState, STUDY_MODES_VERSION } from "../core/learner/study-modes.ts";
 import { STUDY_MODES_KV_KEY } from "../store/sqlite/study-modes.ts";
 import {
+	mergeStudyStreakStates,
+	parseStudyStreakState,
+	STUDY_STREAK_VERSION,
+} from "../core/learner/study-streak.ts";
+import { readStudyStreak, STUDY_STREAK_KV_KEY } from "../store/sqlite/study-streak.ts";
+import {
 	hasBackgroundUsageTable,
 	mergeBackgroundUsageEvents,
 	validateBackgroundUsageEventsTable,
@@ -1153,6 +1159,18 @@ function validateKvStateJsonColumns(db: DatabaseSync, dbPath: string): void {
 			if (!parsed.ok) stagedSemanticFailure(dbPath, location, parsed.error);
 			if (parsed.state.updatedAt !== row.updated_at) {
 				stagedSemanticFailure(dbPath, location, "study_modes.updatedAt disagrees with kv_state.updated_at");
+			}
+		} else if (key === STUDY_STREAK_KV_KEY) {
+			if (!isStrictIsoUtcTimestamp(row.updated_at)) {
+				stagedSemanticFailure(dbPath, location, "kv_state.updated_at must be a valid ISO-8601 UTC timestamp");
+			}
+			if (payload.version !== STUDY_STREAK_VERSION) {
+				stagedSemanticFailure(dbPath, location, `study_streak.version must be ${STUDY_STREAK_VERSION}`);
+			}
+			const parsed = parseStudyStreakState(payload);
+			if (!parsed.ok) stagedSemanticFailure(dbPath, location, parsed.error);
+			if (parsed.state.updatedAt !== row.updated_at) {
+				stagedSemanticFailure(dbPath, location, "study_streak.updatedAt disagrees with kv_state.updated_at");
 			}
 		} else if (key === DAILY_GOAL_KV_KEY) {
 			if (!isStrictIsoUtcTimestamp(row.updated_at)) {
@@ -3046,6 +3064,24 @@ function mergeSqliteDatabasesInStaging(mergedDbPath: string, incomingDbPath: str
 							JSON.stringify({ ...parsedStudyModes.state, updatedAt: incStudyModes.updated_at }),
 						);
 					}
+				}
+			}
+			const incStudyStreak = incomingDb
+				.prepare("SELECT updated_at, payload_json FROM kv_state WHERE key = ?")
+				.get(STUDY_STREAK_KV_KEY) as { updated_at: string; payload_json: string } | undefined;
+			if (incStudyStreak) {
+				const parsedStudyStreak = parseStudyStreakState(JSON.parse(incStudyStreak.payload_json));
+				if (parsedStudyStreak.ok && isStrictIsoUtcTimestamp(incStudyStreak.updated_at)) {
+					const currentStreak = readStudyStreak(targetDb);
+					const mergedStreak = mergeStudyStreakStates(currentStreak, {
+						...parsedStudyStreak.state,
+						updatedAt: incStudyStreak.updated_at,
+					});
+					upsertKvState.run(
+						STUDY_STREAK_KV_KEY,
+						mergedStreak.updatedAt,
+						JSON.stringify(mergedStreak),
+					);
 				}
 			}
 			const incomingDailyGoalRow = incomingDb

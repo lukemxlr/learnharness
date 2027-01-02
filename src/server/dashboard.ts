@@ -17,6 +17,7 @@ import { listErrorNotes } from "./error-notes.ts";
 import { toDateKey } from "../core/activity/index-model.ts";
 import { applyModeToRecommendations, resolveEffectiveStudyMode } from "../core/learner/study-modes.ts";
 import { getStudyModesOverview, getStudyModesState } from "./study-modes.ts";
+import { getStudyStreakOverview } from "./study-streak.ts";
 
 export function skippedRecommendationIds(req: Request) {
 	const raw = new URL(req.url).searchParams.get("skip") ?? "";
@@ -135,6 +136,7 @@ export function getDashboardSnapshot(now = new Date(), skippedIds?: ReadonlySet<
 
 	const reviewPool = mixedReviewPool(study);
 	const studyModes = getStudyModesOverview(now, { goals, competencies, recentSessions, reviewPool });
+	const studyStreak = getStudyStreakOverview(now);
 
 	return {
 		isColdStart,
@@ -147,6 +149,7 @@ export function getDashboardSnapshot(now = new Date(), skippedIds?: ReadonlySet<
 		recommendationsByBudget: recommendations,
 		reviewPool,
 		studyModes,
+		studyStreak,
 		memorySummary: {
 			totalCompetencies: competencies.length,
 			consolidated,

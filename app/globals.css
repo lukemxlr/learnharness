@@ -562,6 +562,27 @@ body {
 	}
 }
 
+@keyframes celebration-enter {
+	from {
+		opacity: 0;
+		transform: translateY(4px);
+	}
+	to {
+		opacity: 1;
+		transform: translateY(0);
+	}
+}
+
+.celebration-enter {
+	animation: celebration-enter 200ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.celebration-enter {
+		animation: none;
+	}
+}
+
 /* Graph chrome fade-in (empty-graph chrome wave, owner 2026-09-25): the
    search + settings controls appear ONCE, as the first nodes land —
    Import Notes always renders (the empty graph's entry point), the other
