@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { toDateKey } from "../core/activity/index-model.ts";
-import { isValidDailyGoalDateKey } from "../core/daily-goal.ts";
+import { addDailyGoalDays, isValidDailyGoalDateKey } from "../core/daily-goal.ts";
 import type { GoalWithReadiness } from "../core/contracts/goals.ts";
 import type { CompetencyDerivedState, CompetencyRecord } from "../core/contracts/learner.ts";
 import type { ReviewPool } from "../core/learner/mixed-review.ts";
@@ -12,6 +12,7 @@ import {
 	createBuiltinStudyModes,
 	parseStudyMode,
 	parseStudyModeSchedule,
+	REENTRY_WINDOW_DAYS,
 	resolveActiveStudyMode,
 	STUDY_MODE_SCHEDULES_MAX_COUNT,
 	STUDY_MODES_MAX_COUNT,
@@ -39,15 +40,73 @@ export class StudyModeError extends Error {
 
 const BUILTIN_ID_SET = new Set<string>(BUILTIN_STUDY_MODE_IDS);
 
+function scheduleEffectiveRange(s: StudyModeSchedule): { start: string; end: string } | null {
+	if (s.status === "cancelled") return null;
+	const start = s.startDate ?? "0000-01-01";
+	if (s.endedEarlyAt) {
+		const dayBeforeEnd = addDailyGoalDays(s.endedEarlyAt, -1);
+		const end = s.endDate && s.endDate < dayBeforeEnd ? s.endDate : dayBeforeEnd;
+		if (end < start) return null; // zero effective days
+		return { start, end };
+	}
+	return { start, end: s.endDate ?? "9999-12-31" };
+}
+
+function rangesOverlap(a: { start: string; end: string }, b: { start: string; end: string }): boolean {
+	return a.start <= b.end && b.start <= a.end;
+}
+
 function pruneHistoricalSchedules(schedules: readonly StudyModeSchedule[], today: string): StudyModeSchedule[] {
-	// Always drop cancelled schedules (they never apply to active or historical dates).
-	let kept = schedules.filter((s) => s.status !== "cancelled");
-	// Preserve historical schedules below capacity so past daily goals and re-entry overrides stay accurate.
-	// Only prune oldest non-active/expired schedules once at capacity so learners are never locked out.
+	// 1. Always drop cancelled or zero-effective-day schedules (they match zero dates historically or actively).
+	let kept = schedules.filter((s) => scheduleEffectiveRange(s) !== null);
+	if (kept.length < STUDY_MODE_SCHEDULES_MAX_COUNT) return kept;
+
+	// 2. Only when at capacity: prune oldest completed historical overlap clusters strictly outside the
+	//    active/re-entry window atomically so an overridden pause is never uncovered.
+	const protectedCutoff = addDailyGoalDays(today, -REENTRY_WINDOW_DAYS);
 	while (kept.length >= STUDY_MODE_SCHEDULES_MAX_COUNT) {
-		const endedIdx = kept.findIndex((s) => s.status === "ended" || Boolean(s.endDate && s.endDate < today));
-		if (endedIdx < 0) break;
-		kept = [...kept.slice(0, endedIdx), ...kept.slice(endedIdx + 1)];
+		const ranges = kept.map((s) => scheduleEffectiveRange(s)!);
+		const visited = new Set<number>();
+		let oldestPrunableCluster: { indices: number[]; latestEnd: string } | null = null;
+
+		for (let i = 0; i < kept.length; i++) {
+			if (visited.has(i)) continue;
+			const component: number[] = [];
+			const queue = [i];
+			visited.add(i);
+			while (queue.length > 0) {
+				const cur = queue.shift()!;
+				component.push(cur);
+				for (let j = 0; j < kept.length; j++) {
+					if (visited.has(j)) continue;
+					if (rangesOverlap(ranges[cur]!, ranges[j]!)) {
+						visited.add(j);
+						queue.push(j);
+					}
+				}
+			}
+
+			let prunable = true;
+			let latestEnd = "";
+			for (const idx of component) {
+				const s = kept[idx]!;
+				const r = ranges[idx]!;
+				const isHistorical = s.status === "ended" || Boolean(s.endDate && s.endDate < today);
+				if (!isHistorical || r.end >= protectedCutoff) {
+					prunable = false;
+					break;
+				}
+				if (r.end > latestEnd) latestEnd = r.end;
+			}
+			if (!prunable) continue;
+			if (!oldestPrunableCluster || latestEnd < oldestPrunableCluster.latestEnd) {
+				oldestPrunableCluster = { indices: component, latestEnd };
+			}
+		}
+
+		if (!oldestPrunableCluster) break;
+		const dropSet = new Set(oldestPrunableCluster.indices);
+		kept = kept.filter((_, idx) => !dropSet.has(idx));
 	}
 	return kept;
 }
@@ -173,12 +232,10 @@ export function mutateStudyModes(raw: unknown, now = new Date()): StudyModesOver
 		} else if (action === "activate_now") {
 			const modeId = typeof data.modeId === "string" ? data.modeId.trim() : "";
 			if (!modeId || !modeIds.has(modeId)) throw new StudyModeError("Study mode not found.", 404);
-			const endDate = optionalDateField(data.endDate, "endDate");
-			const linkedGoalId = optionalStringField(data.linkedGoalId, "linkedGoalId");
 			if (modeId === "normal") {
 				if (
-					endDate !== undefined ||
-					linkedGoalId !== undefined ||
+					data.endDate !== undefined ||
+					data.linkedGoalId !== undefined ||
 					data.dailyGoalMinutesOverride !== undefined ||
 					data.prioritySubjectsOverride !== undefined
 				) {
@@ -197,6 +254,8 @@ export function mutateStudyModes(raw: unknown, now = new Date()): StudyModesOver
 				});
 				writeStudyModes(db, { ...state, schedules: nextSchedules });
 			} else {
+				const endDate = optionalDateField(data.endDate, "endDate");
+				const linkedGoalId = optionalStringField(data.linkedGoalId, "linkedGoalId");
 				const parsed = parseStudyModeSchedule(
 					{
 						id: `sch_${randomUUID().replace(/-/g, "").slice(0, 12)}`,
@@ -278,11 +337,8 @@ export function mutateStudyModes(raw: unknown, now = new Date()): StudyModesOver
 			const scheduleId = typeof data.scheduleId === "string" ? data.scheduleId.trim() : "";
 			const existing = state.schedules.find((s) => s.id === scheduleId);
 			if (!existing) throw new StudyModeError("Schedule not found.", 404);
-			if (
-				existing.status !== "active" ||
-				(existing.endDate && existing.endDate < today) ||
-				(existing.startDate && existing.startDate > today)
-			) {
+			const active = resolveActiveStudyMode(state, today);
+			if (!active || active.schedule.id !== scheduleId) {
 				throw new StudyModeError("Schedule is not currently active.");
 			}
 			const nextSchedules = state.schedules.map((s) => {

@@ -711,16 +711,92 @@ describe("E07 server persistence, non-destructive overlays, rejection safety, an
 		assert.equal(week.modeOverrides?.pausedDays, undefined, "Custom 30 min Vacation must not mark all 7 days as paused in D04");
 		assert.equal(week.modeOverrides?.dayTargets?.[today], 30, "D04 must receive Vacation's custom 30 min daily goal");
 
-		// Counterexample 4 (P2): activate_now with modeId="normal" must still validate/reject invalid extra fields
+		// Counterexample 4 (P2): activate_now with modeId="normal" must still validate/reject invalid extra fields (incl. null / "")
+		for (const badPayload of [
+			{ action: "activate_now", modeId: "normal", endDate: 123 },
+			{ action: "activate_now", modeId: "normal", endDate: null },
+			{ action: "activate_now", modeId: "normal", endDate: "" },
+			{ action: "activate_now", modeId: "normal", linkedGoalId: "" },
+		]) {
+			assert.throws(
+				() => server.mutateStudyModes(badPayload),
+				`activate_now for normal with ${JSON.stringify(badPayload)} must throw and leave active Vacation untouched`,
+			);
+		}
+		assert.equal(server.getActiveStudyMode()?.mode.id, "vacation");
+
+		// Counterexample 5 (P1): 60 schedules (historical Exam Dec 1–10 + Vacation Dec 1–12 + 58 future schedules)
+		// Adding a 61st schedule on Dec 18 must NEVER prune Exam Dec 1–10 alone and corrupt Dec 5 or Dec 18 re-entry.
+		resetStudyModes();
+		server.mutateStudyModes({ action: "activate_now", modeId: "exam_sprint", endDate: "2026-12-10" }, dec01);
+		server.mutateStudyModes(
+			{
+				action: "schedule_mode",
+				modeId: "vacation",
+				kind: "range",
+				startDate: "2026-12-01",
+				endDate: "2026-12-12",
+				excludedDates: [],
+			},
+			dec01,
+		);
+		for (let i = 0; i < 58; i++) {
+			const start = core.addDailyGoalDays("2027-02-01", i * 3);
+			const end = core.addDailyGoalDays(start, 1);
+			server.mutateStudyModes(
+				{ action: "schedule_mode", modeId: "vacation", kind: "range", startDate: start, endDate: end, excludedDates: [] },
+				dec18,
+			);
+		}
 		assert.throws(
 			() =>
-				server.mutateStudyModes({
-					action: "activate_now",
-					modeId: "normal",
-					endDate: 123,
-				}),
-			"activate_now for normal with invalid endDate must throw and leave active Vacation untouched",
+				server.mutateStudyModes(
+					{ action: "schedule_mode", modeId: "vacation", kind: "range", startDate: "2028-06-01", endDate: "2028-06-02", excludedDates: [] },
+					dec18,
+				),
+			"At 60 schedules with protected recent overlap cluster, adding a 61st must reject instead of corrupting Dec 5 / Dec 18",
 		);
-		assert.equal(server.getActiveStudyMode()?.mode.id, "vacation");
+		assert.equal(server.getDailyLearningTime({ date: "2026-12-05", now: dec18 }).goalMinutes, 60);
+		assert.equal(server.getStudyModesOverview(dec18).reentry, null);
+
+		// Once past the re-entry window (Jan 20), adding a 61st future schedule prunes BOTH Dec 1–10 Exam and
+		// Dec 1–12 Vacation atomically as one cluster (never leaving Vacation uncovered).
+		const jan20 = new Date("2027-01-20T10:00:00.000Z");
+		const afterAtomicPrune = server.mutateStudyModes(
+			{ action: "schedule_mode", modeId: "vacation", kind: "range", startDate: "2028-06-01", endDate: "2028-06-02", excludedDates: [] },
+			jan20,
+		);
+		assert.equal(afterAtomicPrune.state.schedules.length, 59, "Both overlapping Dec 2026 schedules pruned atomically");
+		assert.equal(afterAtomicPrune.reentry, null);
+
+		// 65 consecutive activations on the same day must never lock out (zero-effective-day schedules pruned immediately)
+		resetStudyModes();
+		for (let i = 0; i < 65; i++) {
+			server.mutateStudyModes({ action: "activate_now", modeId: i % 2 === 0 ? "vacation" : "exam_sprint" }, jan20);
+		}
+		assert.equal(server.getActiveStudyMode(jan20)?.mode.id, "vacation");
+
+		// Counterexample 6 (P1): end_active_early must reject ending a Vacation on an explicitly excluded date (Dec 5),
+		// keeping Dec 6–12 intact.
+		resetStudyModes();
+		const dec05 = new Date("2026-12-05T10:00:00.000Z");
+		const dec06 = new Date("2026-12-06T10:00:00.000Z");
+		const vacWithExcl = server.mutateStudyModes(
+			{
+				action: "schedule_mode",
+				modeId: "vacation",
+				kind: "range",
+				startDate: "2026-12-01",
+				endDate: "2026-12-12",
+				excludedDates: ["2026-12-05"],
+			},
+			dec01,
+		);
+		const vacId = vacWithExcl.state.schedules[0]!.id;
+		assert.throws(
+			() => server.mutateStudyModes({ action: "end_active_early", scheduleId: vacId }, dec05),
+			"end_active_early must reject ending a Vacation on an excluded date",
+		);
+		assert.equal(server.getActiveStudyMode(dec06)?.mode.id, "vacation", "Dec 6–12 Vacation must remain intact");
 	});
 });
