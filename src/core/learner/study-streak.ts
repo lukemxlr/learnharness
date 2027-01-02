@@ -200,7 +200,40 @@ export function createDefaultStudyStreakState(nowIso = "1970-01-01T00:00:00.000Z
 const CATEGORY_SET = new Set<string>(ACHIEVEMENT_CATEGORIES);
 const METRIC_SET = new Set<string>(CUSTOM_MILESTONE_METRICS);
 const FORBIDDEN_RECORD_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const ALLOWED_RULES_KEYS = new Set([
+	"minMinutesPerDay",
+	"targetDaysPerWeek",
+	"restWeekdays",
+	"includeExternalTime",
+	"requireDailyGoal",
+	"celebrationsEnabled",
+	"animationsEnabled",
+]);
+const ALLOWED_CUSTOM_MILESTONE_KEYS = new Set([
+	"id",
+	"title",
+	"category",
+	"metric",
+	"target",
+	"subject",
+	"createdAt",
+]);
+const ALLOWED_STATE_KEYS = new Set([
+	"version",
+	"rules",
+	"customMilestones",
+	"celebratedMilestones",
+	"updatedAt",
+]);
+const ALLOWED_CELEBRATED_RECORD_KEYS = new Set(["reachedAt", "dismissedAt"]);
 const STRICT_ISO_UTC_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
+
+function unknownKey(obj: Record<string, unknown>, allowed: ReadonlySet<string>): string | null {
+	for (const key of Object.keys(obj)) {
+		if (!allowed.has(key)) return key;
+	}
+	return null;
+}
 
 function hasOwn(obj: object, key: string): boolean {
 	return Object.prototype.hasOwnProperty.call(obj, key);
@@ -249,6 +282,10 @@ export function parseStudyStreakRules(
 		return { ok: false, error: "Streak rules must be an object." };
 	}
 	const obj = raw as Record<string, unknown>;
+	const extraRuleKey = unknownKey(obj, ALLOWED_RULES_KEYS);
+	if (extraRuleKey) {
+		return { ok: false, error: `Unknown streak rule field: ${extraRuleKey}` };
+	}
 	if (
 		typeof obj.minMinutesPerDay !== "number" ||
 		!Number.isInteger(obj.minMinutesPerDay) ||
@@ -316,6 +353,10 @@ export function parseCustomActivityMilestone(
 		return { ok: false, error: "Custom milestone must be an object." };
 	}
 	const obj = raw as Record<string, unknown>;
+	const extraMilestoneKey = unknownKey(obj, ALLOWED_CUSTOM_MILESTONE_KEYS);
+	if (extraMilestoneKey) {
+		return { ok: false, error: `Unknown custom milestone field: ${extraMilestoneKey}` };
+	}
 	if (typeof obj.id !== "string" || !/^[a-zA-Z0-9_-]{1,64}$/.test(obj.id.trim())) {
 		return { ok: false, error: "Invalid custom milestone id." };
 	}
@@ -377,6 +418,10 @@ export function parseStudyStreakState(
 		return { ok: false, error: "study_streak must be an object." };
 	}
 	const obj = raw as Record<string, unknown>;
+	const extraStateKey = unknownKey(obj, ALLOWED_STATE_KEYS);
+	if (extraStateKey) {
+		return { ok: false, error: `Unknown study_streak field: ${extraStateKey}` };
+	}
 	if (obj.version !== STUDY_STREAK_VERSION) {
 		return { ok: false, error: `study_streak.version must be ${STUDY_STREAK_VERSION}.` };
 	}
@@ -410,6 +455,10 @@ export function parseStudyStreakState(
 			return { ok: false, error: "Invalid celebratedMilestones entry." };
 		}
 		const recObj = rec as Record<string, unknown>;
+		const extraRecKey = unknownKey(recObj, ALLOWED_CELEBRATED_RECORD_KEYS);
+		if (extraRecKey) {
+			return { ok: false, error: `Unknown celebratedMilestones field: ${extraRecKey}` };
+		}
 		if (!isIsoUtc(recObj.reachedAt)) {
 			return { ok: false, error: "celebratedMilestones.reachedAt must be an ISO UTC timestamp." };
 		}
@@ -906,17 +955,14 @@ export function computeAchievementsOverview(options: {
 		});
 	}
 
+	const achievedIds = new Set<string>();
 	const newlyAchievedIds: string[] = [];
 	const droppedPendingIds: string[] = [];
 	const pendingCelebrations: MilestoneCelebration[] = [];
 	for (const m of milestones) {
+		if (!m.achieved) continue;
+		achievedIds.add(m.id);
 		const existing = hasOwn(state.celebratedMilestones, m.id) ? state.celebratedMilestones[m.id] : undefined;
-		if (!m.achieved) {
-			if (existing && !existing.dismissedAt) {
-				droppedPendingIds.push(m.id);
-			}
-			continue;
-		}
 		if (!existing) {
 			newlyAchievedIds.push(m.id);
 		} else if (state.rules.celebrationsEnabled && !existing.dismissedAt) {
@@ -927,6 +973,13 @@ export function computeAchievementsOverview(options: {
 				message: celebrationMessage(m),
 				reachedAt: existing.reachedAt,
 			});
+		}
+	}
+	// Close any un-dismissed celebrated milestone that is no longer achieved (including dynamic subject_hours
+	// definitions that vanish when subject minutes drop back to 0) so re-crossing never triggers a duplicate.
+	for (const [id, rec] of Object.entries(state.celebratedMilestones)) {
+		if (!rec.dismissedAt && !achievedIds.has(id)) {
+			droppedPendingIds.push(id);
 		}
 	}
 

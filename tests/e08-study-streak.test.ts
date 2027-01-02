@@ -384,6 +384,26 @@ describe("E08 server persistence, anti-duplicate congratulations across vacation
 			"Un-dismissed celebration that disappeared on edit must never re-appear as a duplicate",
 		);
 
+		// Also verify built-in dynamic subject_hours milestone (which disappears from milestones list at 0 min!)
+		resetAll();
+		const added600 = server.addDailyGoalExternalEntry({ date: today, minutes: 600, subject: "Biology", activity: "Deep dive" });
+		const bio600 = added600.entries.find((e) => e.kind === "external" && e.subject === "Biology")!;
+		assert.equal(
+			server.getStudyStreakOverview().pendingCelebrations.some((c) => c.milestoneId === "subject_hours:biology:10"),
+			true,
+		);
+		server.deleteDailyGoalEntry(bio600.id);
+		assert.equal(
+			server.getStudyStreakOverview().pendingCelebrations.some((c) => c.milestoneId === "subject_hours:biology:10"),
+			false,
+		);
+		server.addDailyGoalExternalEntry({ date: today, minutes: 600, subject: "Biology", activity: "Re-added deep dive" });
+		assert.equal(
+			server.getStudyStreakOverview().pendingCelebrations.some((c) => c.milestoneId === "subject_hours:biology:10"),
+			false,
+			"Built-in dynamic subject_hours celebration must never re-appear after dropping to 0 min and re-adding",
+		);
+
 		// Finding 5 (P2): V2 merge of 30 local + 1 incoming custom milestones must preserve ALL 31 without silent drop
 		const baseState = core.createDefaultStudyStreakState("2027-01-01T10:00:00.000Z");
 		const local30 = Array.from({ length: 30 }, (_, i) => ({
@@ -414,10 +434,15 @@ describe("E08 server persistence, anti-duplicate congratulations across vacation
 		assert.equal(merged31.customMilestones.length, 31, "V2 merge must preserve all 31 distinct custom milestones");
 		assert.equal(core.parseStudyStreakState(merged31).ok, true, "Merged 31 custom milestones must pass V2 parser validation");
 
-		// Finding 7 (P2): Unknown rule keys and non-ISO timestamps must be rejected strictly
+		// Finding 7 (P2): Unknown rule keys (both API and parser) and non-ISO timestamps must be rejected strictly
 		assert.throws(
 			() => server.mutateStudyStreak({ action: "update_rules", rules: { minMinutesPerDays: 45 } }),
 			"Unknown rule key 'minMinutesPerDays' must be rejected instead of silently ignored",
+		);
+		assert.equal(
+			core.parseStudyStreakRules({ ...core.createDefaultStudyStreakRules(), minMinutesPerDays: 45 }).ok,
+			false,
+			"parseStudyStreakRules must reject extra unknown keys like minMinutesPerDays",
 		);
 		const badTimestamp = core.parseStudyStreakState({
 			...baseState,
