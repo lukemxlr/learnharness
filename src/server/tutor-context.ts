@@ -97,13 +97,16 @@ export function sessionTutorContext(chatId: string): TutorContextView {
 			if (w.status === "active") add("history.watchpoint." + w.id, "Area to check", w.title);
 		for (const o of history.listObservations())
 			if (o.userConfirmed && o.status === "confirmed") add("history.observation." + o.id, "Study note", o.statement);
-		const redact = (f: TutorField): TutorField =>
-			hidden &&
-			(!f.key.startsWith("preferences.") ||
-				f.key === "preferences.freeformNotes" ||
-				f.key.startsWith("preferences.strategy."))
-				? { key: f.key, label: f.label.split(" · ").at(-1)!, value: "Hidden until the task is complete" }
-				: f;
+		const redact = (f: TutorField): TutorField => {
+			if (!hidden) return f;
+			if (f.key.startsWith("preferences.strategy.")) {
+				return { key: f.key, label: "Learning strategy", value: "Hidden until the task is complete" };
+			}
+			if (!f.key.startsWith("preferences.") || f.key === "preferences.freeformNotes") {
+				return { key: f.key, label: f.label.split(" · ").at(-1)!, value: "Hidden until the task is complete" };
+			}
+			return f;
+		};
 		const requests = readContext<TutorReceipt[]>(db, RECEIPTS + chatId, []);
 		return {
 			rules,
@@ -189,12 +192,19 @@ export function changeTutorContext(raw: unknown) {
 					if (until) rules.expiry[field] = new Date(until).toISOString();
 					else delete rules.expiry[field];
 				} else if (data.target === "strategy") {
+					requireValue(
+						data.scopeKind === undefined || data.scopeKind === "all" || data.scopeKind === "subjects",
+						"Invalid strategy scope.",
+					);
 					const rawSubjects = Array.isArray(data.subjects)
 						? data.subjects.filter((s): s is string => typeof s === "string" && s.trim().length > 0).map((s) => s.trim())
-						: proposal.subject && data.scopeKind !== "all"
+						: data.scopeKind === undefined && proposal.subject
 							? [proposal.subject]
 							: [];
-					const scopeKind = data.scopeKind === "all" || rawSubjects.length === 0 ? "all" : "subjects";
+					const scopeKind = data.scopeKind ?? (rawSubjects.length > 0 ? "subjects" : "all");
+					if (scopeKind === "subjects") {
+						requireValue(rawSubjects.length > 0, "Enter at least one subject for subject scope.");
+					}
 					const taskType = typeof data.taskType === "string" && data.taskType.trim() ? data.taskType.trim() : undefined;
 					const nowIso = new Date().toISOString();
 					const stratId = `strat_${randomUUID().replace(/-/g, "").slice(0, 12)}`;

@@ -127,7 +127,7 @@ export function ErrorNotebook({initial,origins,suggestion}:{
 		{notes.map(n=>{
 			const origin=origins.find(o=>o.id===n.evidenceId);
 			const selected = selection.noteId===n.id ? selection.ids : [];
-			return <article key={n.id} className="space-y-2 break-words rounded-xl border p-4">
+			return <article key={n.id} id={"error-note-" + n.id} className="space-y-2 break-words rounded-xl border p-4">
 				{origin && <EvidenceLink id={origin.id}>{origin.label} · Technical classification · {origin.technical || "None"}</EvidenceLink>}
 				<p className="whitespace-pre-wrap font-medium">{n.task}</p>
 				<RecoveryStatus recovery={origin?.recovery}/>

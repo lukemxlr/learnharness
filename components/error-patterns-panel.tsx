@@ -199,6 +199,13 @@ export function ErrorPatternsPanel({
 											{ex.subject ? ` · ${ex.subject}` : ""}
 											{ex.topic ? ` / ${ex.topic}` : ""} · {ex.label}
 										</EvidenceLink>
+									) : ex.noteId ? (
+										<a
+											href={"#error-note-" + encodeURIComponent(ex.noteId)}
+											className="inline-flex min-h-11 items-center gap-2 underline underline-offset-4"
+										>
+											{ex.at.slice(0, 10)} · Note: {ex.label}
+										</a>
 									) : (
 										<span className="inline-flex min-h-8 items-center text-muted-foreground">
 											{ex.at.slice(0, 10)} · Note: {ex.label}

@@ -35,7 +35,22 @@ export function rememberProfile(
 	const rules = readRules(db);
 	history.unshift({ id: randomUUID(), at: after.updatedAt!, reason, before, after, expiry: { ...rules.expiry } });
 	const next = profileFields(after);
+	const beforeStrategies = new Map((before.preferences.strategies ?? []).map((s) => [s.id, s]));
+	const afterStrategies = new Map((after.preferences.strategies ?? []).map((s) => [s.id, s]));
+	const strategyIdentity = (s: { description: string; scopeKind: string; subjects: string[]; taskType?: string }) =>
+		JSON.stringify([s.description, s.scopeKind, s.subjects, s.taskType ?? ""]);
+	for (const key of Object.keys(rules.expiry)) {
+		if (!key.startsWith("preferences.strategy.")) continue;
+		const id = key.slice("preferences.strategy.".length);
+		const prevStrat = beforeStrategies.get(id);
+		const nextStrat = afterStrategies.get(id);
+		// Preserve expiry when a strategy is merely paused/reactivated; remove it if deleted or edited.
+		if (!nextStrat || (prevStrat && strategyIdentity(prevStrat) !== strategyIdentity(nextStrat))) {
+			delete rules.expiry[key];
+		}
+	}
 	for (const field of profileFields(before)) {
+		if (field.key.startsWith("preferences.strategy.")) continue;
 		if (rules.expiry[field.key] && !next.some((f) => f.key === field.key && f.value === field.value))
 			delete rules.expiry[field.key];
 	}

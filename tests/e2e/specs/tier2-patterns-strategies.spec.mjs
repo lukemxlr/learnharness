@@ -48,14 +48,32 @@ test("E06 recurring error patterns, personal strategies without tutor, separated
 				adjustments: [],
 			},
 			{
-				id: "ev_phys_future",
-				dedupeKey: "ev_phys_future",
+				id: "ev_phys_future_kin",
+				dedupeKey: "ev_phys_future_kin",
 				at: "2099-01-01T10:00:00.000Z",
 				sourceKind: "practice",
 				subject: "Physics",
-				topic: "Energy",
+				topic: "Kinematics",
 				competencyIds: ["c_phys"],
-				promptSummary: "Compute kinetic energy with unit conversion",
+				promptSummary: "Compute stopping time with unit conversion",
+				original: {
+					outcome: "solved",
+					rung: "R0",
+					missClass: null,
+					verdict: "Solved independently",
+					gradingMethod: "ai_assessment",
+				},
+				adjustments: [],
+			},
+			{
+				id: "ev_phys_future_unrelated",
+				dedupeKey: "ev_phys_future_unrelated",
+				at: "2099-01-02T10:00:00.000Z",
+				sourceKind: "practice",
+				subject: "Physics",
+				topic: "Optics",
+				competencyIds: ["c_phys"],
+				promptSummary: "Compute focal length of a thin lens",
 				original: {
 					outcome: "solved",
 					rung: "R0",
@@ -155,6 +173,38 @@ test("E06 recurring error patterns, personal strategies without tutor, separated
 		await expect(page.getByTestId("recurring-error-patterns")).toContainText("Sign & arithmetic slips");
 		await expect(page.getByTestId("tutor-pattern-obs_pat_1")).toHaveCount(0);
 
+		// Manual error notes with the same cause produce clickable #error-note-<id> example links (Finding 6)
+		await expect(async () => {
+			if (!(await page.getByLabel("Custom cause").isVisible())) {
+				await page.getByText("Causes, correction and files").click();
+			}
+			await page.getByLabel("Custom cause").fill("");
+			await page.getByLabel("Custom cause").fill("Bracket slip");
+			await expect(page.getByRole("button", { name: "Add cause" })).toBeEnabled({ timeout: 500 });
+		}).toPass({ timeout: 10000 });
+		await page.getByLabel("Task or quick note").fill("First manual bracket task");
+		await page.getByRole("button", { name: "Add cause" }).click();
+		await expect(page.getByLabel("Bracket slip")).toBeChecked();
+		await page.getByRole("button", { name: "Save error" }).click();
+		await expect(page.locator("article").filter({ hasText: "First manual bracket task" })).toBeVisible();
+
+		await page.getByLabel("Task or quick note").fill("Second manual bracket task");
+		await page.getByText("Causes, correction and files").click();
+		await page.getByLabel("Custom cause").fill("Bracket slip");
+		await page.getByRole("button", { name: "Add cause" }).click();
+		await page.getByRole("button", { name: "Save error" }).click();
+
+		const manualPattern = page
+			.getByTestId("recurring-error-patterns")
+			.locator("article")
+			.filter({ hasText: "Bracket slip" })
+			.first();
+		await expect(manualPattern).toContainText("Unconfirmed hypothesis");
+		await expect(manualPattern.getByRole("link", { name: /First manual bracket task/ })).toHaveAttribute(
+			"href",
+			/^#error-note-/,
+		);
+
 		// 2. Personal strategies without tutor on /profile
 		await page.goto(stack.baseUrl + "/profile");
 		await expect(async () => {
@@ -181,9 +231,9 @@ test("E06 recurring error patterns, personal strategies without tutor, separated
 		await ownCard.getByRole("button", { name: "Mixed results" }).click();
 		await ownCard.getByPlaceholder("When does this help or get in the way?").fill("Helps catch unit slips.");
 
-		// Observed trend is shown separately with explicit non-causal disclaimer
+		// Observed trend is shown separately with explicit non-causal disclaimer, excluding unrelated Optics task
 		await expect(ownCard).toContainText("Observed development on comparable tasks");
-		await expect(ownCard).toContainText("Before (Physics): 0/1 solved independently");
+		await expect(ownCard).toContainText("Before (Physics · Kinematics): 0/1 solved independently");
 		await expect(ownCard).toContainText("Since added: 1/1 solved independently");
 		await expect(ownCard).toContainText("does not prove this strategy caused it");
 
@@ -213,6 +263,11 @@ test("E06 recurring error patterns, personal strategies without tutor, separated
 
 		const acceptCard = page.getByTestId("proposal-obs_scaf_accept");
 		await expect(acceptCard).toBeVisible();
+		// Comma-only subjects must keep Accept disabled (Finding 3)
+		await acceptCard.getByLabel("Strategy subjects").fill(" , , ");
+		await expect(acceptCard.getByRole("button", { name: "Accept" })).toBeDisabled();
+		await acceptCard.getByLabel("Strategy subjects").fill("Mathematics");
+		await expect(acceptCard.getByRole("button", { name: "Accept" })).toBeEnabled();
 		await acceptCard.getByRole("button", { name: "Accept" }).click();
 		await expect(acceptCard).toHaveCount(0);
 

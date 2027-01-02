@@ -18,7 +18,7 @@ const { bootstrapProfileStorage } = await import("../src/server/profile-bootstra
 const boot = bootstrapProfileStorage(dataDir);
 assert.equal(boot.ok, true, boot.ok ? "" : boot.error);
 
-const { closeAllAppDbs } = await import("../src/store/sqlite/db.ts");
+const { closeAllAppDbs, withAppTransaction } = await import("../src/store/sqlite/db.ts");
 const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
 const core = await import("../src/core/index.ts");
 const server = await import("../src/server/index.ts");
@@ -135,6 +135,55 @@ describe("E06 recurring error patterns (core + server + backup)", () => {
 
 		const method = patterns.find((p) => p.causeKey === "method");
 		assert.equal(method, undefined, "Excluded evidence must not turn a singleton cause into a recurring pattern");
+
+		// Finding 4 counterexamples:
+		// (a) ErrorNote linked to excluded evidence must not form a recurring pattern with another calculation error
+		const noteLinkedToExcluded: import("../src/core/index.ts").ErrorNote = {
+			id: "33333333-3333-4333-8333-333333333333",
+			task: "Lens equation",
+			evidenceId: "ev_excl_method",
+			updatedAt: "2026-12-12T12:00:00.000Z",
+			causes: ["Method"],
+			correction: "Check sign convention",
+			files: [],
+		};
+		const withExcludedNote = core.detectRecurringErrorPatterns(
+			[noteLinkedToExcluded],
+			[evExcluded, evSingleMethod],
+			[],
+		);
+		assert.equal(
+			withExcludedNote.find((p) => p.causeKey === "method"),
+			undefined,
+			"An error note linked to excluded evidence must not create a recurring pattern",
+		);
+
+		// (b) Evidence overridden/re-evaluated to solved with a leftover missClass must not form a recurring pattern
+		const evSolvedWithStaleMiss = makeEvidence({
+			id: "ev_solved_stale_miss",
+			at: "2026-12-14T10:00:00.000Z",
+			subject: "Physics",
+			topic: "Optics",
+			promptSummary: "Re-evaluated solved task",
+			original: { outcome: "incorrect", rung: "R0", missClass: "discrimination", verdict: "Initial wrong", gradingMethod: "ai_assessment" },
+			adjustments: [
+				{
+					id: "adj_solved",
+					at: "2026-12-14T11:00:00.000Z",
+					action: "override",
+					reasonCategory: "unfair_grading",
+					actor: "learner",
+					isManualOverride: true,
+					newAssessment: { outcome: "solved", rung: "R0", missClass: "discrimination", verdict: "Actually correct", gradingMethod: "manual" },
+				},
+			],
+		});
+		const withSolvedStale = core.detectRecurringErrorPatterns([], [evSingleMethod, evSolvedWithStaleMiss], []);
+		assert.equal(
+			withSolvedStale.find((p) => p.causeKey === "method"),
+			undefined,
+			"A solved entry with a leftover missClass must not create a recurring pattern",
+		);
 	});
 
 	it("persists pattern confirm/edit/dismiss decisions and ensures rejecting never alters profile preferences", () => {
@@ -171,6 +220,7 @@ describe("E06 recurring error patterns (core + server + backup)", () => {
 describe("E06 personal strategies, tutor isolation, non-causal trends, and C03 proposals", () => {
 	beforeEach(() => {
 		server.clearPersonalProfile("all");
+		stores.learnerStore.saveObservations([]);
 	});
 
 	it("supports creating, editing, deactivating, counting usage, and rating subjective benefit completely without tutor or sharing", () => {
@@ -321,7 +371,30 @@ describe("E06 personal strategies, tutor isolation, non-causal trends, and C03 p
 		server.changeTutorContext({ action: "exclude", chatId: physChat.id, key: "preferences.strategy.strat_phys", excluded: true });
 		assert.doesNotMatch(server.buildTutorMemoryBriefForChat(stores.chatStore.getChat(physChat.id)!) ?? "", /free-body diagram/);
 
-		// Spoiler protection hides strategy text during an active problem
+		// Spoiler protection hides strategy description AND taskType during an active problem (Finding 2)
+		const stratWithSpoilerTaskType = server.getPersonalProfile();
+		server.savePersonalProfile({
+			...stratWithSpoilerTaskType,
+			preferences: {
+				...stratWithSpoilerTaskType.preferences,
+				strategies: [
+					...(stratWithSpoilerTaskType.preferences.strategies ?? []),
+					{
+						id: "strat_spoiler_type",
+						description: "Check inner derivative first.",
+						scopeKind: "all",
+						subjects: [],
+						taskType: "Use substitution",
+						active: true,
+						origin: "self",
+						usageCount: 0,
+						subjectiveRating: "unrated",
+						createdAt: now,
+						updatedAt: now,
+					},
+				],
+			},
+		});
 		function tool(name: string, id: string, input: JsonObject) {
 			return [
 				{ ...fauxAssistantMessage([fauxToolCall(name, input, { id })], { stopReason: "toolUse" }), id: "pose-" + id },
@@ -338,7 +411,116 @@ describe("E06 personal strategies, tutor isolation, non-causal trends, and C03 p
 			];
 		}
 		stores.chatStore.saveMessages(physChat.id, tool("problem", "p_strat", { statement: "Solve", mode: "recall", modelSolution: "1" }));
-		assert.doesNotMatch(JSON.stringify(server.sessionTutorContext(physChat.id)), /Estimate the magnitude/);
+		const shieldedJson = JSON.stringify(server.sessionTutorContext(physChat.id));
+		assert.doesNotMatch(shieldedJson, /Estimate the magnitude/);
+		assert.doesNotMatch(shieldedJson, /Use substitution/, "Spoiler protection must redact strategy taskType as well as description");
+	});
+
+	it("preserves strategy expiry across pause, save, and reactivate (Finding 1) and rejects empty subject-scoped tutor strategies (Finding 3)", () => {
+		server.changeTutorContext({ action: "manualOnly", enabled: false });
+		server.changeTutorContext({ action: "share", enabled: true });
+
+		applyCuratorDiff({
+			summary: "Expiry and scope check",
+			watchpointUpserts: [],
+			watchpointResolutions: [],
+			observationUpserts: [
+				{
+					kind: "effective_scaffold",
+					scope: "subject",
+					subject: "Physics",
+					statement: "Label force vectors first.",
+					competencyIds: [],
+					evidenceIds: ["ev_exp_1"],
+					falsificationCondition: "Reconsider after two clean force problems.",
+				},
+				{
+					kind: "effective_scaffold",
+					scope: "subject",
+					subject: "Physics",
+					statement: "Check signs on acceleration.",
+					competencyIds: [],
+					evidenceIds: ["ev_exp_2"],
+					falsificationCondition: "Reconsider after two clean kinematics problems.",
+				},
+			],
+		});
+
+		const proposals = server.profileOverview().proposals;
+		const [firstProp, secondProp] = proposals;
+		assert.ok(firstProp && secondProp);
+
+		// Finding 3: scopeKind="subjects" with empty subjects must be rejected, NEVER widened to "all"
+		assert.throws(
+			() =>
+				server.changeTutorContext({
+					action: "accept",
+					id: firstProp.id,
+					at: firstProp.at,
+					target: "strategy",
+					value: firstProp.value,
+					scopeKind: "subjects",
+					subjects: [],
+					baseline: server.getPersonalProfile().updatedAt,
+				}),
+			/subject/i,
+		);
+		assert.equal(server.getPersonalProfile().preferences.strategies, undefined, "Rejected empty-subject accept must not save strategy");
+
+		// Finding 1: accept with expiry, expire it, pause -> save -> reactivate -> expiry must remain intact!
+		const futureUntil = new Date(Date.now() + 60_000).toISOString();
+		server.changeTutorContext({
+			action: "accept",
+			id: secondProp.id,
+			at: secondProp.at,
+			target: "strategy",
+			value: secondProp.value,
+			scopeKind: "subjects",
+			subjects: ["Physics"],
+			until: futureUntil,
+			baseline: server.getPersonalProfile().updatedAt,
+		});
+		const saved = server.getPersonalProfile();
+		const strat = saved.preferences.strategies![0]!;
+		const expiryKey = `preferences.strategy.${strat.id}`;
+		assert.equal(server.profileOverview().rules.expiry[expiryKey], futureUntil);
+
+		// Backdate expiry into the past so it is expired
+		const pastExpiry = "2020-01-01T00:00:00.000Z";
+		withAppTransaction((db) => {
+			const row = db.prepare("SELECT payload_json FROM kv_state WHERE key = 'profile_rules'").get() as { payload_json: string };
+			const rules = JSON.parse(row.payload_json) as { expiry: Record<string, string> };
+			rules.expiry[expiryKey] = pastExpiry;
+			db.prepare("UPDATE kv_state SET payload_json = ? WHERE key = 'profile_rules'").run(JSON.stringify(rules));
+		});
+
+		const physChat = stores.chatStore.createChat("Physics Expiry", "practice", { subject: "Physics" });
+		assert.doesNotMatch(server.buildTutorMemoryBriefForChat(physChat) ?? "", /Check signs on acceleration/);
+
+		// Pause strategy and save
+		server.savePersonalProfile({
+			...server.getPersonalProfile(),
+			preferences: {
+				...server.getPersonalProfile().preferences,
+				strategies: [{ ...strat, active: false }],
+			},
+		});
+		assert.equal(server.profileOverview().rules.expiry[expiryKey], pastExpiry, "Pausing must not delete the expiry rule");
+
+		// Reactivate strategy and save -> must STILL be expired and NOT shared!
+		server.savePersonalProfile({
+			...server.getPersonalProfile(),
+			preferences: {
+				...server.getPersonalProfile().preferences,
+				strategies: [{ ...strat, active: true }],
+			},
+		});
+		assert.equal(server.profileOverview().rules.expiry[expiryKey], pastExpiry, "Reactivating must preserve the expiry rule");
+		assert.doesNotMatch(
+			server.buildTutorMemoryBriefForChat(physChat) ?? "",
+			/Check signs on acceleration/,
+			"Expired strategy must remain unshared after pause and reactivate",
+		);
 	});
 
 	it("accepts tutor strategy suggestions into profile strategies and leaves preferences untouched on rejection", () => {
@@ -460,6 +642,56 @@ describe("E06 personal strategies, tutor isolation, non-causal trends, and C03 p
 		assert.equal(trend.independentSolvedSince, 1, "Hinted solve must not count as independent solve");
 		assert.match(trend.disclaimer, /does not prove|not proof/i);
 		assert.doesNotMatch(trend.summary, /caused by|proven effective/i);
+
+		// Finding 5: rung: null does NOT count as independent R0 solve; taskType scopes out unrelated topics;
+		// unrelated subject-level tutor observations are NOT attached.
+		const factoringStrategy: import("../src/core/index.ts").PersonalLearningStrategy = {
+			id: "strat_factoring",
+			description: "Look for common factors first.",
+			scopeKind: "subjects",
+			subjects: ["Mathematics"],
+			taskType: "Factoring",
+			active: true,
+			origin: "self",
+			usageCount: 1,
+			subjectiveRating: "unrated",
+			createdAt: "2026-12-15T00:00:00.000Z",
+			updatedAt: "2026-12-15T00:00:00.000Z",
+		};
+		const geometryNullRung = makeEvidence({
+			id: "ev_geom_null",
+			at: "2026-12-18T10:00:00.000Z",
+			subject: "Mathematics",
+			topic: "Geometry",
+			promptSummary: "Find the area of a right triangle",
+			original: { outcome: "solved", rung: null, missClass: null, verdict: "Solved", gradingMethod: "ai_assessment" },
+		});
+		const factoringNullRung = makeEvidence({
+			id: "ev_fact_null",
+			at: "2026-12-19T10:00:00.000Z",
+			subject: "Mathematics",
+			topic: "Factoring",
+			promptSummary: "Factor x^2 - 9",
+			original: { outcome: "solved", rung: null, missClass: null, verdict: "Solved", gradingMethod: "ai_assessment" },
+		});
+		const unrelatedObs: import("../src/core/index.ts").StrategyObservationSummary[] = [
+			{
+				id: "obs_unrelated_math",
+				kind: "effective_scaffold",
+				scope: "subject",
+				subject: "Mathematics",
+				statement: "Draw coordinate axes for geometry proofs.",
+				status: "confirmed",
+			},
+		];
+		const strictTrend = core.computeStrategyObservedTrend(
+			factoringStrategy,
+			[geometryNullRung, factoringNullRung],
+			unrelatedObs,
+		);
+		assert.equal(strictTrend.comparableSince, 1, "Unrelated Geometry task must not count for a Factoring strategy");
+		assert.equal(strictTrend.independentSolvedSince, 0, "rung: null must not count as verified independent R0 solve");
+		assert.equal(strictTrend.tutorObservation, undefined, "Unrelated same-subject observation must not attach to strategy");
 	});
 
 	it("preserves strategies and error pattern decisions across V2 backup export and restore", async () => {
@@ -493,9 +725,13 @@ describe("E06 personal strategies, tutor isolation, non-causal trends, and C03 p
 		const backup = await server.createBackupSnapshotV2Async({ dataDir, reason: "manual", includeLibrary: false });
 		assert.ok(backup.id);
 
-		// Wipe profile & change pattern decision, then merge-restore backup
+		// Wipe profile AND delete error_pattern:* rows before merge-restore to genuinely prove pattern recovery
 		server.clearPersonalProfile("all");
+		withAppTransaction((db) => {
+			db.prepare("DELETE FROM kv_state WHERE key >= 'error_pattern:' AND key < 'error_pattern;'").run();
+		});
 		assert.equal(server.getPersonalProfile().preferences.strategies, undefined);
+		assert.equal(server.listErrorPatternDecisions().length, 0);
 
 		const restored = await server.restoreBackupSnapshotV2Async({ id: backup.id, dataDir, mode: "merge" });
 		assert.equal(restored.dryRun, false);

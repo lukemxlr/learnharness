@@ -17,6 +17,7 @@ import {
 	type MissClass,
 } from "../contracts/learner.ts";
 import type { PersonalLearningStrategy } from "./personal-profile.ts";
+import { isIndependentUnassistedProof } from "./status.ts";
 
 export type ErrorPatternStatus = "unconfirmed" | "confirmed" | "dismissed";
 
@@ -57,6 +58,9 @@ export interface ComparableEvidenceSummary {
 	at: string;
 	subject: string;
 	topic: string;
+	promptSummary?: string;
+	questionMode?: string;
+	sourceKind?: string;
 	independentSolved: boolean;
 }
 
@@ -156,6 +160,7 @@ export function detectRecurringErrorPatterns(
 
 	for (const note of notes) {
 		const linked = note.evidenceId ? evidenceById.get(note.evidenceId) : undefined;
+		if (linked && isEvidenceExcluded(linked)) continue;
 		for (const rawCause of note.causes) {
 			const bucket = ensureBucket(rawCause);
 			if (!bucket) continue;
@@ -176,10 +181,11 @@ export function detectRecurringErrorPatterns(
 		}
 	}
 
+	const struggleOutcomes = new Set(["incorrect", "surrendered", "moved_on", "partial", "solved_with_hints"]);
 	for (const entry of evidence) {
 		if (isEvidenceExcluded(entry)) continue;
 		const { assessment } = effectiveAssessmentOf(entry);
-		if (!assessment.missClass) continue;
+		if (!assessment.missClass || !struggleOutcomes.has(assessment.outcome)) continue;
 		const causeLabel = MISS_CLASS_CAUSE_LABELS[assessment.missClass];
 		const bucket = ensureBucket(causeLabel);
 		if (!bucket || bucket.seenEvidenceIds.has(entry.id)) continue;
@@ -229,14 +235,9 @@ export function detectRecurringErrorPatterns(
 }
 
 function isStrictIndependentSolve(entry: EvidenceEntry): boolean {
-	if (isEvidenceExcluded(entry)) return false;
-	if (entry.independence === "uncertain" || entry.independence === "automated" || entry.independence === "stuck") {
-		return false;
-	}
-	const { assessment, isManualOverride } = effectiveAssessmentOf(entry);
-	if (isManualOverride) return false;
-	if (assessment.outcome !== "solved") return false;
-	if (assessment.rung !== null && assessment.rung !== "R0") return false;
+	if (!isIndependentUnassistedProof(entry)) return false;
+	const { assessment } = effectiveAssessmentOf(entry);
+	if (assessment.rung !== "R0") return false;
 	if (hasConfirmedSupport(entry, assessment)) return false;
 	return true;
 }
@@ -250,6 +251,9 @@ export function summarizeComparableEvidence(evidence: readonly EvidenceEntry[]):
 			at: entry.at,
 			subject: entry.subject,
 			topic: entry.topic,
+			...(entry.promptSummary ? { promptSummary: entry.promptSummary } : {}),
+			...(entry.questionMode ? { questionMode: entry.questionMode } : {}),
+			sourceKind: entry.sourceKind,
 			independentSolved: isStrictIndependentSolve(entry),
 		});
 	}
@@ -258,6 +262,24 @@ export function summarizeComparableEvidence(evidence: readonly EvidenceEntry[]):
 
 function isComparableSummary(item: EvidenceEntry | ComparableEvidenceSummary): item is ComparableEvidenceSummary {
 	return "independentSolved" in item;
+}
+
+function matchesStrategyTaskType(taskType: string | undefined, item: ComparableEvidenceSummary): boolean {
+	const trimmed = taskType?.trim().toLowerCase();
+	if (!trimmed) return true;
+	const haystack = [item.topic, item.promptSummary ?? "", item.questionMode ?? "", item.sourceKind ?? ""]
+		.join(" ")
+		.toLowerCase();
+	if (haystack.includes(trimmed)) return true;
+	const tokens = trimmed.match(/[\p{L}\p{N}]{2,}/gu) ?? [];
+	if (tokens.length === 0) return false;
+	return tokens.some((token) => {
+		if (haystack.includes(token)) return true;
+		if ((token === "exam" || token === "exams" || token === "klausur" || token === "klausuren") && (item.sourceKind === "exam_sim" || item.questionMode === "exam_task")) {
+			return true;
+		}
+		return false;
+	});
 }
 
 export function computeStrategyObservedTrend(
@@ -275,6 +297,9 @@ export function computeStrategyObservedTrend(
 				at: item.at,
 				subject: item.subject,
 				topic: item.topic,
+				...(item.promptSummary ? { promptSummary: item.promptSummary } : {}),
+				...(item.questionMode ? { questionMode: item.questionMode } : {}),
+				sourceKind: item.sourceKind,
 				independentSolved: isStrictIndependentSolve(item),
 			});
 		}
@@ -282,8 +307,10 @@ export function computeStrategyObservedTrend(
 
 	const subjectSet = new Set(strategy.subjects.map((s) => s.trim().toLowerCase()));
 	const scoped = summaries.filter((item) => {
-		if (strategy.scopeKind === "all") return true;
-		return subjectSet.has(item.subject.trim().toLowerCase());
+		const subjectOk =
+			strategy.scopeKind === "all" || subjectSet.has(item.subject.trim().toLowerCase());
+		if (!subjectOk) return false;
+		return matchesStrategyTaskType(strategy.taskType, item);
 	});
 
 	const createdMs = Date.parse(strategy.createdAt);
@@ -304,10 +331,11 @@ export function computeStrategyObservedTrend(
 		}
 	}
 
-	const scopeDesc =
+	const subjectDesc =
 		strategy.scopeKind === "subjects" && strategy.subjects.length > 0
 			? strategy.subjects.join(", ")
 			: "all subjects";
+	const scopeDesc = strategy.taskType?.trim() ? `${subjectDesc} · ${strategy.taskType.trim()}` : subjectDesc;
 
 	let summary: string;
 	if (comparableSince === 0 && comparableBefore === 0) {
@@ -320,15 +348,9 @@ export function computeStrategyObservedTrend(
 		summary = `Before (${scopeDesc}): ${independentSolvedBefore}/${comparableBefore} solved independently · Since added: ${independentSolvedSince}/${comparableSince} solved independently.`;
 	}
 
-	const matchedObs = observations.find(
-		(o) =>
-			(strategy.sourceObservationId && o.id === strategy.sourceObservationId) ||
-			(o.status !== "archived" &&
-				o.kind === "effective_scaffold" &&
-				(strategy.scopeKind === "all"
-					? o.scope === "general"
-					: Boolean(o.subject && subjectSet.has(o.subject.trim().toLowerCase())))),
-	);
+	const matchedObs = strategy.sourceObservationId
+		? observations.find((o) => o.id === strategy.sourceObservationId)
+		: undefined;
 
 	return {
 		comparableBefore,

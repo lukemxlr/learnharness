@@ -208,6 +208,10 @@ function Proposal({
 	const [strategySubjects, setStrategySubjects] = useState(p.subject ?? "");
 	const [strategyTaskType, setStrategyTaskType] = useState(p.topic ?? "");
 	const [until, setUntil] = useState("");
+	const parsedStrategySubjects = strategySubjects
+		.split(",")
+		.map((s) => s.trim())
+		.filter(Boolean);
 	const prior = subjectId
 		? profile.subjects.find((s) => s.id === subjectId)?.instructions
 		: profile.preferences.freeformNotes;
@@ -301,7 +305,7 @@ function Proposal({
 			<div className="flex flex-wrap items-center gap-2">
 				<Button
 					className="min-h-11"
-					disabled={!value.trim() || (target === "strategy" && strategyScopeKind === "subjects" && !strategySubjects.trim())}
+					disabled={!value.trim() || (target === "strategy" && strategyScopeKind === "subjects" && parsedStrategySubjects.length === 0)}
 					onClick={() =>
 						void change({
 							action: "accept",
@@ -313,10 +317,7 @@ function Proposal({
 							...(target === "strategy"
 								? {
 										scopeKind: strategyScopeKind,
-										subjects: strategySubjects
-											.split(",")
-											.map((s) => s.trim())
-											.filter(Boolean),
+										subjects: parsedStrategySubjects,
 										taskType: strategyTaskType.trim(),
 									}
 								: {}),
