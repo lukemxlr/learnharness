@@ -32,6 +32,10 @@ async function openStep(step:ReviewStep) {
 type Round={steps:ReviewStep[];index:number;path:string};
 const ReviewContext=createContext<{start:(steps:ReviewStep[])=>void;busy:boolean;error:string}|null>(null);
 
+export function useReviewHost() {
+	return useContext(ReviewContext);
+}
+
 export function ReviewHost({children}:{children:ReactNode}) {
 	const router=useRouter();
 	const path=usePathname();

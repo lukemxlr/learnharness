@@ -14,6 +14,8 @@ import { effectiveSettings, stores } from "./stores.ts";
 import { errorRecovery, resolveLearnerSettings } from "../core/learner/status.ts";
 import type { ReviewPool, ReviewTopic } from "../core/learner/mixed-review.ts";
 import { listErrorNotes } from "./error-notes.ts";
+import { applyModeToRecommendations } from "../core/learner/study-modes.ts";
+import { getActiveStudyMode, getStudyModesOverview } from "./study-modes.ts";
 
 export function skippedRecommendationIds(req: Request) {
 	const raw = new URL(req.url).searchParams.get("skip") ?? "";
@@ -31,7 +33,14 @@ export function getStudyRecommendations(now: Date, skippedIds?: ReadonlySet<stri
 	const recentlyShown = recentCardSolutions(new Map(Object.entries(memory.canonicalCompetencyIds ?? {})));
 	const active = buildRecommendationSnapshot({ ...memory, goals, flashcards, skippedIds,
 		recentlyShown: id => recentlyShown(id, now.getTime()) }, budget);
-	return { memory, goals, flashcards, ...active };
+	const activeMode = getActiveStudyMode(now);
+	return {
+		memory,
+		goals,
+		flashcards,
+		...active,
+		recommendations: applyModeToRecommendations(active.recommendations, activeMode),
+	};
 }
 
 export function mixedReviewPool(study:ReturnType<typeof getStudyRecommendations>):ReviewPool {
@@ -123,6 +132,9 @@ export function getDashboardSnapshot(now = new Date(), skippedIds?: ReadonlySet<
 		memory.competencies.length === 0 &&
 		flashcards.totalCards === 0;
 
+	const reviewPool = mixedReviewPool(study);
+	const studyModes = getStudyModesOverview(now, { goals, competencies, recentSessions, reviewPool });
+
 	return {
 		isColdStart,
 		exams,
@@ -132,7 +144,8 @@ export function getDashboardSnapshot(now = new Date(), skippedIds?: ReadonlySet<
 		recentSessions,
 		achievements,
 		recommendationsByBudget: recommendations,
-		reviewPool: mixedReviewPool(study),
+		reviewPool,
+		studyModes,
 		memorySummary: {
 			totalCompetencies: competencies.length,
 			consolidated,

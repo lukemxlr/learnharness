@@ -1,5 +1,6 @@
 "use client";
 import { ProfileContext } from "./tutor-context";
+import { StudyModesSection } from "./study-modes-section";
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
@@ -14,6 +15,7 @@ import {
 	type PersonalLearningProfile,
 	type PersonalProfileSection,
 	type StrategyObservationSummary,
+	type StudyModesOverview,
 } from "@/src/core";
 import {
 	BackgroundStep,
@@ -39,10 +41,12 @@ export function PersonalProfilePage({
 	initialProfile,
 	comparableEvidence = [],
 	strategyObservations = [],
+	initialStudyModes,
 }: {
 	initialProfile: PersonalLearningProfile;
 	comparableEvidence?: ComparableEvidenceSummary[];
 	strategyObservations?: StrategyObservationSummary[];
+	initialStudyModes?: StudyModesOverview;
 }) {
 	const { profile } = usePersonalProfile(initialProfile);
 	const [baselineProfile, setBaselineProfile] = useState<PersonalLearningProfile>(initialProfile);
@@ -299,6 +303,8 @@ export function PersonalProfilePage({
 							onClearSection={() => void handleClearSection("preferences")}
 						/>
 					</section>
+
+					<StudyModesSection initial={initialStudyModes} />
 
 					<div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border bg-card/50 px-5 py-4">
 						<div className="space-y-0.5">

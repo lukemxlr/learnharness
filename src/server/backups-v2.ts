@@ -51,6 +51,8 @@ import type {
 import type { LibraryCatalog } from "../core/contracts/library.ts";
 import { parsePersonalProfileBody, PERSONAL_PROFILE_VERSION } from "../core/learner/personal-profile.ts";
 import { PERSONAL_PROFILE_KV_KEY } from "../store/sqlite/personal-profile.ts";
+import { parseStudyModesState, STUDY_MODES_VERSION } from "../core/learner/study-modes.ts";
+import { STUDY_MODES_KV_KEY } from "../store/sqlite/study-modes.ts";
 import {
 	hasBackgroundUsageTable,
 	mergeBackgroundUsageEvents,
@@ -1139,6 +1141,18 @@ function validateKvStateJsonColumns(db: DatabaseSync, dbPath: string): void {
 		} else if (key === WEEK_KEY) {
 			if (!weekSchema.safeParse(payload).success || payload.updatedAt !== row.updated_at) {
 				stagedSemanticFailure(dbPath, location, "Invalid weekly plan");
+			}
+		} else if (key === STUDY_MODES_KV_KEY) {
+			if (!isStrictIsoUtcTimestamp(row.updated_at)) {
+				stagedSemanticFailure(dbPath, location, "kv_state.updated_at must be a valid ISO-8601 UTC timestamp");
+			}
+			if (payload.version !== STUDY_MODES_VERSION) {
+				stagedSemanticFailure(dbPath, location, `study_modes.version must be ${STUDY_MODES_VERSION}`);
+			}
+			const parsed = parseStudyModesState(payload);
+			if (!parsed.ok) stagedSemanticFailure(dbPath, location, parsed.error);
+			if (parsed.state.updatedAt !== row.updated_at) {
+				stagedSemanticFailure(dbPath, location, "study_modes.updatedAt disagrees with kv_state.updated_at");
 			}
 		} else if (key === DAILY_GOAL_KV_KEY) {
 			if (!isStrictIsoUtcTimestamp(row.updated_at)) {
@@ -3009,6 +3023,27 @@ function mergeSqliteDatabasesInStaging(mergedDbPath: string, incomingDbPath: str
 							PERSONAL_PROFILE_KV_KEY,
 							incPersonalProfile.updated_at,
 							JSON.stringify(normalizedPayload),
+						);
+					}
+				}
+			}
+			const incStudyModes = incomingDb
+				.prepare("SELECT updated_at, payload_json FROM kv_state WHERE key = ?")
+				.get(STUDY_MODES_KV_KEY) as { updated_at: string; payload_json: string } | undefined;
+			if (incStudyModes) {
+				const parsedStudyModes = parseStudyModesState(JSON.parse(incStudyModes.payload_json));
+				if (parsedStudyModes.ok && isStrictIsoUtcTimestamp(incStudyModes.updated_at)) {
+					const exStudyModes = selectTargetKvUpdatedAt.get(STUDY_MODES_KV_KEY) as
+						| { updated_at: string }
+						| undefined;
+					if (
+						!exStudyModes ||
+						parseTimestampMs(incStudyModes.updated_at) > parseTimestampMs(exStudyModes.updated_at)
+					) {
+						upsertKvState.run(
+							STUDY_MODES_KV_KEY,
+							incStudyModes.updated_at,
+							JSON.stringify({ ...parsedStudyModes.state, updatedAt: incStudyModes.updated_at }),
 						);
 					}
 				}

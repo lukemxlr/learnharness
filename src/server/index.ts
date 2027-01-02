@@ -80,6 +80,7 @@ export * from "./role-engine.ts";
 export * from "./background-policy.ts";
 export * from "./learner-memory.ts";
 export * from "./personal-profile.ts";
+export * from "./study-modes.ts";
 export * from "./tutor-context.ts";
 export * from "./activity-index.ts";
 export { getProgressActivity } from "./progress.ts";

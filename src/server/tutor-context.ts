@@ -11,6 +11,9 @@ import {
 import { parsePersonalProfileBody } from "../core/learner/personal-profile.ts";
 import { withAppReadTransaction, withAppTransaction, emitAppDbEvent } from "../store/sqlite/db.ts";
 import { readPersonalProfile, writePersonalProfile } from "../store/sqlite/personal-profile.ts";
+import { readStudyModes } from "../store/sqlite/study-modes.ts";
+import { applyModeToProfileForTutor, resolveActiveStudyMode } from "../core/learner/study-modes.ts";
+import { toDateKey } from "../core/activity/index-model.ts";
 import {
 	readRules,
 	readContext,
@@ -88,7 +91,8 @@ export function sessionTutorContext(chatId: string): TutorContextView {
 	const session = chat.learningContext?.contextExclusions ?? [];
 	return withAppReadTransaction((db) => {
 		const rules = readRules(db);
-		const fields = profileFields(readPersonalProfile(db));
+		const activeMode = resolveActiveStudyMode(readStudyModes(db), toDateKey(new Date()));
+		const fields = profileFields(applyModeToProfileForTutor(readPersonalProfile(db), activeMode));
 		const history = stores.learnerStore;
 		const add = (key: string, label: string, value: string) => fields.push({ key, label, value });
 		for (const c of history.listCompetencies())

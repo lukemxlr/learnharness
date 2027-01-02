@@ -35,6 +35,9 @@ import { emitAppDbEvent, withAppTransaction, withAppReadTransaction } from "../s
 import { eligibleProfileFields, type TutorField } from "../core/learner/tutor-context.ts";
 import { readRules } from "../store/sqlite/tutor-context.ts";
 import { readPersonalProfile } from "../store/sqlite/personal-profile.ts";
+import { readStudyModes } from "../store/sqlite/study-modes.ts";
+import { applyModeToProfileForTutor, resolveActiveStudyMode } from "../core/learner/study-modes.ts";
+import { toDateKey } from "../core/activity/index-model.ts";
 import { daysUntilDate } from "../core/goals/readiness.ts";
 import { computeUserAdjustmentStats } from "../core/learner/accuracy.ts";
 import { buildSessionPanelView, buildTutorMemoryBrief, type SessionMemoryPanelView } from "../core/learner/brief.ts";
@@ -2155,11 +2158,17 @@ export function buildTutorMemoryBriefForChat(chat: ChatRecord): string | null {
 }
 
 export function prepareTutorContext(chat: ChatRecord) {
-	const {rules,profile} = withAppReadTransaction(db=>({rules:readRules(db),profile:readPersonalProfile(db)}));
+	const { rules, profile, studyModes } = withAppReadTransaction((db) => ({
+		rules: readRules(db),
+		profile: readPersonalProfile(db),
+		studyModes: readStudyModes(db),
+	}));
+	const activeMode = resolveActiveStudyMode(studyModes, toDateKey(new Date()));
+	const effectiveProfile = applyModeToProfileForTutor(profile, activeMode);
 	const session = chat.learningContext?.contextExclusions ?? [];
 	const excluded = new Set([...session,...rules.excluded]);
 	const disabled = !!chat.learningContext?.memoryDisabled;
-	const profileData = disabled ? [] : eligibleProfileFields(profile,rules,session,chat.learningContext?.subject);
+	const profileData = disabled ? [] : eligibleProfileFields(effectiveProfile, rules, session, chat.learningContext?.subject);
 	const fields: TutorField[] = [...profileData];
 	const linkedGoal = chat.learningContext?.goalId
 		? stores.goalsStore.getGoal(chat.learningContext.goalId)

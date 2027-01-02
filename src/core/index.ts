@@ -129,6 +129,7 @@ export * from "./learner/accuracy.ts";
 export * from "./learner/recommendations.ts";
 export * from "./learner/mixed-review.ts";
 export * from "./learner/patterns-strategies.ts";
+export * from "./learner/study-modes.ts";
 export * from "./learner/personal-profile.ts";
 export * from "./learner/tutor-context.ts";
 export * from "./language.ts";

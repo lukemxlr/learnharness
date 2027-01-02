@@ -5,6 +5,8 @@
  */
 
 import { getPersonalProfile } from "./personal-profile.ts";
+import { getStudyModesState } from "./study-modes.ts";
+import { applyModeToDailyGoalTarget, resolveActiveStudyMode } from "../core/learner/study-modes.ts";
 import { withAppTransaction } from "../store/sqlite/db.ts";
 import { readPersonalProfile, writePersonalProfile } from "../store/sqlite/personal-profile.ts";
 import { PERSONAL_PROFILE_DAILY_GOAL_MIN, PERSONAL_PROFILE_DAILY_GOAL_MAX } from "../core/learner/personal-profile.ts";
@@ -94,9 +96,12 @@ function loadState(): DailyGoalState {
 	return stores.dailyGoalStore.readState() ?? createEmptyDailyGoalState(EMPTY_STATE_UPDATED_AT);
 }
 
-// Keep the target in the voluntary profile only. The time log survives profile deletion.
-export function projectionState(): DailyGoalState {
-	return { ...loadState(), dailyGoalMinutes: getPersonalProfile().preferences.dailyGoalMinutes ?? null };
+// Keep the target in the voluntary profile only; an active study mode overlays it temporarily without mutating normal settings.
+export function projectionState(dateKey = toDateKey(new Date())): DailyGoalState {
+	const normalTarget = getPersonalProfile().preferences.dailyGoalMinutes ?? null;
+	const active = resolveActiveStudyMode(getStudyModesState(), dateKey);
+	const { effectiveTarget } = applyModeToDailyGoalTarget(normalTarget, active);
+	return { ...loadState(), dailyGoalMinutes: effectiveTarget };
 }
 
 function ensureNow(now?: Date): Date {
@@ -499,7 +504,7 @@ export function getDailyLearningTime(options: {
 	const nowDate = ensureNow(options.now);
 	const date = validateDate(options.date);
 	const goalId = normalizeReadGoalId(options.goalId);
-	const state = projectionState();
+	const state = projectionState(date);
 	const activity = collectActivityEstimate();
 	return projectDailyLearningTime({ date, state, nowMs: nowDate.getTime(), goalId, activity });
 }
@@ -530,7 +535,7 @@ export function getDailyGoalSnapshot(options: {
 	const today = toDateKey(nowDate);
 	const date = normalizeReadDate(options.date, today);
 	const goalId = normalizeReadGoalId(options.goalId);
-	const state = projectionState();
+	const state = projectionState(date);
 	const activity = collectActivityEstimate();
 	const day = projectDailyLearningTime({ date, state, nowMs: nowDate.getTime(), goalId, activity });
 	const entries: DailyGoalEntryView[] = buildDailyGoalEntryViews({ date, state, nowMs: nowDate.getTime(), goalId });
