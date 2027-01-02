@@ -10,6 +10,8 @@ import {
 	buildFallbackPdfBytes,
 	buildProgressReportXlsxEntries,
 	buildReportFilename,
+	capGeneratedPeriodKeys,
+	compareReportIsoUtc,
 	createDefaultReportConfig,
 	formatProgressReportCsv,
 	formatProgressReportHtml,
@@ -152,7 +154,6 @@ function writeReportFileAtomically(
 		throw new ProgressReportError("Invalid report filename.");
 	}
 	const partialPath = path.join(/* turbopackIgnore: true */ canonicalFolder, `.${filename}.${randomUUID()}.partial`);
-	const finalPath = path.join(/* turbopackIgnore: true */ canonicalFolder, filename);
 	let staged = false;
 	try {
 		const fd = fs.openSync(/* turbopackIgnore: true */ partialPath, "wx", 0o600);
@@ -163,11 +164,43 @@ function writeReportFileAtomically(
 			fs.closeSync(fd);
 		}
 		staged = true;
-		// Re-check folder boundary right before atomic rename
+		// Re-check folder boundary right before atomic placement
 		validateDestinationFolder(canonicalFolder, dataDir);
-		fs.renameSync(/* turbopackIgnore: true */ partialPath, /* turbopackIgnore: true */ finalPath);
+
+		const ext = path.extname(filename);
+		const stem = ext ? filename.slice(0, -ext.length) : filename;
+		let finalName = filename;
+		for (let attempt = 0; attempt < 20; attempt++) {
+			const candidate = attempt === 0 ? filename : `${stem}-${attempt + 1}${ext}`;
+			const targetPath = path.join(/* turbopackIgnore: true */ canonicalFolder, candidate);
+			try {
+				// Atomic non-overwriting placement via hard link + unlink of partial
+				fs.linkSync(/* turbopackIgnore: true */ partialPath, /* turbopackIgnore: true */ targetPath);
+				fs.rmSync(/* turbopackIgnore: true */ partialPath, { force: true });
+				staged = false;
+				finalName = candidate;
+				return { canonicalFolder, finalName };
+			} catch (err) {
+				const code = (err as NodeJS.ErrnoException).code;
+				if (code === "EEXIST") continue;
+				// Filesystem without hard-link support: check non-existence then rename
+				if (code === "EXDEV" || code === "EPERM" || code === "ENOTSUP" || code === "ENOSYS") {
+					if (fs.existsSync(/* turbopackIgnore: true */ targetPath)) continue;
+					fs.renameSync(/* turbopackIgnore: true */ partialPath, /* turbopackIgnore: true */ targetPath);
+					staged = false;
+					finalName = candidate;
+					return { canonicalFolder, finalName };
+				}
+				throw err;
+			}
+		}
+		const uniqueName = `${stem}-${randomUUID().slice(0, 8)}${ext}`;
+		fs.renameSync(
+			/* turbopackIgnore: true */ partialPath,
+			/* turbopackIgnore: true */ path.join(/* turbopackIgnore: true */ canonicalFolder, uniqueName),
+		);
 		staged = false;
-		return { canonicalFolder, finalName: filename };
+		return { canonicalFolder, finalName: uniqueName };
 	} finally {
 		if (staged) {
 			try {
@@ -240,10 +273,11 @@ function buildReportDataInternal(
 		return dk >= period.from && dk <= period.to && dk <= today && evidenceMatchesScope(ev);
 	});
 
-	// Study time + Statistics share the exact same filtered projection
+	// Study time + Statistics + Reviews share the exact same filtered projection
 	let studyTimeSection: ReportStudyTimeSection | undefined;
 	let statisticsSection: ReportStatisticsSection | undefined;
-	if (sectionSet.has("study_time") || sectionSet.has("statistics")) {
+	let filteredTimeSeriesByDate: Map<string, number> | undefined;
+	if (sectionSet.has("study_time") || sectionSet.has("statistics") || sectionSet.has("reviews")) {
 		const baseState = projectionState(today);
 		const subjectOfEntry = (entry: { subject?: string; goalId?: string }) =>
 			entry.subject?.trim() || goalSubjectById.get(entry.goalId ?? "") || "Unassigned";
@@ -279,6 +313,8 @@ function buildReportDataInternal(
 			nowMs: now.getTime(),
 			goalMinutesForDate,
 		});
+
+		filteredTimeSeriesByDate = new Map(series.map((d) => [d.date, d.date > today ? 0 : d.totalMinutes]));
 
 		// Group entries by subject for per-subject breakdown (without double-counting)
 		const entriesBySubject = new Map<string, typeof filteredEntries>();
@@ -341,7 +377,7 @@ function buildReportDataInternal(
 			if (goalMet) dailyGoalMetDays++;
 
 			const daySubjects: Record<string, number> = {};
-			if (mins > 0) {
+			if (mins > 0 && sectionSet.has("study_time")) {
 				const positive: Array<[string, number]> = [];
 				for (const [label, entries] of entriesBySubject) {
 					const proj = projectDailyLearningTime({
@@ -562,30 +598,59 @@ function buildReportDataInternal(
 	if (sectionSet.has("reviews")) {
 		const journalOverview = getJournalReviewsOverview(now);
 		const entryById = new Map(journalOverview.state.entries.map((e) => [e.id, e]));
-		reviewsSection = journalOverview.reviews
-			.filter((rev) => rev.to >= period.from && rev.from <= period.to)
-			.map((rev) => ({
+		const filteredReviews: ReportReviewRow[] = [];
+		for (const rev of journalOverview.reviews) {
+			if (rev.to < period.from || rev.from > period.to) continue;
+			const clipFrom = rev.from > period.from ? rev.from : period.from;
+			const clipTo = rev.to < period.to ? rev.to : period.to;
+
+			// Compute metrics strictly clipped to [clipFrom, clipTo] and active subject/goal filters
+			let revTotalMinutes = 0;
+			let revActiveDays = 0;
+			if (filteredTimeSeriesByDate) {
+				for (const [dateKey, mins] of filteredTimeSeriesByDate) {
+					if (dateKey >= clipFrom && dateKey <= clipTo) {
+						revTotalMinutes += mins;
+						if (mins > 0) revActiveDays++;
+					}
+				}
+			}
+			const revProofCount = inPeriodEvidence.filter((ev) => {
+				if (!isIndependentUnassistedProof(ev)) return false;
+				const dk = toDateKey(new Date(Date.parse(ev.at)));
+				return dk >= clipFrom && dk <= clipTo;
+			}).length;
+
+			const reflections = rev.sharedReflections
+				.filter((r) => {
+					if (r.date < clipFrom || r.date > clipTo) return false;
+					if (subjectFilterSet.size === 0 && goalFilterSet.size === 0) return true;
+					const sourceEntry = entryById.get(r.entryId);
+					if (!sourceEntry) return false;
+					return matchesSubject(sourceEntry.subject) && matchesGoal(sourceEntry.goalId);
+				})
+				.map((r) => ({
+					date: r.date,
+					title: r.title ?? "",
+					excerpt: r.excerpt,
+				}));
+
+			if (revTotalMinutes === 0 && revActiveDays === 0 && revProofCount === 0 && reflections.length === 0) {
+				continue;
+			}
+			filteredReviews.push({
 				id: rev.id,
 				periodKey: rev.periodKey,
 				cadence: rev.periodKind === "week" ? "weekly" : "monthly",
-				from: rev.from,
-				to: rev.to,
-				totalMinutes: rev.metrics.totalMinutes,
-				activeDays: rev.metrics.activeDays,
-				independentProofCount: rev.metrics.independentProofCount,
-				sharedReflections: rev.sharedReflections
-					.filter((r) => {
-						if (subjectFilterSet.size === 0 && goalFilterSet.size === 0) return true;
-						const sourceEntry = entryById.get(r.entryId);
-						if (!sourceEntry) return false;
-						return matchesSubject(sourceEntry.subject) && matchesGoal(sourceEntry.goalId);
-					})
-					.map((r) => ({
-						date: r.date,
-						title: r.title ?? "",
-						excerpt: r.excerpt,
-					})),
-			}));
+				from: clipFrom,
+				to: clipTo,
+				totalMinutes: revTotalMinutes,
+				activeDays: revActiveDays,
+				independentProofCount: revProofCount,
+				sharedReflections: reflections,
+			});
+		}
+		reviewsSection = filteredReviews;
 	}
 
 	// Strictly opt-in personal profile
@@ -691,8 +756,9 @@ async function renderReportBytesFromData(
 	data: ProgressReportData,
 	format: ReportFormat,
 	slug?: string,
+	disambiguator?: string,
 ): Promise<RenderedReportFile> {
-	const filename = buildReportFilename(data.period.periodKey, format, slug);
+	const filename = buildReportFilename(data.period.periodKey, format, slug, disambiguator);
 	const contentType = reportMimeType(format);
 
 	if (format === "json") {
@@ -806,12 +872,21 @@ export async function runDueScheduledReports(
 		if (initialState.schedules.length === 0) return result;
 
 		const templateMap = new Map(initialState.templates.map((t) => [t.id, t]));
-		const updatedSchedules = [...initialState.schedules];
+		const deliveryPatches = new Map<
+			string,
+			{
+				lastRunAt: string;
+				lastSuccessAt?: string;
+				lastPeriodKey?: string;
+				lastFileName?: string;
+				lastError?: string | null;
+				generatedPeriodKeys?: Record<string, string>;
+			}
+		>();
 		const newLogs: ReportDeliveryRecord[] = [];
 		let mutated = false;
 
-		for (let i = 0; i < updatedSchedules.length; i++) {
-			const schedule = updatedSchedules[i]!;
+		for (const schedule of initialState.schedules) {
 			if (!schedule.enabled) continue;
 			const period = resolveCompletedSchedulePeriod(schedule.cadence, today);
 			if (hasOwn(schedule.generatedPeriodKeys, period.periodKey)) {
@@ -827,7 +902,7 @@ export async function runDueScheduledReports(
 			if (!template) {
 				const errMsg = "Referenced report template is missing.";
 				mutated = true;
-				updatedSchedules[i] = { ...schedule, lastRunAt: nowIso, lastError: errMsg, updatedAt: nowIso };
+				deliveryPatches.set(schedule.id, { lastRunAt: nowIso, lastError: errMsg });
 				newLogs.push({
 					id: `dlv_${randomUUID().replace(/-/g, "").slice(0, 16)}`,
 					scheduleId: schedule.id,
@@ -873,25 +948,39 @@ export async function runDueScheduledReports(
 					},
 					now,
 				);
-				const slug = `${template.name}-${schedule.id.slice(-6)}`;
-				const rendered = await renderReportBytesFromData(data, schedule.format, slug);
+				// Pass full schedule.id as non-truncated disambiguator so two schedules never collide on filename
+				const rendered = await renderReportBytesFromData(data, schedule.format, template.name, schedule.id);
+
+				// Re-check live SQLite state before writing in case schedule was disabled or removed while rendering
+				const liveSchedule = getProgressReportsState().schedules.find((s) => s.id === schedule.id);
+				if (!liveSchedule || !liveSchedule.enabled) {
+					result.skipped.push({
+						scheduleId: schedule.id,
+						periodKey: period.periodKey,
+						reason: "disabled_during_run",
+					});
+					continue;
+				}
+				if (hasOwn(liveSchedule.generatedPeriodKeys, period.periodKey)) {
+					result.skipped.push({
+						scheduleId: schedule.id,
+						periodKey: period.periodKey,
+						reason: "already_generated",
+					});
+					continue;
+				}
+
 				const { finalName } = writeReportFileAtomically(canonicalFolder, rendered.filename, rendered.bytes, dataDir);
 
 				mutated = true;
-				const nextSchedule: ReportSchedule = {
-					...schedule,
+				deliveryPatches.set(schedule.id, {
 					lastRunAt: nowIso,
 					lastSuccessAt: nowIso,
 					lastPeriodKey: period.periodKey,
 					lastFileName: finalName,
-					updatedAt: nowIso,
-					generatedPeriodKeys: {
-						...schedule.generatedPeriodKeys,
-						[period.periodKey]: nowIso,
-					},
-				};
-				delete nextSchedule.lastError;
-				updatedSchedules[i] = nextSchedule;
+					lastError: null,
+					generatedPeriodKeys: { [period.periodKey]: nowIso },
+				});
 
 				newLogs.push({
 					id: `dlv_${randomUUID().replace(/-/g, "").slice(0, 16)}`,
@@ -913,12 +1002,7 @@ export async function runDueScheduledReports(
 			} catch (err) {
 				const errMsg = err instanceof Error ? err.message.slice(0, 500) : "Could not write scheduled report.";
 				mutated = true;
-				updatedSchedules[i] = {
-					...schedule,
-					lastRunAt: nowIso,
-					lastError: errMsg,
-					updatedAt: nowIso,
-				};
+				deliveryPatches.set(schedule.id, { lastRunAt: nowIso, lastError: errMsg });
 				newLogs.push({
 					id: `dlv_${randomUUID().replace(/-/g, "").slice(0, 16)}`,
 					scheduleId: schedule.id,
@@ -942,16 +1026,31 @@ export async function runDueScheduledReports(
 		if (mutated) {
 			withAppTransaction((db) => {
 				const current = readProgressReports(db);
-				const updatedById = new Map(updatedSchedules.map((s) => [s.id, s]));
 				const mergedSchedules = current.schedules.map((s) => {
-					const u = updatedById.get(s.id);
-					if (!u) return s;
-					return {
-						...u,
-						generatedPeriodKeys: { ...s.generatedPeriodKeys, ...u.generatedPeriodKeys },
+					const patch = deliveryPatches.get(s.id);
+					if (!patch) return s;
+					// Preserve ALL live user configuration fields (enabled, destinationFolder, format, cadence, templateId)
+					const next: ReportSchedule = {
+						...s,
+						lastRunAt: patch.lastRunAt,
+						...(patch.lastSuccessAt !== undefined ? { lastSuccessAt: patch.lastSuccessAt } : {}),
+						...(patch.lastPeriodKey !== undefined ? { lastPeriodKey: patch.lastPeriodKey } : {}),
+						...(patch.lastFileName !== undefined ? { lastFileName: patch.lastFileName } : {}),
+						updatedAt: compareReportIsoUtc(s.updatedAt, nowIso) > 0 ? s.updatedAt : nowIso,
+						generatedPeriodKeys: capGeneratedPeriodKeys({
+							...s.generatedPeriodKeys,
+							...(patch.generatedPeriodKeys ?? {}),
+						}),
 					};
+					if (patch.lastError === null) {
+						delete next.lastError;
+					} else if (patch.lastError !== undefined) {
+						next.lastError = patch.lastError;
+					}
+					return next;
 				});
 				const mergedLogs = [...newLogs, ...current.deliveryLog].slice(0, REPORT_DELIVERY_LOG_MAX);
+				const nextUpdatedAt = compareReportIsoUtc(current.updatedAt, nowIso) > 0 ? current.updatedAt : nowIso;
 				writeProgressReports(
 					db,
 					{
@@ -959,7 +1058,7 @@ export async function runDueScheduledReports(
 						schedules: mergedSchedules,
 						deliveryLog: mergedLogs,
 					},
-					nowIso,
+					nextUpdatedAt,
 				);
 			});
 		}

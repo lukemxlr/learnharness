@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import {
+	capGeneratedPeriodKeys,
 	createDefaultProgressReportsState,
 	PROGRESS_REPORTS_VERSION,
 	sanitizeProgressReportsState,
@@ -27,6 +28,10 @@ export function writeProgressReports(
 ): ProgressReportsState {
 	const normalized: ProgressReportsState = {
 		...state,
+		schedules: state.schedules.map((s) => ({
+			...s,
+			generatedPeriodKeys: capGeneratedPeriodKeys(s.generatedPeriodKeys),
+		})),
 		version: PROGRESS_REPORTS_VERSION,
 		updatedAt: nowIso,
 	};

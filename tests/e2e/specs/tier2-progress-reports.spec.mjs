@@ -81,6 +81,16 @@ test("E10: live preview matches 5 export formats, privacy excluded by default, s
 		await expect(page.getByLabel("Report preview")).not.toContainText("SECRET_PROFILE_E2E_999");
 		await expect(page.getByLabel("Report preview")).not.toContainText("SECRET_JOURNAL_E2E_888");
 
+		// Finding 5: Toggling private journal without updating preview disables exports and warns user
+		const privateJournalBox = page.getByLabel("Include private journal entries");
+		await privateJournalBox.click();
+		await expect(privateJournalBox).toBeChecked();
+		await expect(page.getByTestId("preview-stale-notice")).toBeVisible();
+		await expect(page.getByRole("button", { name: "JSON" })).toBeDisabled();
+		await privateJournalBox.click();
+		await expect(privateJournalBox).not.toBeChecked();
+		await expect(page.getByRole("button", { name: "JSON" })).toBeEnabled();
+
 		// Verify all 5 export formats via real /api/progress/reports POST export
 		const exportConfig = {
 			periodPreset: "month",

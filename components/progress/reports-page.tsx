@@ -31,6 +31,7 @@ const PERIOD_LABELS: Record<ReportPeriodPreset, string> = {
 export function ReportsPage({ initial }: { initial: ProgressReportsOverview }) {
 	const [overview, setOverview] = useState<ProgressReportsOverview>(initial);
 	const [config, setConfig] = useState<ReportConfig>(initial.defaultConfig);
+	const [previewedConfig, setPreviewedConfig] = useState<ReportConfig>(initial.defaultConfig);
 	const [customFrom, setCustomFrom] = useState<string>(initial.defaultPreview.period.from);
 	const [customTo, setCustomTo] = useState<string>(initial.defaultPreview.period.to);
 	const [preview, setPreview] = useState<ProgressReportData>(initial.defaultPreview);
@@ -103,18 +104,27 @@ export function ReportsPage({ initial }: { initial: ProgressReportsOverview }) {
 		});
 	}
 
+	function previewSignature(cfg: ReportConfig): string {
+		const { format: _ignoredFormat, ...contentConfig } = cfg;
+		return JSON.stringify(contentConfig);
+	}
+
+	const isPreviewStale = previewSignature(effectiveConfig()) !== previewSignature(previewedConfig);
+
 	async function refreshPreview(nextCfg?: ReportConfig) {
+		const targetCfg = nextCfg ?? effectiveConfig();
 		setPreviewBusy(true);
 		setErrorMsg(null);
 		try {
 			const res = await fetch("/api/progress/reports", {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({ action: "preview", config: nextCfg ?? effectiveConfig() }),
+				body: JSON.stringify({ action: "preview", config: targetCfg }),
 			});
 			const data = await res.json();
 			if (!res.ok) throw new Error(data.error || "Could not update preview.");
 			setPreview(data.preview);
+			setPreviewedConfig(targetCfg);
 		} catch (err) {
 			setErrorMsg(err instanceof Error ? err.message : "Could not update preview.");
 		} finally {
@@ -123,11 +133,15 @@ export function ReportsPage({ initial }: { initial: ProgressReportsOverview }) {
 	}
 
 	async function downloadFormat(format: ReportFormat) {
+		if (isPreviewStale || previewBusy) {
+			setErrorMsg("Update preview before exporting so the exported file matches the visible preview.");
+			return;
+		}
 		setExportBusyFormat(format);
 		setErrorMsg(null);
 		setStatusMsg(null);
 		try {
-			const cfg = effectiveConfig(format);
+			const cfg: ReportConfig = { ...previewedConfig, format };
 			const res = await fetch("/api/progress/reports", {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
@@ -229,6 +243,10 @@ export function ReportsPage({ initial }: { initial: ProgressReportsOverview }) {
 
 	async function saveOneOffToFolder(e: React.FormEvent) {
 		e.preventDefault();
+		if (isPreviewStale || previewBusy) {
+			setErrorMsg("Update preview before saving so the written file matches the visible preview.");
+			return;
+		}
 		if (!oneOffFolder.trim()) {
 			setErrorMsg("Enter an absolute destination folder outside your profile.");
 			return;
@@ -242,7 +260,7 @@ export function ReportsPage({ initial }: { initial: ProgressReportsOverview }) {
 				headers: { "Content-Type": "application/json" },
 				body: JSON.stringify({
 					action: "save_report_to_folder",
-					config: effectiveConfig(),
+					config: { ...previewedConfig, format: config.format },
 					destinationFolder: oneOffFolder.trim(),
 				}),
 			});
@@ -557,12 +575,17 @@ export function ReportsPage({ initial }: { initial: ProgressReportsOverview }) {
 						<span className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
 							Export exact preview
 						</span>
+						{isPreviewStale && (
+							<p className="text-xs text-amber-600 dark:text-amber-400" data-testid="preview-stale-notice">
+								Settings changed. Update preview before exporting so the download matches what you see.
+							</p>
+						)}
 						<div className="flex flex-wrap gap-2">
 							{REPORT_FORMATS.map((fmt) => (
 								<button
 									key={fmt}
 									type="button"
-									disabled={exportBusyFormat !== null}
+									disabled={exportBusyFormat !== null || previewBusy || isPreviewStale}
 									onClick={() => void downloadFormat(fmt)}
 									className="inline-flex min-h-11 items-center justify-center rounded-md border border-border bg-background px-3 text-sm font-medium text-foreground hover:bg-muted disabled:opacity-50"
 								>
@@ -622,7 +645,7 @@ export function ReportsPage({ initial }: { initial: ProgressReportsOverview }) {
 							/>
 							<button
 								type="submit"
-								disabled={savingOneOff}
+								disabled={savingOneOff || previewBusy || isPreviewStale}
 								className="inline-flex min-h-11 items-center justify-center rounded-md border border-border bg-background px-4 text-sm font-medium hover:bg-muted disabled:opacity-50"
 							>
 								{savingOneOff ? "Writing…" : "Save to folder"}
@@ -830,8 +853,22 @@ export function ReportsPage({ initial }: { initial: ProgressReportsOverview }) {
 								Daily goal: {preview.personalProfile.dailyGoalMinutes ?? "—"} min · Background:{" "}
 								{preview.personalProfile.backgroundKind ?? "—"}
 							</p>
+							{preview.personalProfile.goals.length > 0 && (
+								<p className="text-muted-foreground">
+									Goals: <span className="text-foreground">{preview.personalProfile.goals.join(", ")}</span>
+								</p>
+							)}
 							{preview.personalProfile.freeformNotes && (
 								<p className="text-foreground">{preview.personalProfile.freeformNotes}</p>
+							)}
+							{preview.personalProfile.activeStrategies.length > 0 && (
+								<ul className="list-disc pl-4 text-muted-foreground">
+									{preview.personalProfile.activeStrategies.map((s, idx) => (
+										<li key={idx}>
+											<strong className="text-foreground">{s.scopeKind}:</strong> {s.description}
+										</li>
+									))}
+								</ul>
 							)}
 						</div>
 					)}
@@ -847,6 +884,8 @@ export function ReportsPage({ initial }: { initial: ProgressReportsOverview }) {
 										{j.date} — {j.title}
 									</div>
 									<p className="text-muted-foreground">{j.body}</p>
+									{j.insights && <p className="text-muted-foreground">Insights: {j.insights}</p>}
+									{j.difficulties && <p className="text-muted-foreground">Difficulties: {j.difficulties}</p>}
 								</div>
 							))}
 						</div>

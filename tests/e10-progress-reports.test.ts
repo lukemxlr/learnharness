@@ -410,4 +410,336 @@ describe("E10 progress reports: preview parity across 5 formats, privacy default
 		assert.equal(c1.written.length + c2.written.length, 1, "Concurrent runs must write exactly one file");
 		assert.equal(fs.readdirSync(externalOutDir).length, 1);
 	});
+
+	it("regression suite for all 7 review findings: clipped reviews, long-name collision safety, concurrent disable, chronological V2 merge, full 5-format parity + umlauts, and 501st period key cap", async () => {
+		const jan02 = new Date("2027-01-02T10:00:00.000Z");
+
+		// --- Finding 1: Reviews strictly respect period AND subject filters ---
+		server.addDailyGoalExternalEntry({ date: "2026-12-23", minutes: 77, subject: "Mathematics", activity: "Proofs" }, jan02);
+		const outEntry = server.mutateJournalReviews(
+			{
+				action: "save_entry",
+				entry: {
+					date: "2026-12-24",
+					title: "Later Physics note",
+					body: "OUT_OF_RANGE_REFLECTION",
+					subject: "Physics",
+					attachments: [],
+				},
+			},
+			jan02,
+		);
+		const outEntryId = outEntry.state.entries[0]!.id;
+		server.mutateJournalReviews(
+			{
+				action: "update_sharing",
+				entryId: outEntryId,
+				shareTextWithReviews: true,
+				shareTextWithTutor: false,
+			},
+			jan02,
+		);
+
+		const dec22Physics = server.generateProgressReportData(
+			{
+				periodPreset: "custom",
+				from: "2026-12-22",
+				to: "2026-12-22",
+				subjects: ["Physics"],
+				goalIds: [],
+				sections: ["study_time", "reviews"],
+				format: "json",
+				includePersonalProfile: false,
+				includePrivateJournal: false,
+				includePrivateJournalAttachments: false,
+			},
+			jan02,
+		);
+		assert.equal(dec22Physics.studyTime?.totalMinutes, 0);
+		assert.equal(dec22Physics.reviews?.length, 0, "Reviews must not leak out-of-range or other-subject activity/reflections");
+		assert.doesNotMatch(JSON.stringify(dec22Physics), /OUT_OF_RANGE_REFLECTION/);
+		assert.doesNotMatch(JSON.stringify(dec22Physics), /77/);
+
+		// Now add in-range Physics study time & reflection on Dec 22 and verify ONLY Dec 22 Physics appears in reviews
+		server.addDailyGoalExternalEntry({ date: "2026-12-22", minutes: 25, subject: "Physics", activity: "Kinematics" }, jan02);
+		const inEntry = server.mutateJournalReviews(
+			{
+				action: "save_entry",
+				entry: {
+					date: "2026-12-22",
+					title: "Dec 22 Physics",
+					body: "IN_RANGE_REFLECTION",
+					subject: "Physics",
+					attachments: [],
+				},
+			},
+			jan02,
+		);
+		server.mutateJournalReviews(
+			{
+				action: "update_sharing",
+				entryId: inEntry.state.entries.find((e) => e.body === "IN_RANGE_REFLECTION")!.id,
+				shareTextWithReviews: true,
+				shareTextWithTutor: false,
+			},
+			jan02,
+		);
+		const dec22WithData = server.generateProgressReportData(
+			{
+				periodPreset: "custom",
+				from: "2026-12-22",
+				to: "2026-12-22",
+				subjects: ["Physics"],
+				goalIds: [],
+				sections: ["reviews"],
+				format: "json",
+				includePersonalProfile: false,
+				includePrivateJournal: false,
+				includePrivateJournalAttachments: false,
+			},
+			jan02,
+		);
+		assert.ok((dec22WithData.reviews?.length ?? 0) >= 1);
+		for (const rev of dec22WithData.reviews ?? []) {
+			assert.equal(rev.totalMinutes, 25);
+			assert.equal(rev.activeDays, 1);
+			assert.equal(rev.sharedReflections.length, 1);
+			assert.match(rev.sharedReflections[0]!.excerpt, /IN_RANGE_REFLECTION/);
+			assert.doesNotMatch(JSON.stringify(rev), /OUT_OF_RANGE_REFLECTION/);
+		}
+
+		// --- Finding 2: Two long-name templates sharing same 40-char prefix never overwrite each other ---
+		const longPrefix = "Semesterbericht-Mathematik-und-Physik-2026-";
+		const t1 = (
+			await server.mutateProgressReports(
+				{
+					action: "save_template",
+					template: {
+						name: `${longPrefix}Physics-Branch`,
+						periodPreset: "half_year",
+						subjects: ["Physics"],
+						goalIds: [],
+						sections: ["study_time"],
+						format: "json",
+						includePersonalProfile: false,
+						includePrivateJournal: false,
+						includePrivateJournalAttachments: false,
+					},
+				},
+				jan02,
+			)
+		).state.templates[0]!;
+		const t2 = (
+			await server.mutateProgressReports(
+				{
+					action: "save_template",
+					template: {
+						name: `${longPrefix}Math-Branch`,
+						periodPreset: "half_year",
+						subjects: ["Mathematics"],
+						goalIds: [],
+						sections: ["study_time"],
+						format: "json",
+						includePersonalProfile: false,
+						includePrivateJournal: false,
+						includePrivateJournalAttachments: false,
+					},
+				},
+				jan02,
+			)
+		).state.templates[0]!;
+		await server.mutateProgressReports(
+			{
+				action: "save_schedule",
+				schedule: { templateId: t1.id, cadence: "half_yearly", format: "json", destinationFolder: externalOutDir, enabled: true },
+			},
+			jan02,
+		);
+		await server.mutateProgressReports(
+			{
+				action: "save_schedule",
+				schedule: { templateId: t2.id, cadence: "half_yearly", format: "json", destinationFolder: externalOutDir, enabled: true },
+			},
+			jan02,
+		);
+		const runBoth = await server.runDueScheduledReports(jan02);
+		assert.equal(runBoth.written.length, 2);
+		assert.notEqual(runBoth.written[0]!.fileName, runBoth.written[1]!.fileName);
+		assert.equal(fs.readdirSync(externalOutDir).length, 2, "Both scheduled reports must exist on disk without overwriting");
+
+		// --- Finding 3: Disabling a schedule concurrently during an in-flight run is preserved ---
+		const s3Res = await server.mutateProgressReports(
+			{
+				action: "save_schedule",
+				schedule: { templateId: t1.id, cadence: "monthly", format: "pdf", destinationFolder: externalOutDir, enabled: true },
+			},
+			jan02,
+		);
+		const s3 = s3Res.state.schedules[0]!;
+		const inFlight = server.runDueScheduledReports(jan02);
+		// Disable the schedule immediately while PDF rendering is in flight
+		await server.mutateProgressReports(
+			{
+				action: "save_schedule",
+				schedule: {
+					id: s3.id,
+					templateId: s3.templateId,
+					cadence: s3.cadence,
+					format: s3.format,
+					destinationFolder: s3.destinationFolder,
+					enabled: false,
+				},
+			},
+			new Date("2027-01-02T10:00:05.000Z"),
+		);
+		await inFlight;
+		const afterConcurrentDisable = server.getProgressReportsState().schedules.find((s) => s.id === s3.id)!;
+		assert.equal(afterConcurrentDisable.enabled, false, "In-flight run must never re-enable a disabled schedule");
+
+		// --- Finding 4: V2 merge compares ISO-UTC chronologically (fractional vs whole seconds) ---
+		const newerLocal = core.createDefaultProgressReportsState("2027-01-02T10:00:00.500Z");
+		newerLocal.templates.push({
+			id: "tpl_privacy_check",
+			name: "Privacy check",
+			periodPreset: "month",
+			subjects: [],
+			goalIds: [],
+			sections: ["study_time"],
+			format: "json",
+			includePersonalProfile: false,
+			includePrivateJournal: false,
+			includePrivateJournalAttachments: false,
+			createdAt: "2027-01-01T10:00:00Z",
+			updatedAt: "2027-01-02T10:00:00.500Z",
+		});
+		const olderBackup = core.createDefaultProgressReportsState("2027-01-02T10:00:00Z");
+		olderBackup.templates.push({
+			...newerLocal.templates[0]!,
+			includePrivateJournal: true,
+			updatedAt: "2027-01-02T10:00:00Z",
+		});
+		assert.equal(core.parseProgressReportsState(newerLocal).ok, true);
+		assert.equal(core.parseProgressReportsState(olderBackup).ok, true);
+		const mergedPrivacy = core.mergeProgressReportsStates(newerLocal, olderBackup);
+		assert.equal(
+			mergedPrivacy.templates[0]!.includePrivateJournal,
+			false,
+			"Chronologically older backup with whole-second Z timestamp must never override newer fractional-second local privacy revocation",
+		);
+
+		// --- Finding 6: Full content parity across CSV, XLSX, HTML/PDF, and German umlauts in fallback PDF ---
+		server.savePersonalProfile({
+			...server.getPersonalProfile(),
+			background: { kind: "university" },
+			goals: ["exam_prep", "long_term_mastery"],
+			preferences: {
+				dailyGoalMinutes: 45,
+				freeformNotes: "Übung macht den Meister",
+				strategies: [
+					{
+						id: "strat_umlaut",
+						description: "Aufgaben rückwärts prüfen",
+						scopeKind: "subjects",
+						subjects: ["Physik"],
+						active: true,
+						origin: "self",
+						usageCount: 3,
+						subjectiveRating: "helpful",
+						createdAt: "2026-12-01T10:00:00.000Z",
+						updatedAt: "2026-12-01T10:00:00.000Z",
+					},
+				],
+			},
+		});
+		server.mutateJournalReviews(
+			{
+				action: "save_entry",
+				entry: {
+					date: "2026-12-22",
+					title: "Prüfungsvorbereitung Größe",
+					body: "Lösungsweg für Kräfte verstanden.",
+					insights: "KEY_INSIGHT_MARKER",
+					difficulties: "KEY_DIFFICULTY_MARKER",
+					attachments: [],
+				},
+			},
+			jan02,
+		);
+		const fullData = server.generateProgressReportData(
+			{
+				periodPreset: "custom",
+				from: "2026-12-01",
+				to: "2026-12-31",
+				subjects: [],
+				goalIds: [],
+				sections: ["study_time", "statistics"],
+				format: "json",
+				includePersonalProfile: true,
+				includePrivateJournal: true,
+				includePrivateJournalAttachments: false,
+			},
+			jan02,
+		);
+		const fullCsv = core.formatProgressReportCsv(fullData);
+		assert.match(fullCsv, /university/);
+		assert.match(fullCsv, /exam_prep/);
+		assert.match(fullCsv, /KEY_INSIGHT_MARKER/);
+		assert.match(fullCsv, /KEY_DIFFICULTY_MARKER/);
+
+		const fullHtml = core.formatProgressReportHtml(fullData);
+		assert.match(fullHtml, /exam_prep/);
+		assert.match(fullHtml, /Aufgaben rückwärts prüfen/);
+		assert.match(fullHtml, /KEY_INSIGHT_MARKER/);
+		assert.match(fullHtml, /KEY_DIFFICULTY_MARKER/);
+		assert.match(fullHtml, /Exams in period/);
+
+		const xlsxEntries = core.buildProgressReportXlsxEntries(fullData);
+		const fullXlsxXml = Object.values(xlsxEntries).join("\n");
+		assert.match(fullXlsxXml, /Longest active run/);
+		assert.match(fullXlsxXml, /Exams in period/);
+		assert.match(fullXlsxXml, /KEY_INSIGHT_MARKER/);
+		assert.match(fullXlsxXml, /KEY_DIFFICULTY_MARKER/);
+
+		const fallbackPdfText = Buffer.from(core.buildFallbackPdfBytes(fullData)).toString("latin1");
+		assert.match(fallbackPdfText, /\/Encoding \/WinAnsiEncoding/);
+		// 'ü' (0xFC = octal \374) and 'ß' (0xDF = octal \337) must be WinAnsi-encoded, NOT replaced with '?'
+		assert.match(fallbackPdfText, /\\374/);
+		assert.match(fallbackPdfText, /\\337/);
+		assert.doesNotMatch(fallbackPdfText, /Pr\?fungsvorbereitung/);
+
+		// --- Finding 7: 501st generated period key caps cleanly without corrupting state ---
+		const fiveHundredKeys: Record<string, string> = {};
+		let cursor = "2010-01-04"; // Monday
+		for (let i = 0; i < 500; i++) {
+			fiveHundredKeys[`week:${cursor}`] = new Date(Date.parse(`${cursor}T12:00:00.000Z`)).toISOString();
+			cursor = core.addDailyGoalDays(cursor, 7);
+		}
+		const weeklySchedRes = await server.mutateProgressReports(
+			{
+				action: "save_schedule",
+				schedule: { templateId: t1.id, cadence: "weekly", format: "json", destinationFolder: externalOutDir, enabled: true },
+			},
+			jan02,
+		);
+		const weeklyId = weeklySchedRes.state.schedules[0]!.id;
+		withAppTransaction((db) => {
+			const row = db
+				.prepare("SELECT payload_json FROM kv_state WHERE key = ?")
+				.get(PROGRESS_REPORTS_KV_KEY) as { payload_json: string };
+			const parsed = JSON.parse(row.payload_json);
+			const target = parsed.schedules.find((s: { id: string }) => s.id === weeklyId);
+			target.generatedPeriodKeys = fiveHundredKeys;
+			db.prepare("UPDATE kv_state SET payload_json = ? WHERE key = ?").run(JSON.stringify(parsed), PROGRESS_REPORTS_KV_KEY);
+		});
+		const run501 = await server.runDueScheduledReports(jan02);
+		assert.equal(run501.errors.length, 0);
+		assert.equal(run501.written.length, 1);
+
+		const stateAfter501 = server.getProgressReportsState();
+		assert.equal(stateAfter501.templates.length, 2, "Both templates must survive the 501st scheduled period key");
+		const updatedWeekly = stateAfter501.schedules.find((s) => s.id === weeklyId)!;
+		assert.equal(Object.keys(updatedWeekly.generatedPeriodKeys).length, 500);
+		assert.ok(updatedWeekly.generatedPeriodKeys["week:2026-12-21"], "Newest 501st key must be retained");
+		assert.equal(core.parseProgressReportsState(stateAfter501).ok, true);
+	});
 });

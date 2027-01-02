@@ -798,6 +798,30 @@ export function sanitizeProgressReportsState(raw: unknown): ProgressReportsState
 	return parsed.ok ? parsed.state : createDefaultProgressReportsState();
 }
 
+export function compareReportIsoUtc(a: string, b: string): number {
+	const diff = Date.parse(a) - Date.parse(b);
+	if (Number.isFinite(diff) && diff !== 0) return diff;
+	return 0;
+}
+
+export function capGeneratedPeriodKeys(
+	keys: Readonly<Record<string, string>>,
+	max = REPORT_GENERATED_KEYS_MAX,
+): Record<string, string> {
+	const entries = Object.entries(keys);
+	if (entries.length <= max) {
+		const out: Record<string, string> = {};
+		for (const [k, v] of entries) out[k] = v;
+		return out;
+	}
+	const sorted = entries
+		.sort((x, y) => compareReportIsoUtc(y[1], x[1]) || y[0].localeCompare(x[0]))
+		.slice(0, max);
+	const out: Record<string, string> = {};
+	for (const [k, v] of sorted) out[k] = v;
+	return out;
+}
+
 function mergeGeneratedKeys(a: Record<string, string>, b: Record<string, string>): Record<string, string> {
 	const entries = new Map<string, string>();
 	for (const [k, v] of Object.entries(a)) {
@@ -805,13 +829,9 @@ function mergeGeneratedKeys(a: Record<string, string>, b: Record<string, string>
 	}
 	for (const [k, v] of Object.entries(b)) {
 		const existing = entries.get(k);
-		if (!existing || v < existing) entries.set(k, v);
+		if (!existing || compareReportIsoUtc(v, existing) < 0) entries.set(k, v);
 	}
-	// Keep the most recent REPORT_GENERATED_KEYS_MAX keys by timestamp if overflow ever happens
-	const sorted = [...entries.entries()].sort((x, y) => y[1].localeCompare(x[1])).slice(0, REPORT_GENERATED_KEYS_MAX);
-	const out: Record<string, string> = {};
-	for (const [k, v] of sorted) out[k] = v;
-	return out;
+	return capGeneratedPeriodKeys(Object.fromEntries(entries), REPORT_GENERATED_KEYS_MAX);
 }
 
 export function mergeProgressReportsStates(
@@ -822,10 +842,11 @@ export function mergeProgressReportsStates(
 	for (const t of local.templates) templateMap.set(t.id, t);
 	for (const t of incoming.templates) {
 		const prev = templateMap.get(t.id);
-		if (!prev || t.updatedAt >= prev.updatedAt) templateMap.set(t.id, t);
+		// Strictly chronological comparison; exact millisecond ties keep local (never re-enabling older privacy opt-ins)
+		if (!prev || compareReportIsoUtc(t.updatedAt, prev.updatedAt) > 0) templateMap.set(t.id, t);
 	}
 	const templates = [...templateMap.values()]
-		.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+		.sort((a, b) => compareReportIsoUtc(b.updatedAt, a.updatedAt) || a.id.localeCompare(b.id))
 		.slice(0, REPORT_TEMPLATES_MAX_STORAGE);
 	const keptTemplateIds = new Set(templates.map((t) => t.id));
 
@@ -837,9 +858,9 @@ export function mergeProgressReportsStates(
 		if (!keptTemplateIds.has(s.templateId)) continue;
 		const prev = scheduleMap.get(s.id);
 		if (!prev) {
-			scheduleMap.set(s.id, s);
+			scheduleMap.set(s.id, { ...s, generatedPeriodKeys: capGeneratedPeriodKeys(s.generatedPeriodKeys) });
 		} else {
-			const winner = s.updatedAt >= prev.updatedAt ? s : prev;
+			const winner = compareReportIsoUtc(s.updatedAt, prev.updatedAt) > 0 ? s : prev;
 			scheduleMap.set(s.id, {
 				...winner,
 				generatedPeriodKeys: mergeGeneratedKeys(prev.generatedPeriodKeys, s.generatedPeriodKeys),
@@ -847,7 +868,7 @@ export function mergeProgressReportsStates(
 		}
 	}
 	const schedules = [...scheduleMap.values()]
-		.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+		.sort((a, b) => compareReportIsoUtc(b.updatedAt, a.updatedAt) || a.id.localeCompare(b.id))
 		.slice(0, REPORT_SCHEDULES_MAX_STORAGE);
 
 	const logMap = new Map<string, ReportDeliveryRecord>();
@@ -856,10 +877,10 @@ export function mergeProgressReportsStates(
 		if (!logMap.has(rec.id)) logMap.set(rec.id, rec);
 	}
 	const deliveryLog = [...logMap.values()]
-		.sort((a, b) => b.at.localeCompare(a.at))
+		.sort((a, b) => compareReportIsoUtc(b.at, a.at) || a.id.localeCompare(b.id))
 		.slice(0, REPORT_DELIVERY_LOG_MAX);
 
-	const updatedAt = incoming.updatedAt >= local.updatedAt ? incoming.updatedAt : local.updatedAt;
+	const updatedAt = compareReportIsoUtc(incoming.updatedAt, local.updatedAt) > 0 ? incoming.updatedAt : local.updatedAt;
 	return {
 		version: PROGRESS_REPORTS_VERSION,
 		updatedAt,
@@ -1016,7 +1037,12 @@ export function reportMimeType(format: ReportFormat): string {
 	}
 }
 
-export function buildReportFilename(periodKey: string, format: ReportFormat, slug?: string): string {
+export function buildReportFilename(
+	periodKey: string,
+	format: ReportFormat,
+	slug?: string,
+	disambiguator?: string,
+): string {
 	const safePeriod = periodKey.replace(/[^a-zA-Z0-9_-]+/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "");
 	const safeSlug = slug
 		? slug
@@ -1024,10 +1050,21 @@ export function buildReportFilename(periodKey: string, format: ReportFormat, slu
 				.replace(/[^a-z0-9]+/g, "-")
 				.replace(/-+/g, "-")
 				.replace(/^-|-$/g, "")
-				.slice(0, 40)
+				.slice(0, 32)
 		: "";
-	const base = safeSlug ? `learnharness-report-${safeSlug}-${safePeriod}` : `learnharness-report-${safePeriod}`;
-	return `${base}.${reportFileExtension(format)}`;
+	const safeDisambig = disambiguator
+		? disambiguator
+				.toLowerCase()
+				.replace(/[^a-z0-9_-]+/g, "-")
+				.replace(/-+/g, "-")
+				.replace(/^-|-$/g, "")
+				.slice(0, 48)
+		: "";
+	const parts = ["learnharness-report"];
+	if (safeSlug) parts.push(safeSlug);
+	if (safeDisambig) parts.push(safeDisambig);
+	parts.push(safePeriod);
+	return `${parts.join("-")}.${reportFileExtension(format)}`;
 }
 
 // ============================================================================
@@ -1297,6 +1334,12 @@ export function formatProgressReportCsv(data: ProgressReportData): string {
 		if (data.personalProfile.dailyGoalMinutes !== undefined) {
 			rows.push(["personal_profile", "preference", "Daily goal", "minutes", data.personalProfile.dailyGoalMinutes, ""]);
 		}
+		if (data.personalProfile.backgroundKind) {
+			rows.push(["personal_profile", "background", "Background", "kind", data.personalProfile.backgroundKind, ""]);
+		}
+		if (data.personalProfile.goals.length > 0) {
+			rows.push(["personal_profile", "goals", "Personal goals", "list", data.personalProfile.goals.join("; "), ""]);
+		}
 		if (data.personalProfile.freeformNotes) {
 			rows.push(["personal_profile", "notes", "Freeform notes", "text", data.personalProfile.freeformNotes, ""]);
 		}
@@ -1307,8 +1350,14 @@ export function formatProgressReportCsv(data: ProgressReportData): string {
 
 	if (data.privateJournal) {
 		for (const entry of data.privateJournal) {
-			const attDetail = entry.attachments?.map((a) => a.label).join("; ") ?? "";
+			const attDetail = entry.attachments?.map((a) => `${a.label} (${a.kind})`).join("; ") ?? "";
 			rows.push(["private_journal", entry.date, entry.title, "body", entry.body, attDetail]);
+			if (entry.insights) {
+				rows.push(["private_journal", entry.date, entry.title, "insights", entry.insights, ""]);
+			}
+			if (entry.difficulties) {
+				rows.push(["private_journal", entry.date, entry.title, "difficulties", entry.difficulties, ""]);
+			}
 		}
 	}
 
@@ -1387,9 +1436,12 @@ export function buildProgressReportXlsxEntries(data: ProgressReportData): Record
 	}
 	if (data.statistics) {
 		summaryRows.push(["Daily goal met days", data.statistics.dailyGoalMetDays]);
+		summaryRows.push(["Longest active run in period (days)", data.statistics.longestActiveRunInPeriod]);
 		summaryRows.push(["Independent proofs in period", data.statistics.independentProofsCount]);
 		summaryRows.push(["Setbacks in period", data.statistics.setbacksCount]);
+		summaryRows.push(["Exams in period", data.statistics.examsInPeriodCount]);
 		summaryRows.push(["Profile current streak", data.statistics.profileCurrentStreak]);
+		summaryRows.push(["Profile longest streak", data.statistics.profileLongestStreak]);
 	}
 	sheets.push({ name: "Summary", rows: summaryRows });
 
@@ -1490,12 +1542,14 @@ export function buildProgressReportXlsxEntries(data: ProgressReportData): Record
 		sheets.push({
 			name: "Private Journal",
 			rows: [
-				["Date", "Title", "Body", "Subject", "Attachments"],
+				["Date", "Title", "Body", "Subject", "Insights", "Difficulties", "Attachments"],
 				...data.privateJournal.map((j) => [
 					j.date,
 					j.title,
 					j.body,
 					j.subject ?? "",
+					j.insights ?? "",
+					j.difficulties ?? "",
 					j.attachments?.map((a) => `${a.label} (${a.kind})`).join("; ") ?? "",
 				]),
 			],
@@ -1607,6 +1661,8 @@ export function formatProgressReportHtml(data: ProgressReportData): string {
 				`<div class="kpi"><span>Longest run</span><strong>${data.statistics.longestActiveRunInPeriod} days</strong></div>` +
 				`<div class="kpi"><span>Independent proofs</span><strong>${data.statistics.independentProofsCount}</strong></div>` +
 				`<div class="kpi"><span>Setbacks</span><strong>${data.statistics.setbacksCount}</strong></div>` +
+				`<div class="kpi"><span>Exams in period</span><strong>${data.statistics.examsInPeriodCount}</strong></div>` +
+				`<div class="kpi"><span>Profile streak</span><strong>${data.statistics.profileCurrentStreak} / ${data.statistics.profileLongestStreak} days</strong></div>` +
 				`</div></section>`,
 		);
 	}
@@ -1692,10 +1748,23 @@ export function formatProgressReportHtml(data: ProgressReportData): string {
 	}
 
 	if (data.personalProfile) {
+		const stratList =
+			data.personalProfile.activeStrategies.length > 0
+				? `<ul>${data.personalProfile.activeStrategies
+						.map(
+							(s) =>
+								`<li><strong>${htmlEscape(s.scopeKind)}${s.subjects.length > 0 ? ` (${htmlEscape(s.subjects.join(", "))})` : ""}:</strong> ${htmlEscape(s.description)}</li>`,
+						)
+						.join("")}</ul>`
+				: "";
 		blocks.push(
 			`<section><h2>Personal profile (included by request)</h2>` +
 				`<p>Daily goal: ${data.personalProfile.dailyGoalMinutes ?? "—"} min · Background: ${htmlEscape(data.personalProfile.backgroundKind ?? "—")}</p>` +
+				(data.personalProfile.goals.length > 0
+					? `<p><strong>Goals:</strong> ${htmlEscape(data.personalProfile.goals.join(", "))}</p>`
+					: "") +
 				(data.personalProfile.freeformNotes ? `<p>${htmlEscape(data.personalProfile.freeformNotes)}</p>` : "") +
+				stratList +
 				`</section>`,
 		);
 	}
@@ -1705,6 +1774,8 @@ export function formatProgressReportHtml(data: ProgressReportData): string {
 			.map(
 				(e) =>
 					`<div class="card"><strong>${htmlEscape(e.date)} — ${htmlEscape(e.title)}</strong><p>${htmlEscape(e.body)}</p>` +
+					(e.insights ? `<p><strong>Insights:</strong> ${htmlEscape(e.insights)}</p>` : "") +
+					(e.difficulties ? `<p><strong>Difficulties:</strong> ${htmlEscape(e.difficulties)}</p>` : "") +
 					(e.attachments && e.attachments.length > 0
 						? `<p class="muted">Attachments: ${htmlEscape(e.attachments.map((a) => `${a.label} (${a.kind})`).join(", "))}</p>`
 						: "") +
@@ -1735,10 +1806,40 @@ export function formatProgressReportHtml(data: ProgressReportData): string {
 	);
 }
 
-function pdfEscapeText(line: string): string {
-	// Keep printable ASCII/Latin-1 safe for Type1 Helvetica fallback PDF
-	const safe = line.replace(/[^\x20-\x7E]/g, "?");
-	return safe.replace(/\\/g, "\\\\").replace(/\(/g, "\\(").replace(/\)/g, "\\)");
+const WINANSI_SPECIAL_CODES: Record<number, number> = {
+	0x20ac: 0x80, // €
+	0x2013: 0x96, // –
+	0x2014: 0x97, // —
+	0x2018: 0x91, // ‘
+	0x2019: 0x92, // ’
+	0x201c: 0x93, // “
+	0x201d: 0x94, // ”
+	0x2022: 0x95, // •
+	0x2026: 0x85, // …
+};
+
+function pdfEscapeWinAnsiText(line: string): string {
+	let out = "";
+	for (const ch of line) {
+		const cp = ch.codePointAt(0)!;
+		if (cp === 0x5c) {
+			out += "\\\\";
+		} else if (cp === 0x28) {
+			out += "\\(";
+		} else if (cp === 0x29) {
+			out += "\\)";
+		} else if (cp >= 0x20 && cp <= 0x7e) {
+			out += ch;
+		} else if (cp >= 0xa0 && cp <= 0xff) {
+			// Latin-1 Supplement (includes German ä ö ü Ä Ö Ü ß and ·) matches WinAnsi byte-for-byte
+			out += `\\${cp.toString(8).padStart(3, "0")}`;
+		} else if (WINANSI_SPECIAL_CODES[cp] !== undefined) {
+			out += `\\${WINANSI_SPECIAL_CODES[cp]!.toString(8).padStart(3, "0")}`;
+		} else {
+			out += "?";
+		}
+	}
+	return out;
 }
 
 /**
@@ -1765,7 +1866,7 @@ export function buildFallbackPdfBytes(data: ProgressReportData): Uint8Array {
 	if (pages.length === 0) pages.push(["LearnHarness Progress Report"]);
 
 	const objects: string[] = [];
-	// 1: Catalog, 2: Pages, 3: Font Helvetica
+	// 1: Catalog, 2: Pages, 3: Font Helvetica with WinAnsiEncoding (supports German umlauts & Latin-1)
 	const pageObjIds: number[] = [];
 	const contentObjIds: number[] = [];
 	let nextId = 4;
@@ -1778,7 +1879,7 @@ export function buildFallbackPdfBytes(data: ProgressReportData): Uint8Array {
 	objects.push(
 		`2 0 obj\n<< /Type /Pages /Kids [${pageObjIds.map((id) => `${id} 0 R`).join(" ")}] /Count ${pageObjIds.length} >>\nendobj\n`,
 	);
-	objects.push(`3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n`);
+	objects.push(`3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>\nendobj\n`);
 
 	for (let i = 0; i < pages.length; i++) {
 		const pageId = pageObjIds[i]!;
@@ -1789,7 +1890,7 @@ export function buildFallbackPdfBytes(data: ProgressReportData): Uint8Array {
 			"/F1 10 Tf",
 			"48 790 Td",
 			"14 TL",
-			...lines.map((l, idx) => `${idx === 0 ? "" : "T* "}(${pdfEscapeText(l)}) Tj`),
+			...lines.map((l, idx) => `${idx === 0 ? "" : "T* "}(${pdfEscapeWinAnsiText(l)}) Tj`),
 			"ET",
 		].join("\n");
 		objects.push(
