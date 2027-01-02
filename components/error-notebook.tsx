@@ -97,6 +97,7 @@ export function ErrorNotebook({initial,origins,suggestion}:{
 				if(!res.ok) throw new Error(note.error);
 				setNotes([note,...notes.filter(n=>n.id!==note.id)]);
 				reset();
+				router.refresh();
 			} catch(e) {setError(e instanceof Error ? e.message : "Could not save error.");}
 			finally {setBusy(false);}
 		}}>

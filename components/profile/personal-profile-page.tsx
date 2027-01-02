@@ -10,8 +10,10 @@ import {
 	isPersonalProfileEmpty,
 	summarizePersonalProfile,
 	validateDailyGoalInput,
+	type ComparableEvidenceSummary,
 	type PersonalLearningProfile,
 	type PersonalProfileSection,
+	type StrategyObservationSummary,
 } from "@/src/core";
 import {
 	BackgroundStep,
@@ -35,8 +37,12 @@ function formatGoalInput(minutes: number | undefined): string {
 
 export function PersonalProfilePage({
 	initialProfile,
+	comparableEvidence = [],
+	strategyObservations = [],
 }: {
 	initialProfile: PersonalLearningProfile;
+	comparableEvidence?: ComparableEvidenceSummary[];
+	strategyObservations?: StrategyObservationSummary[];
 }) {
 	const { profile } = usePersonalProfile(initialProfile);
 	const [baselineProfile, setBaselineProfile] = useState<PersonalLearningProfile>(initialProfile);
@@ -285,6 +291,8 @@ export function PersonalProfilePage({
 							subjects={draft.subjects}
 							value={draft.preferences}
 							dailyGoalInput={dailyGoalInput}
+							comparableEvidence={comparableEvidence}
+							strategyObservations={strategyObservations}
 							disabled={busy}
 							onDailyGoalInputChange={setDailyGoalInput}
 							onChange={(preferences) => setDraft((prev) => ({ ...prev, preferences }))}

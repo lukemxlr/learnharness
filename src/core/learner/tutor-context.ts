@@ -1,3 +1,4 @@
+import type { ObservationKind } from "../contracts/learner.ts";
 import type { PersonalLearningProfile } from "./personal-profile.ts";
 
 export type TutorField = { key: string; label: string; value: string };
@@ -14,6 +15,7 @@ export type Decision = { id: string; at: string; action: "accept" | "reject"; st
 export type TutorRules = { share: boolean; excluded: string[]; manualOnly: boolean; expiry: Record<string, string> };
 export type ProfileProposal = {
 	id: string;
+	kind?: ObservationKind;
 	value: string;
 	reason: string;
 	subject?: string;
@@ -21,6 +23,8 @@ export type ProfileProposal = {
 	at: string;
 	expiresAt?: string;
 	evidenceCount: number;
+	evidenceIds?: string[];
+	examples?: Array<{ id: string; label: string }>;
 	scaffold: boolean;
 };
 export type ProfileOverview = {
@@ -59,7 +63,21 @@ export function profileFields(profile: PersonalLearningProfile): TutorField[] {
 	for (const s of profile.subjects) {
 		for (const [k, v] of Object.entries(s)) if (k !== "id") add("subjects." + s.id + "." + k, k, v, s.name + " · ");
 	}
-	for (const [k, v] of Object.entries(profile.preferences)) if (k !== "lessonStyles") add("preferences." + k, k, v);
+	for (const [k, v] of Object.entries(profile.preferences)) {
+		if (k === "lessonStyles" || k === "strategies") continue;
+		add("preferences." + k, k, v as string | number | undefined);
+	}
+	for (const s of profile.preferences.strategies ?? []) {
+		if (!s.active) continue;
+		const scopeLabel =
+			s.scopeKind === "subjects" && s.subjects.length > 0 ? ` (${s.subjects.join(", ")})` : "";
+		const taskLabel = s.taskType ? ` · ${s.taskType}` : "";
+		fields.push({
+			key: "preferences.strategy." + s.id,
+			label: `Learning strategy${scopeLabel}${taskLabel}`,
+			value: s.description,
+		});
+	}
 	return fields;
 }
 
@@ -72,15 +90,25 @@ export function eligibleProfileFields(
 ) {
 	if (!rules.share) return [];
 	const excluded = new Set([...session, ...rules.excluded]);
+	const subjectLower = subject?.trim().toLowerCase();
 	const relevant = profile.subjects.filter(
 		(s) =>
-			s.name.trim().toLowerCase() === subject?.trim().toLowerCase() &&
+			s.name.trim().toLowerCase() === subjectLower &&
 			!excluded.has("subjects." + s.id) &&
 			!excluded.has("subjects." + s.id + ".name"),
 	);
+	const strategyById = new Map((profile.preferences.strategies ?? []).map((s) => [s.id, s]));
 	return profileFields(profile).filter(({ key }) => {
 		if (excluded.has(key) || excluded.has(key.split(".")[0]!)) return false;
 		if (rules.expiry[key] && Date.parse(rules.expiry[key]!) <= now) return false;
+		if (key.startsWith("preferences.strategy.")) {
+			const id = key.slice("preferences.strategy.".length);
+			const strategy = strategyById.get(id);
+			if (!strategy || !strategy.active) return false;
+			if (strategy.scopeKind === "all") return true;
+			if (!subjectLower) return false;
+			return strategy.subjects.some((s) => s.trim().toLowerCase() === subjectLower);
+		}
 		return (
 			!key.startsWith("subjects.") || relevant.some((s) => key.slice(0, key.lastIndexOf(".")) === "subjects." + s.id)
 		);

@@ -57,6 +57,7 @@ import {
 	validateBackgroundUsageEventsTable,
 } from "../store/sqlite/background-usage.ts";
 import { isContextKey, validContextData, readRules, writeContext, RECEIPTS, RULES } from "../store/sqlite/tutor-context.ts";
+import { errorPatternPrefix, storedErrorPatternDecision } from "../store/sqlite/error-patterns.ts";
 import {
 	canonicalBundlePathKey,
 	canonicalJsonString,
@@ -1096,6 +1097,10 @@ function validateKvStateJsonColumns(db: DatabaseSync, dbPath: string): void {
 			const parsed = storedNote.safeParse(payload);
 			if (!parsed.success || errorPrefix + parsed.data.id !== key || !isStrictIsoUtcTimestamp(row.updated_at) || parsed.data.updatedAt !== row.updated_at)
 				stagedSemanticFailure(dbPath,location,"Invalid error entry");
+		} else if (key.startsWith(errorPatternPrefix)) {
+			const parsed = storedErrorPatternDecision.safeParse(payload);
+			if (!parsed.success || errorPatternPrefix + parsed.data.id !== key || !isStrictIsoUtcTimestamp(row.updated_at) || parsed.data.updatedAt !== row.updated_at)
+				stagedSemanticFailure(dbPath, location, "Invalid error pattern decision");
 		} else if (isContextKey(key)) {
 			if (!isStrictIsoUtcTimestamp(row.updated_at) || !validContextData(key,payload)) {
 				stagedSemanticFailure(dbPath,location,"Invalid tutor context data");
@@ -2945,6 +2950,9 @@ function mergeSqliteDatabasesInStaging(mergedDbPath: string, incomingDbPath: str
 				WHERE excluded.updated_at > kv_state.updated_at`);
 			for (const row of incomingDb.prepare("SELECT key,updated_at,payload_json FROM kv_state WHERE key>=? AND key<?").iterate(errorPrefix,"error_note;")) {
 				mergeNote.run(row.key!,row.updated_at!,row.payload_json!);
+			}
+			for (const row of incomingDb.prepare("SELECT key,updated_at,payload_json FROM kv_state WHERE key>=? AND key<?").iterate(errorPatternPrefix, "error_pattern;")) {
+				mergeNote.run(row.key!, row.updated_at!, row.payload_json!);
 			}
 			const incomingPracticeReviewsStmt = incomingDb.prepare(
 				`SELECT kv.key, kv.updated_at, kv.payload_json

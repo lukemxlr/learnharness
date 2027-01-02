@@ -37,6 +37,7 @@ function getChat(id: string) {
 export function profileOverview(): ProfileOverview {
 	return withAppReadTransaction((db) => {
 		const notes = stores.learnerStore.listObservations();
+		const evidenceById = new Map(stores.learnerStore.readEvidence().map((e) => [e.id, e]));
 		return {
 			decisions: readContext<Decision[]>(db, PROPOSALS, []),
 			rules: readRules(db),
@@ -48,6 +49,7 @@ export function profileOverview(): ProfileOverview {
 				)
 				.map((o) => ({
 					id: o.id,
+					kind: o.kind,
 					value: o.statement,
 					reason: o.falsificationCondition,
 					subject: o.subject,
@@ -55,6 +57,14 @@ export function profileOverview(): ProfileOverview {
 					at: o.updatedAt,
 					expiresAt: o.expiresAt,
 					evidenceCount: o.evidenceIds.length,
+					evidenceIds: [...o.evidenceIds],
+					examples: o.evidenceIds
+						.map((id) => evidenceById.get(id))
+						.filter((e): e is NonNullable<typeof e> => Boolean(e))
+						.map((e) => ({
+							id: e.id,
+							label: `${e.subject} · ${e.topic} · ${e.promptSummary || e.at.slice(0, 10)}`,
+						})),
 					scaffold: o.kind === "effective_scaffold",
 				})),
 		};
@@ -88,7 +98,10 @@ export function sessionTutorContext(chatId: string): TutorContextView {
 		for (const o of history.listObservations())
 			if (o.userConfirmed && o.status === "confirmed") add("history.observation." + o.id, "Study note", o.statement);
 		const redact = (f: TutorField): TutorField =>
-			hidden && (!f.key.startsWith("preferences.") || f.key === "preferences.freeformNotes")
+			hidden &&
+			(!f.key.startsWith("preferences.") ||
+				f.key === "preferences.freeformNotes" ||
+				f.key.startsWith("preferences.strategy."))
 				? { key: f.key, label: f.label.split(" · ").at(-1)!, value: "Hidden until the task is complete" }
 				: f;
 		const requests = readContext<TutorReceipt[]>(db, RECEIPTS + chatId, []);
@@ -175,6 +188,41 @@ export function changeTutorContext(raw: unknown) {
 					writePersonalProfile(db, parsed.profile, "Accepted tutor suggestion · " + scope);
 					if (until) rules.expiry[field] = new Date(until).toISOString();
 					else delete rules.expiry[field];
+				} else if (data.target === "strategy") {
+					const rawSubjects = Array.isArray(data.subjects)
+						? data.subjects.filter((s): s is string => typeof s === "string" && s.trim().length > 0).map((s) => s.trim())
+						: proposal.subject && data.scopeKind !== "all"
+							? [proposal.subject]
+							: [];
+					const scopeKind = data.scopeKind === "all" || rawSubjects.length === 0 ? "all" : "subjects";
+					const taskType = typeof data.taskType === "string" && data.taskType.trim() ? data.taskType.trim() : undefined;
+					const nowIso = new Date().toISOString();
+					const stratId = `strat_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
+					const existingStrategies = profile.preferences.strategies ?? [];
+					profile.preferences.strategies = [
+						...existingStrategies,
+						{
+							id: stratId,
+							description: value,
+							scopeKind,
+							subjects: scopeKind === "subjects" ? rawSubjects : [],
+							...(taskType ? { taskType } : {}),
+							active: true,
+							origin: "tutor",
+							sourceObservationId: proposal.id,
+							usageCount: 0,
+							subjectiveRating: "unrated",
+							createdAt: nowIso,
+							updatedAt: nowIso,
+						},
+					];
+					scope = scopeKind === "subjects" ? rawSubjects.join(", ") : "All subjects";
+					const parsed = parsePersonalProfileBody(profile);
+					requireValue(parsed.ok, parsed.ok ? "" : parsed.error);
+					writePersonalProfile(db, parsed.profile, "Accepted tutor strategy · " + scope);
+					const field = "preferences.strategy." + stratId;
+					if (until) rules.expiry[field] = new Date(until).toISOString();
+					else delete rules.expiry[field];
 				} else {
 					requireValue(data.target === "note");
 					try {
@@ -188,7 +236,9 @@ export function changeTutorContext(raw: unknown) {
 					}
 				}
 			}
-			if (action === "reject" || data.target === "preference") updateObservation(proposal.id, { archive: true });
+			if (action === "reject" || data.target === "preference" || data.target === "strategy") {
+				updateObservation(proposal.id, { archive: true });
+			}
 			const decisions = readContext<Decision[]>(db, PROPOSALS, []);
 			decisions.unshift({ id: proposal.id, action, scope, statement: proposal.value, at: new Date().toISOString() });
 			writeContext(db, PROPOSALS, decisions);

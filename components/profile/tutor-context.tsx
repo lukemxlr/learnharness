@@ -11,6 +11,7 @@ import {
 	type TutorField,
 } from "@/src/core";
 import { Button } from "@/components/ui/button";
+import { EvidenceLink } from "@/components/evidence-link";
 import { loadPersonalProfileClient } from "./profile-store";
 
 const endpoint = "/api/learner/tutor-context";
@@ -199,31 +200,78 @@ function Proposal({
 	change: Change;
 }) {
 	const [value, setValue] = useState(p.value);
-	const [target, setTarget] = useState(p.scaffold ? "preference" : "note");
+	const [target, setTarget] = useState(p.scaffold ? "strategy" : "note");
 	const [subjectId, setSubject] = useState(
 		profile.subjects.find((s) => s.name.toLowerCase() === p.subject?.toLowerCase())?.id ?? "",
 	);
+	const [strategyScopeKind, setStrategyScopeKind] = useState<"all" | "subjects">(p.subject ? "subjects" : "all");
+	const [strategySubjects, setStrategySubjects] = useState(p.subject ?? "");
+	const [strategyTaskType, setStrategyTaskType] = useState(p.topic ?? "");
 	const [until, setUntil] = useState("");
 	const prior = subjectId
 		? profile.subjects.find((s) => s.id === subjectId)?.instructions
 		: profile.preferences.freeformNotes;
 	return (
-		<article className="space-y-3 rounded-xl border p-3 text-sm">
-			<p className="font-medium">Tutor observation · {[p.subject, p.topic].filter(Boolean).join(" / ") || "General"}</p>
+		<article className="space-y-3 rounded-xl border p-3 text-sm" data-testid={`proposal-${p.id}`}>
+			<p className="font-medium">
+				{p.scaffold ? "Tutor strategy suggestion" : "Tutor hypothesis · Unconfirmed"} ·{" "}
+				{[p.subject, p.topic].filter(Boolean).join(" / ") || "General"}
+			</p>
 			<p>{p.value}</p>
 			<p className="text-xs text-muted-foreground">
 				{stamp(p.at)} · {p.evidenceCount} supporting records{p.expiresAt ? " · Review by " + stamp(p.expiresAt) : ""}
 			</p>
 			<p>Reconsider if {p.reason}</p>
+			{p.examples && p.examples.length > 0 && (
+				<ul className="space-y-1 text-xs">
+					{p.examples.map((ex) => (
+						<li key={ex.id}>
+							<EvidenceLink id={ex.id}>{ex.label}</EvidenceLink>
+						</li>
+					))}
+				</ul>
+			)}
 			<select
 				className={control}
 				aria-label="Save suggestion as"
 				value={target}
 				onChange={(e) => setTarget(e.target.value)}
 			>
+				<option value="strategy">Learning strategy</option>
 				<option value="note">Study note</option>
 				<option value="preference">Teaching preference</option>
 			</select>
+			{target === "strategy" && (
+				<div className="space-y-2">
+					<select
+						className={control}
+						aria-label="Strategy scope"
+						value={strategyScopeKind}
+						onChange={(e) => setStrategyScopeKind(e.target.value as "all" | "subjects")}
+					>
+						<option value="all">All subjects</option>
+						<option value="subjects">Specific subjects</option>
+					</select>
+					{strategyScopeKind === "subjects" && (
+						<input
+							type="text"
+							aria-label="Strategy subjects"
+							className={control}
+							value={strategySubjects}
+							onChange={(e) => setStrategySubjects(e.target.value)}
+							placeholder="e.g., Mathematics, Physics"
+						/>
+					)}
+					<input
+						type="text"
+						aria-label="Strategy task type"
+						className={control}
+						value={strategyTaskType}
+						onChange={(e) => setStrategyTaskType(e.target.value)}
+						placeholder="Task type (optional)"
+					/>
+				</div>
+			)}
 			{target === "preference" && (
 				<>
 					<select
@@ -250,10 +298,10 @@ function Proposal({
 				Use until (leave empty for permanent)
 				<input type="date" className={control} value={until} onChange={(e) => setUntil(e.target.value)} />
 			</label>
-			<div className="flex flex-wrap gap-2">
+			<div className="flex flex-wrap items-center gap-2">
 				<Button
 					className="min-h-11"
-					disabled={!value.trim()}
+					disabled={!value.trim() || (target === "strategy" && strategyScopeKind === "subjects" && !strategySubjects.trim())}
 					onClick={() =>
 						void change({
 							action: "accept",
@@ -262,6 +310,16 @@ function Proposal({
 							target,
 							value,
 							subjectId,
+							...(target === "strategy"
+								? {
+										scopeKind: strategyScopeKind,
+										subjects: strategySubjects
+											.split(",")
+											.map((s) => s.trim())
+											.filter(Boolean),
+										taskType: strategyTaskType.trim(),
+									}
+								: {}),
 							until: until ? new Date(until + "T23:59:59").toISOString() : "",
 							baseline: profile.updatedAt,
 						})
@@ -276,6 +334,7 @@ function Proposal({
 				>
 					Reject
 				</Button>
+				<span className="text-xs text-muted-foreground">Rejecting does not change any preference.</span>
 			</div>
 		</article>
 	);

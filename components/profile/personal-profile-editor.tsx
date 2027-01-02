@@ -11,6 +11,7 @@ import {
 	XIcon,
 } from "lucide-react";
 import { StyleSelect } from "../lesson-controls";
+import { LearningStrategiesSection } from "./learning-strategies-section";
 import { HostDialog } from "@/components/host-dialog";
 import { Button } from "@/components/ui/button";
 import {
@@ -34,6 +35,7 @@ import {
 	relevantBackgroundFields,
 	validateDailyGoalInput,
 	type AddressForm,
+	type ComparableEvidenceSummary,
 	type ExplanationDepth,
 	type HintStyle,
 	type PersonalLearningProfile,
@@ -43,6 +45,7 @@ import {
 	type PersonalProfileGoal,
 	type PersonalProfilePreferences,
 	type PersonalProfileSubject,
+	type StrategyObservationSummary,
 	type TeachingLanguage,
 	type TerminologyLevel,
 } from "@/src/core";
@@ -713,6 +716,8 @@ export function PreferencesStep({
 	onDailyGoalInputChange,
 	onChange,
 	onClearSection,
+	comparableEvidence = [],
+	strategyObservations = [],
 	disabled = false,
 }: {
 	subjects?: PersonalProfileSubject[];
@@ -721,6 +726,8 @@ export function PreferencesStep({
 	onDailyGoalInputChange: (raw: string) => void;
 	onChange: (next: PersonalProfilePreferences) => void;
 	onClearSection?: () => void;
+	comparableEvidence?: ComparableEvidenceSummary[];
+	strategyObservations?: StrategyObservationSummary[];
 	disabled?: boolean;
 }) {
 	const uid = useId();
@@ -736,7 +743,8 @@ export function PreferencesStep({
 		Boolean(value.teachingLanguage) ||
 		typeof value.dailyGoalMinutes === "number" ||
 		dailyGoalInput.trim().length > 0 ||
-		Boolean(value.freeformNotes?.trim());
+		Boolean(value.freeformNotes?.trim()) ||
+		Boolean(value.strategies?.length);
 
 	function patch(partial: Partial<PersonalProfilePreferences>) {
 		const next: PersonalProfilePreferences = { ...value, ...partial };
@@ -748,6 +756,7 @@ export function PreferencesStep({
 		if (!next.teachingLanguage) delete next.teachingLanguage;
 		if (next.dailyGoalMinutes === undefined) delete next.dailyGoalMinutes;
 		if (!next.freeformNotes?.trim()) delete next.freeformNotes;
+		if (!next.strategies?.length) delete next.strategies;
 		onChange(next);
 	}
 
@@ -902,6 +911,15 @@ export function PreferencesStep({
 						className={TEXTAREA_CLASS}
 					/>
 				</div>
+
+				<LearningStrategiesSection
+					strategies={value.strategies ?? []}
+					availableSubjects={subjects.map((s) => s.name)}
+					comparableEvidence={comparableEvidence}
+					strategyObservations={strategyObservations}
+					disabled={disabled}
+					onChange={(strategies) => patch({ strategies })}
+				/>
 			</div>
 		</div>
 	);

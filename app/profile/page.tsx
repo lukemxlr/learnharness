@@ -1,5 +1,6 @@
 import { PersonalProfilePage } from "@/components/profile/personal-profile-page";
-import { getPersonalProfile } from "@/src/server";
+import { summarizeComparableEvidence } from "@/src/core";
+import { getLearnerMemorySnapshot, getPersonalProfile } from "@/src/server";
 import { requirePageAuth } from "../_lib/auth.ts";
 
 export const dynamic = "force-dynamic";
@@ -7,5 +8,21 @@ export const dynamic = "force-dynamic";
 export default async function ProfilePage() {
 	await requirePageAuth("/profile");
 	const initialProfile = getPersonalProfile();
-	return <PersonalProfilePage initialProfile={initialProfile} />;
+	const snapshot = getLearnerMemorySnapshot();
+	const comparableEvidence = summarizeComparableEvidence(snapshot.evidence);
+	const strategyObservations = snapshot.observations.map((o) => ({
+		id: o.id,
+		kind: o.kind,
+		scope: o.scope,
+		subject: o.subject,
+		statement: o.statement,
+		status: o.status,
+	}));
+	return (
+		<PersonalProfilePage
+			initialProfile={initialProfile}
+			comparableEvidence={comparableEvidence}
+			strategyObservations={strategyObservations}
+		/>
+	);
 }
