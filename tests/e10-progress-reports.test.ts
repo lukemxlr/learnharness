@@ -853,5 +853,100 @@ describe("E10 progress reports: preview parity across 5 formats, privacy default
 		assert.equal(runBResult.written.length, 1);
 		assert.equal(fs.readdirSync(folderA).length, 0);
 		assert.equal(fs.readdirSync(folderB).length, 1);
+
+		// --- P1 #3: Two schedules sharing a template; editing template while 2nd (PDF) schedule renders ---
+		const twoSchedDir = path.join(tempRoot, "two-sched-template-edit");
+		fs.mkdirSync(twoSchedDir, { recursive: true });
+		const sharedTpl = (
+			await server.mutateProgressReports(
+				{
+					action: "save_template",
+					template: {
+						name: "Shared template race",
+						periodPreset: "quarter",
+						subjects: [],
+						goalIds: [],
+						sections: ["study_time"],
+						format: "json",
+						includePersonalProfile: false,
+						includePrivateJournal: false,
+						includePrivateJournalAttachments: false,
+					},
+				},
+				jan02,
+			)
+		).state.templates[0]!;
+		// Note: save_schedule prepends to schedules array, so save PDF first then JSON so JSON runs first and PDF renders second
+		const pdfSched = (
+			await server.mutateProgressReports(
+				{
+					action: "save_schedule",
+					schedule: {
+						templateId: sharedTpl.id,
+						cadence: "quarterly",
+						format: "pdf",
+						destinationFolder: twoSchedDir,
+						enabled: true,
+					},
+				},
+				jan02,
+			)
+		).state.schedules[0]!;
+		const jsonSched = (
+			await server.mutateProgressReports(
+				{
+					action: "save_schedule",
+					schedule: {
+						templateId: sharedTpl.id,
+						cadence: "quarterly",
+						format: "json",
+						destinationFolder: twoSchedDir,
+						enabled: true,
+					},
+				},
+				jan02,
+			)
+		).state.schedules[0]!;
+
+		const twoRun = server.runDueScheduledReports(jan02);
+		// Wait briefly so JSON finishes and PDF is mid-render, then update the shared template
+		await new Promise((r) => setTimeout(r, 150));
+		await server.mutateProgressReports(
+			{
+				action: "save_template",
+				template: {
+					id: sharedTpl.id,
+					name: "Shared template race (updated)",
+					periodPreset: "quarter",
+					subjects: ["Physics"],
+					goalIds: [],
+					sections: ["study_time", "statistics"],
+					format: "json",
+					includePersonalProfile: false,
+					includePrivateJournal: false,
+					includePrivateJournalAttachments: false,
+				},
+			},
+			new Date("2027-01-02T10:00:10.000Z"),
+		);
+		const twoRunRes = await twoRun;
+		assert.equal(
+			twoRunRes.skipped.some((s) => s.scheduleId === pdfSched.id && s.reason === "schedule_changed_during_run"),
+			true,
+			"PDF schedule must abort with schedule_changed_during_run",
+		);
+		const stateAfterTplEdit = server.getProgressReportsState();
+		const jsonAfterEdit = stateAfterTplEdit.schedules.find((s) => s.id === jsonSched.id)!;
+		const pdfAfterEdit = stateAfterTplEdit.schedules.find((s) => s.id === pdfSched.id)!;
+		assert.equal(
+			jsonAfterEdit.generatedPeriodKeys["quarter:2026-Q4"],
+			undefined,
+			"JSON schedule must NOT be marked done when its template changed before SQLite commit",
+		);
+		assert.equal(pdfAfterEdit.generatedPeriodKeys["quarter:2026-Q4"], undefined);
+
+		// Follow-up run delivers BOTH schedules with the updated template
+		const followUp = await server.runDueScheduledReports(jan02);
+		assert.equal(followUp.written.length, 2, "Both JSON and PDF schedules must be delivered with the updated template");
 	});
 });

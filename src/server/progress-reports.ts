@@ -967,6 +967,7 @@ export async function runDueScheduledReports(
 				expectedCadence?: ReportScheduleCadence;
 				expectedFormat?: ReportFormat;
 				expectedTemplateId?: string;
+				expectedTemplateUpdatedAt?: string;
 			}
 		>();
 		const newLogs: ReportDeliveryRecord[] = [];
@@ -1087,6 +1088,7 @@ export async function runDueScheduledReports(
 					expectedCadence: schedule.cadence,
 					expectedFormat: schedule.format,
 					expectedTemplateId: schedule.templateId,
+					expectedTemplateUpdatedAt: template.updatedAt,
 				});
 
 				newLogs.push({
@@ -1133,16 +1135,19 @@ export async function runDueScheduledReports(
 		if (mutated) {
 			withAppTransaction((db) => {
 				const current = readProgressReports(db);
+				const liveTemplateById = new Map(current.templates.map((t) => [t.id, t]));
 				const mergedSchedules = current.schedules.map((s) => {
 					const patch = deliveryPatches.get(s.id);
 					if (!patch) return s;
-					// Only mark period generated if the live schedule still targets the exact same destination/config
+					const liveTpl = liveTemplateById.get(s.templateId);
+					// Only mark period generated if the live schedule AND template still match the exact delivered config
 					const stillMatchesDeliveredConfig =
 						patch.expectedDestinationFolder === undefined ||
 						(s.destinationFolder === patch.expectedDestinationFolder &&
 							s.cadence === patch.expectedCadence &&
 							s.format === patch.expectedFormat &&
-							s.templateId === patch.expectedTemplateId);
+							s.templateId === patch.expectedTemplateId &&
+							liveTpl?.updatedAt === patch.expectedTemplateUpdatedAt);
 					// Preserve ALL live user configuration fields (enabled, destinationFolder, format, cadence, templateId)
 					const next: ReportSchedule = {
 						...s,
