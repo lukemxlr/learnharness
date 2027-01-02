@@ -109,6 +109,9 @@ export function sessionTutorContext(chatId: string): TutorContextView {
 				if (f.key.startsWith("preferences.strategy.")) {
 					return { key: redactKey(f.key, idx), label: "Learning strategy", value: "Hidden until the task is complete" };
 				}
+				if (f.key.startsWith("journal.entry.")) {
+					return { key: `journal.entry.hidden_${idx + 1}`, label: "Journal reflection", value: "Hidden until the task is complete" };
+				}
 				if (!f.key.startsWith("preferences.") || f.key === "preferences.freeformNotes") {
 					return { key: f.key, label: f.label.split(" · ").at(-1)!, value: "Hidden until the task is complete" };
 				}

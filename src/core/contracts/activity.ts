@@ -194,6 +194,7 @@ export interface DashboardSnapshot {
 	reviewPool?: import("../learner/mixed-review.ts").ReviewPool;
 	studyModes?: import("../learner/study-modes.ts").StudyModesOverview;
 	studyStreak?: import("../learner/study-streak.ts").StudyStreakOverview;
+	unreadPeriodReview?: import("../learner/journal-reviews.ts").PeriodReviewRecord | null;
 	isColdStart: boolean;
 	exams: GoalWithReadiness[];
 	learningGoals: GoalWithReadiness[];

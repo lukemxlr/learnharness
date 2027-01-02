@@ -60,6 +60,12 @@ import {
 } from "../core/learner/study-streak.ts";
 import { readStudyStreak, STUDY_STREAK_KV_KEY } from "../store/sqlite/study-streak.ts";
 import {
+	JOURNAL_REVIEWS_VERSION,
+	mergeJournalReviewsStates,
+	parseJournalReviewsState,
+} from "../core/learner/journal-reviews.ts";
+import { JOURNAL_REVIEWS_KV_KEY, readJournalReviews } from "../store/sqlite/journal-reviews.ts";
+import {
 	hasBackgroundUsageTable,
 	mergeBackgroundUsageEvents,
 	validateBackgroundUsageEventsTable,
@@ -1171,6 +1177,18 @@ function validateKvStateJsonColumns(db: DatabaseSync, dbPath: string): void {
 			if (!parsed.ok) stagedSemanticFailure(dbPath, location, parsed.error);
 			if (parsed.state.updatedAt !== row.updated_at) {
 				stagedSemanticFailure(dbPath, location, "study_streak.updatedAt disagrees with kv_state.updated_at");
+			}
+		} else if (key === JOURNAL_REVIEWS_KV_KEY) {
+			if (!isStrictIsoUtcTimestamp(row.updated_at)) {
+				stagedSemanticFailure(dbPath, location, "kv_state.updated_at must be a valid ISO-8601 UTC timestamp");
+			}
+			if (payload.version !== JOURNAL_REVIEWS_VERSION) {
+				stagedSemanticFailure(dbPath, location, `learning_journal.version must be ${JOURNAL_REVIEWS_VERSION}`);
+			}
+			const parsed = parseJournalReviewsState(payload);
+			if (!parsed.ok) stagedSemanticFailure(dbPath, location, parsed.error);
+			if (parsed.state.updatedAt !== row.updated_at) {
+				stagedSemanticFailure(dbPath, location, "learning_journal.updatedAt disagrees with kv_state.updated_at");
 			}
 		} else if (key === DAILY_GOAL_KV_KEY) {
 			if (!isStrictIsoUtcTimestamp(row.updated_at)) {
@@ -3085,6 +3103,28 @@ function mergeSqliteDatabasesInStaging(mergedDbPath: string, incomingDbPath: str
 						STUDY_STREAK_KV_KEY,
 						validatedMergedStreak.state.updatedAt,
 						JSON.stringify(validatedMergedStreak.state),
+					);
+				}
+			}
+			const incJournal = incomingDb
+				.prepare("SELECT updated_at, payload_json FROM kv_state WHERE key = ?")
+				.get(JOURNAL_REVIEWS_KV_KEY) as { updated_at: string; payload_json: string } | undefined;
+			if (incJournal) {
+				const parsedJournal = parseJournalReviewsState(JSON.parse(incJournal.payload_json));
+				if (parsedJournal.ok && isStrictIsoUtcTimestamp(incJournal.updated_at)) {
+					const currentJournal = readJournalReviews(targetDb);
+					const mergedJournal = mergeJournalReviewsStates(currentJournal, {
+						...parsedJournal.state,
+						updatedAt: incJournal.updated_at,
+					});
+					const validatedMergedJournal = parseJournalReviewsState(mergedJournal);
+					if (!validatedMergedJournal.ok) {
+						throw new Error(`Learning journal merge failed: ${validatedMergedJournal.error}`);
+					}
+					upsertKvState.run(
+						JOURNAL_REVIEWS_KV_KEY,
+						validatedMergedJournal.state.updatedAt,
+						JSON.stringify(validatedMergedJournal.state),
 					);
 				}
 			}

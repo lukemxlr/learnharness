@@ -82,6 +82,7 @@ export * from "./learner-memory.ts";
 export * from "./personal-profile.ts";
 export * from "./study-modes.ts";
 export * from "./study-streak.ts";
+export * from "./journal-reviews.ts";
 export * from "./tutor-context.ts";
 export * from "./activity-index.ts";
 export { getProgressActivity } from "./progress.ts";

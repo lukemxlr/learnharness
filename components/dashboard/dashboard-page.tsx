@@ -2,6 +2,7 @@
 
 import { DailyGoal } from "@/components/dashboard/daily-goal";
 import { CelebrationBanner } from "@/components/dashboard/celebration-banner";
+import { ReviewNoticeBanner } from "@/components/dashboard/review-notice-banner";
 import { StudyModeBanner } from "@/components/dashboard/study-mode-banner";
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -413,6 +414,8 @@ export function DashboardPage({
 					)}
 
 					<StudyModeBanner initial={snapshot.studyModes} onChanged={() => void refresh()} />
+
+					<ReviewNoticeBanner initial={snapshot.unreadPeriodReview} onChanged={() => void refresh()} />
 
 					<CelebrationBanner initial={snapshot.studyStreak} compactStreak onChanged={() => void refresh()} />
 
