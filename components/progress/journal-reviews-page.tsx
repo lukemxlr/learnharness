@@ -247,7 +247,14 @@ export function JournalReviewsPage({
 			...(motivation ? { motivation: Number(motivation) } : {}),
 			...(nextGoals.trim() ? { nextGoals: nextGoals.trim() } : {}),
 			reflectionAnswers,
-			attachments,
+			attachments: attachments.map(({ id, kind, label, attachmentId, libraryId, mimeType }) => ({
+				id,
+				kind,
+				label,
+				...(attachmentId ? { attachmentId } : {}),
+				...(libraryId ? { libraryId } : {}),
+				...(mimeType ? { mimeType } : {}),
+			})),
 		};
 
 		const updated = await mutate(
@@ -1012,45 +1019,77 @@ export function JournalReviewsPage({
 														Attachments stay private by default. Only checked attachments share the text&apos;s
 														visibility.
 													</p>
-													<ul className="space-y-1">
-														{entry.attachments.map((att) => (
-															<li
-																key={att.id}
-																data-testid={`journal-att-${att.id}`}
-																className="flex flex-wrap items-center justify-between gap-2"
-															>
-																<span className="inline-flex items-center gap-1.5">
-																	<FileTextIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
-																	<span>{att.label}</span>
-																	<span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
-																		{att.shared && textShared ? "Shared" : "Private"}
-																	</span>
-																</span>
-																{textShared && (
-																	<label className="inline-flex min-h-11 items-center gap-1.5">
-																		<input
-																			type="checkbox"
-																			disabled={busy}
-																			data-testid={`share-att-${att.id}`}
-																			checked={att.shared}
-																			onChange={(e) =>
-																				void mutate(
-																					{
-																						action: "update_sharing",
-																						entryId: entry.id,
-																						attachmentShares: { [att.id]: e.target.checked },
-																					},
-																					e.target.checked
-																						? `Attachment "${att.label}" shared with text.`
-																						: `Attachment "${att.label}" set back to private.`,
-																				)
-																			}
-																		/>
-																		<span>Share attachment</span>
-																	</label>
-																)}
-															</li>
-														))}
+													<ul className="space-y-2">
+														{entry.attachments.map((att) => {
+															const href = att.attachmentId
+																? `/api/attachments/${encodeURIComponent(att.attachmentId)}`
+																: att.libraryId
+																	? `/api/library/${encodeURIComponent(att.libraryId)}/content`
+																	: null;
+															const isVisual = (att.kind === "image" || att.kind === "handwriting") && Boolean(att.attachmentId);
+															return (
+																<li
+																	key={att.id}
+																	data-testid={`journal-att-${att.id}`}
+																	className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/40 bg-card/50 p-2"
+																>
+																	<div className="flex min-w-0 items-center gap-2.5">
+																		{isVisual && href ? (
+																			// eslint-disable-next-line @next/next/no-img-element
+																			<img
+																				src={href}
+																				alt={att.label}
+																				className="h-12 w-16 shrink-0 rounded border border-border object-cover bg-white"
+																			/>
+																		) : (
+																			<FileTextIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+																		)}
+																		<div className="min-w-0 space-y-0.5">
+																			<div className="flex flex-wrap items-center gap-1.5">
+																				<span className="truncate font-medium text-foreground">{att.label}</span>
+																				<span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+																					{att.shared && textShared ? "Shared" : "Private"}
+																				</span>
+																			</div>
+																			{href && (
+																				<a
+																					href={href}
+																					target="_blank"
+																					rel="noreferrer"
+																					data-testid={`open-journal-att-${att.id}`}
+																					className="inline-flex min-h-8 items-center text-[11px] underline underline-offset-4 text-primary hover:text-foreground"
+																				>
+																					{att.kind === "document" ? "Open document" : "Open full view"}
+																				</a>
+																			)}
+																		</div>
+																	</div>
+																	{textShared && (
+																		<label className="inline-flex min-h-11 items-center gap-1.5">
+																			<input
+																				type="checkbox"
+																				disabled={busy}
+																				data-testid={`share-att-${att.id}`}
+																				checked={att.shared}
+																				onChange={(e) =>
+																					void mutate(
+																						{
+																							action: "update_sharing",
+																							entryId: entry.id,
+																							attachmentShares: { [att.id]: e.target.checked },
+																						},
+																						e.target.checked
+																							? `Attachment "${att.label}" shared with text.`
+																							: `Attachment "${att.label}" set back to private.`,
+																					)
+																				}
+																			/>
+																			<span>Share attachment</span>
+																		</label>
+																	)}
+																</li>
+															);
+														})}
 													</ul>
 												</div>
 											)}

@@ -263,4 +263,223 @@ describe("E09 automatic reviews, private journal, separated text/attachment shar
 		const restoredRev = afterRestore.reviews.find((r) => r.periodKey === rev.periodKey);
 		assert.ok(restoredRev?.readAt, "Review readAt state must survive V2 backup merge");
 	});
+
+	it("redacts private attachments from shared search results, blocks stale-tab share resurrection and pre-shared creation, removes revoked reflections from overview.state, handles 101 shared entries + V2 backup, validates periodKey/at/save_entry strictly, and uses local dates + uncapped counts + catch-up weeks", async () => {
+		const jan02 = new Date("2027-01-02T10:00:00.000Z");
+
+		// Finding 2b (P1): save_entry must reject creating a new entry with sharing pre-enabled or shared attachments
+		assert.throws(
+			() =>
+				server.mutateJournalReviews(
+					{
+						action: "save_entry",
+						entry: {
+							date: "2026-12-23",
+							body: "Pre-shared attempt",
+							sharing: { shareTextWithReviews: true, shareTextWithTutor: true },
+						},
+					},
+					jan02,
+				),
+			"New entries must not bypass privacy default via save_entry",
+		);
+		assert.throws(
+			() =>
+				server.mutateJournalReviews(
+					{
+						action: "save_entry",
+						entry: {
+							date: "2026-12-23",
+							body: "Pre-shared attachment attempt",
+							attachments: [{ id: "att_x", kind: "image", label: "x.png", attachmentId: "a".repeat(64), shared: true }],
+						},
+					},
+					jan02,
+				),
+			"New entries must not allow pre-shared attachments via save_entry",
+		);
+
+		// Create entry with one private attachment + one attachment to share, then test Finding 1, 2a, 3
+		const created = server.mutateJournalReviews(
+			{
+				action: "save_entry",
+				entry: {
+					date: "2026-12-23",
+					title: "Optics note",
+					body: "Snell law reflection works well.",
+					attachments: [
+						{ id: "att_priv", kind: "image", label: "PRIVATE_ONLY.png", attachmentId: "a".repeat(64) },
+						{ id: "att_pub", kind: "image", label: "OPTICS_FIG.png", attachmentId: "b".repeat(64) },
+					],
+				},
+			},
+			jan02,
+		);
+		const entry = created.entries[0]!;
+		const afterShare = server.mutateJournalReviews(
+			{
+				action: "update_sharing",
+				entryId: entry.id,
+				shareTextWithReviews: true,
+				shareTextWithTutor: false,
+				attachmentShares: { att_pub: true, att_priv: false },
+			},
+			jan02,
+		);
+
+		// Finding 1 (P1): shared search matching shared text must strip private attachments from returned entry objects!
+		const sharedHits = core.filterJournalForSearch(afterShare.entries, "Snell law", "shared_reviews");
+		assert.equal(sharedHits.length, 1);
+		assert.equal(sharedHits[0]!.attachments.length, 1, "Private attachment must be stripped from shared search results");
+		assert.equal(sharedHits[0]!.attachments[0]!.label, "OPTICS_FIG.png");
+		assert.doesNotMatch(JSON.stringify(sharedHits), /PRIVATE_ONLY\.png/);
+
+		// Finding 2a (P1): Tab A stale draft with att_pub.shared=true saved AFTER Tab B revokes all sharing
+		// must NOT resurrect att_pub.shared!
+		server.mutateJournalReviews(
+			{
+				action: "update_sharing",
+				entryId: entry.id,
+				shareTextWithReviews: false,
+				shareTextWithTutor: false,
+			},
+			jan02,
+		);
+		// Finding 3 (P1): After revoke, NEITHER overview.reviews NOR overview.state.reviews may retain revoked reflection text!
+		const afterRevokeView = server.getJournalReviewsOverview(jan02);
+		assert.doesNotMatch(JSON.stringify(afterRevokeView.reviews), /Snell law/);
+		assert.doesNotMatch(JSON.stringify(afterRevokeView.state.reviews), /Snell law/, "overview.state.reviews must not retain revoked text");
+
+		// Now Tab A saves stale draft (attempting to keep old body edit without changing sharing via update_sharing)
+		server.mutateJournalReviews(
+			{
+				action: "save_entry",
+				entry: {
+					id: entry.id,
+					date: "2026-12-23",
+					title: "Optics note edited",
+					body: "Snell law reflection edited from Tab A.",
+					attachments: [
+						{ id: "att_priv", kind: "image", label: "PRIVATE_ONLY.png", attachmentId: "a".repeat(64) },
+						{ id: "att_pub", kind: "image", label: "OPTICS_FIG.png", attachmentId: "b".repeat(64) },
+					],
+				},
+			},
+			jan02,
+		);
+		// Re-enable text sharing ONLY -> OPTICS_FIG.png must stay PRIVATE (never resurrected!)
+		server.mutateJournalReviews(
+			{
+				action: "update_sharing",
+				entryId: entry.id,
+				shareTextWithReviews: true,
+			},
+			jan02,
+		);
+		const exportedAfter = server.exportJournalData({ format: "markdown", now: jan02 });
+		assert.doesNotMatch(exportedAfter.content, /OPTICS_FIG\.png/, "Previously revoked attachment must never be resurrected by stale edit");
+
+		// Finding 4 (P1): 101 review-shared entries in one completed week must produce stable review IDs & valid V2 backup!
+		resetAll();
+		for (let i = 0; i < 101; i++) {
+			const res = server.mutateJournalReviews(
+				{
+					action: "save_entry",
+					entry: {
+						date: "2026-12-23",
+						body: `Shared reflection #${i + 1}`,
+					},
+				},
+				jan02,
+			);
+			const createdId = res.entries[0]!.id;
+			server.mutateJournalReviews(
+				{ action: "update_sharing", entryId: createdId, shareTextWithReviews: true },
+				jan02,
+			);
+		}
+		const open1 = server.getJournalReviewsOverview(jan02);
+		const open2 = server.getJournalReviewsOverview(jan02);
+		const w1 = open1.reviews.find((r) => r.periodKey === "week:2026-12-21");
+		const w2 = open2.reviews.find((r) => r.periodKey === "week:2026-12-21");
+		assert.ok(w1 && w2);
+		assert.equal(w1.id, w2.id, "Repeated opens with 101 shared entries must keep the same stable review ID");
+		assert.equal(core.parseJournalReviewsState(open1.state).ok, true, "101 shared entries must produce a valid V2 state");
+		const b101 = await server.createBackupSnapshotV2Async({ dataDir, reason: "manual", includeLibrary: false });
+		const dry101 = await server.restoreBackupSnapshotV2Async({ id: b101.id, dataDir, mode: "merge", dryRun: true });
+		assert.equal(dry101.dryRun, true);
+
+		// Finding 5 (P2): Strict validation of proof `at`, semantic `periodKey`, and non-silent `save_entry` errors
+		const badProofRev = {
+			...w1,
+			independentSuccesses: [{ id: "ev_1", subject: "Math", topic: "Limits", at: "invalid" }],
+		};
+		assert.equal(core.parsePeriodReview(badProofRev).ok, false, "parsePeriodReview must reject invalid proof.at");
+		const badMonthKey = {
+			...w1,
+			periodKind: "month" as const,
+			periodKey: "month:2026-99",
+			from: "2026-12-01",
+			to: "2026-12-31",
+		};
+		assert.equal(core.parsePeriodReview(badMonthKey).ok, false, "parsePeriodReview must reject invalid month:2026-99");
+		assert.throws(
+			() => server.mutateJournalReviews({ action: "save_entry", entry: { id: "bad id!", date: "2026-12-23", body: "Hi" } }, jan02),
+			"save_entry must reject invalid entry.id instead of silently replacing it",
+		);
+		assert.throws(
+			() =>
+				server.mutateJournalReviews(
+					{ action: "save_entry", entry: { date: "2026-12-23", body: "Hi", createdAt: "invalid" } },
+					jan02,
+				),
+			"save_entry must reject caller-supplied createdAt",
+		);
+
+		// Finding 6 (P2):
+		// 6a: Uncapped independentProofCount (26 proofs -> metrics.independentProofCount === 26, preview capped at 25)
+		// 6b: Local date assignment (proof at 2026-12-28 00:30 local time belongs to week:2026-12-28, NOT week:2026-12-21!)
+		// 6c: Catch-up after longer absence (activity 3 weeks ago generates review for that missed week too!)
+		resetAll();
+		const localMon0030 = new Date(2026, 11, 28, 0, 30, 0); // 2026-12-28 00:30 local time!
+		stores.learnerStore.appendEvidence({
+			id: "ev_local_mon",
+			dedupeKey: "ev_local_mon",
+			at: localMon0030.toISOString(),
+			sourceKind: "practice",
+			subject: "Math",
+			topic: "Integrals",
+			competencyIds: ["c_int"],
+			promptSummary: "Local Monday 00:30 proof",
+			original: { outcome: "solved", rung: "R0", missClass: null, verdict: "Correct", gradingMethod: "ai_assessment" },
+			adjustments: [],
+		});
+		// 26 independent proofs in week 2026-12-07..2026-12-13 (3 weeks before Jan 2 -> tests BOTH uncapped count AND absence catch-up!)
+		for (let i = 0; i < 26; i++) {
+			const at = new Date(2026, 11, 9, 10, i, 0).toISOString();
+			stores.learnerStore.appendEvidence({
+				id: `ev_bulk_${i}`,
+				dedupeKey: `ev_bulk_${i}`,
+				at,
+				sourceKind: "practice",
+				subject: "Math",
+				topic: `Topic ${i}`,
+				competencyIds: [`c_${i}`],
+				promptSummary: `Proof ${i}`,
+				original: { outcome: "solved", rung: "R0", missClass: null, verdict: "Correct", gradingMethod: "ai_assessment" },
+				adjustments: [],
+			});
+		}
+		const jan05 = new Date(2027, 0, 5, 10, 0, 0); // Tue Jan 5 -> weeks 2026-12-07 and 2026-12-28 are both completed!
+		const catchup = server.getJournalReviewsOverview(jan05);
+		const wkDec07 = catchup.reviews.find((r) => r.periodKey === "week:2026-12-07");
+		const wkDec21 = catchup.reviews.find((r) => r.periodKey === "week:2026-12-21");
+		const wkDec28 = catchup.reviews.find((r) => r.periodKey === "week:2026-12-28");
+		assert.ok(wkDec07, "Catch-up after absence must generate review for missed active week 2026-12-07");
+		assert.equal(wkDec07.metrics.independentProofCount, 26, "independentProofCount must report all 26 proofs, not capped 25");
+		assert.equal(wkDec07.independentSuccesses.length, 25, "Display list stays capped at 25");
+		assert.equal(wkDec21, undefined, "Local Mon 2026-12-28 00:30 proof must NOT be attributed to previous week 2026-12-21");
+		assert.ok(wkDec28, "Local Mon 2026-12-28 00:30 proof must appear in week 2026-12-28");
+		assert.equal(wkDec28.metrics.independentProofCount, 1);
+	});
 });

@@ -33,6 +33,23 @@ export class JournalReviewError extends Error {
 }
 
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const ID_RE = /^[a-zA-Z0-9_:-]{1,96}$/;
+const ALLOWED_SAVE_ENTRY_KEYS = new Set([
+	"id",
+	"date",
+	"title",
+	"body",
+	"subject",
+	"goalId",
+	"linkedChatIds",
+	"insights",
+	"difficulties",
+	"concentration",
+	"motivation",
+	"nextGoals",
+	"reflectionAnswers",
+	"attachments",
+]);
 
 function assertAllowedKeys(obj: Record<string, unknown>, allowed: ReadonlySet<string>, context: string) {
 	for (const key of Object.keys(obj)) {
@@ -46,16 +63,107 @@ export function getJournalReviewsState(): JournalReviewsState {
 	return withAppReadTransaction((db) => readJournalReviews(db));
 }
 
+interface ReviewGenerationContext {
+	now: Date;
+	nowIso: string;
+	dailyState: ReturnType<typeof projectionState>;
+	activity: ReturnType<typeof collectActivityEstimate>;
+	goalMinutesForDate: ReturnType<typeof dailyGoalTargetForDateResolver>;
+	memory: ReturnType<typeof getLearnerMemorySnapshot>;
+	canonical: Map<string, string>;
+	gapHours: number;
+	errorOrigins: Set<string>;
+	stillNeedsPractice: PeriodReviewRecord["stillNeedsPractice"];
+	activeDates: Set<string>;
+}
+
+function createReviewGenerationContext(now: Date, state: JournalReviewsState): ReviewGenerationContext {
+	const today = toDateKey(now);
+	const dailyState = projectionState(today);
+	const activity = collectActivityEstimate();
+	const goalMinutesForDate = dailyGoalTargetForDateResolver();
+	const memory = getLearnerMemorySnapshot(now);
+	const canonical = new Map(Object.entries(memory.canonicalCompetencyIds ?? {}));
+	const gapHours = resolveLearnerSettings(effectiveSettings().learner).consolidationMinGapHours;
+	const errorOrigins = new Set(listErrorNotes().map((n) => n.evidenceId).filter((id): id is string => Boolean(id)));
+	const stillNeedsPractice = [
+		...memory.watchpoints
+			.filter((w) => w.status === "active")
+			.slice(0, 10)
+			.map((w) => ({
+				id: w.id,
+				subject: w.subject,
+				title: w.title,
+				reason: "Active difficulty to practise again.",
+			})),
+		...memory.competencies
+			.filter((c) => !c.archived && !c.mergedIntoId && c.state.dueState !== "none")
+			.slice(0, 10)
+			.map((c) => ({
+				id: c.id,
+				subject: c.subject,
+				title: c.title,
+				reason: c.state.dueReason || "Due for a refresh check.",
+			})),
+	].slice(0, 15);
+
+	// Fast date index so empty lookback windows skip projection in O(1)
+	const activeDates = new Set<string>();
+	for (const entry of dailyState.entries) {
+		if (entry.kind === "timer") {
+			for (const seg of entry.segments) {
+				activeDates.add(toDateKey(new Date(seg.startAt)));
+				if (seg.endAt) activeDates.add(toDateKey(new Date(seg.endAt)));
+			}
+		} else {
+			activeDates.add(entry.date);
+		}
+	}
+	for (const interval of activity.intervals) {
+		activeDates.add(toDateKey(new Date(interval.startMs)));
+		activeDates.add(toDateKey(new Date(interval.endMs)));
+	}
+	for (const untimed of activity.untimed) {
+		activeDates.add(untimed.date);
+	}
+	for (const ev of memory.evidence) {
+		const ms = Date.parse(ev.at);
+		if (Number.isFinite(ms)) activeDates.add(toDateKey(new Date(ms)));
+	}
+	for (const e of state.entries) {
+		if (e.sharing.shareTextWithReviews) activeDates.add(e.date);
+	}
+
+	return {
+		now,
+		nowIso: now.toISOString(),
+		dailyState,
+		activity,
+		goalMinutesForDate,
+		memory,
+		canonical,
+		gapHours,
+		errorOrigins,
+		stillNeedsPractice,
+		activeDates,
+	};
+}
+
+function windowHasAnyActivity(window: CompletedReviewWindow, activeDates: ReadonlySet<string>): boolean {
+	for (const dk of activeDates) {
+		if (dk >= window.from && dk <= window.to) return true;
+	}
+	return false;
+}
+
 function buildReviewForWindow(
 	window: CompletedReviewWindow,
 	state: JournalReviewsState,
-	now: Date,
+	ctx: ReviewGenerationContext,
 ): PeriodReviewRecord | null {
-	const nowMs = now.getTime();
-	const nowIso = now.toISOString();
-	const dailyState = projectionState(window.to);
-	const activity = collectActivityEstimate();
-	const goalMinutesForDate = dailyGoalTargetForDateResolver();
+	if (!windowHasAnyActivity(window, ctx.activeDates)) return null;
+	const nowMs = ctx.now.getTime();
+	const { nowIso, dailyState, activity, goalMinutesForDate, memory, canonical, gapHours, errorOrigins, stillNeedsPractice } = ctx;
 
 	const currentSeries = projectDailyLearningTimeSeries({
 		from: window.from,
@@ -79,19 +187,17 @@ function buildReviewForWindow(
 	const prevTotalMinutes = prevSeries.reduce((s, d) => s + d.totalMinutes, 0);
 	const prevActiveDays = prevSeries.filter((d) => d.totalMinutes > 0).length;
 
-	const memory = getLearnerMemorySnapshot(now);
-	const canonical = new Map(Object.entries(memory.canonicalCompetencyIds ?? {}));
-	const gapHours = resolveLearnerSettings(effectiveSettings().learner).consolidationMinGapHours;
-
+	// Use local calendar date (matching daily-goal & activity-index) so midnight-crossing timestamps stay in the right period
 	const inWindow = (iso: string) => {
-		const dk = iso.slice(0, 10);
+		const ms = Date.parse(iso);
+		if (!Number.isFinite(ms)) return false;
+		const dk = toDateKey(new Date(ms));
 		return dk >= window.from && dk <= window.to;
 	};
 
-	const independentSuccesses: PeriodReviewProofItem[] = memory.evidence
+	const allIndependentSuccesses: PeriodReviewProofItem[] = memory.evidence
 		.filter((ev) => isIndependentUnassistedProof(ev) && inWindow(ev.at))
 		.sort((a, b) => b.at.localeCompare(a.at))
-		.slice(0, 25)
 		.map((ev) => ({
 			id: ev.id,
 			subject: ev.subject,
@@ -100,12 +206,11 @@ function buildReviewForWindow(
 		}));
 
 	// Confirmed progress on later review (2nd separated independent proof falling inside this period)
-	const confirmedProgress: PeriodReviewProofItem[] = [];
+	const allConfirmedProgress: PeriodReviewProofItem[] = [];
 	const seenConfirmed = new Set<string>();
-	const origins = new Set(listErrorNotes().map((n) => n.evidenceId).filter(Boolean));
 	for (const source of [
 		...memory.watchpoints.filter((w) => w.status !== "dismissed"),
-		...memory.evidence.filter((e) => origins.has(e.id)),
+		...memory.evidence.filter((e) => errorOrigins.has(e.id)),
 	]) {
 		const rec = errorRecovery(source, memory.evidence, gapHours, canonical);
 		if (rec && rec.proofs.length >= 2) {
@@ -114,7 +219,7 @@ function buildReviewForWindow(
 				seenConfirmed.add(second.id);
 				const ev = memory.evidence.find((e) => e.id === second.id);
 				if (ev) {
-					confirmedProgress.push({ id: ev.id, subject: ev.subject, topic: ev.topic, at: ev.at });
+					allConfirmedProgress.push({ id: ev.id, subject: ev.subject, topic: ev.topic, at: ev.at });
 				}
 			}
 		}
@@ -128,7 +233,7 @@ function buildReviewForWindow(
 			!seenConfirmed.has(`comp:${comp.id}`)
 		) {
 			seenConfirmed.add(`comp:${comp.id}`);
-			confirmedProgress.push({
+			allConfirmedProgress.push({
 				id: `comp:${comp.id}`,
 				subject: comp.subject,
 				topic: comp.title,
@@ -137,35 +242,14 @@ function buildReviewForWindow(
 		}
 	}
 
-	const stillNeedsPractice = [
-		...memory.watchpoints
-			.filter((w) => w.status === "active")
-			.slice(0, 10)
-			.map((w) => ({
-				id: w.id,
-				subject: w.subject,
-				title: w.title,
-				reason: "Active difficulty to practise again.",
-			})),
-		...memory.competencies
-			.filter((c) => !c.archived && !c.mergedIntoId && c.state.dueState !== "none")
-			.slice(0, 10)
-			.map((c) => ({
-				id: c.id,
-				subject: c.subject,
-				title: c.title,
-				reason: c.state.dueReason || "Due for a refresh check.",
-			})),
-	].slice(0, 15);
-
-	const sharedReflections = selectJournalReflectionsForReview(state.entries, window.from, window.to);
+	const hasSharedReflections = selectJournalReflectionsForReview(state.entries, window.from, window.to).length > 0;
 
 	// Avoid spamming cold-start users with empty reviews when nothing happened in that period
 	if (
 		totalMinutes === 0 &&
-		independentSuccesses.length === 0 &&
-		confirmedProgress.length === 0 &&
-		sharedReflections.length === 0
+		allIndependentSuccesses.length === 0 &&
+		allConfirmedProgress.length === 0 &&
+		!hasSharedReflections
 	) {
 		return null;
 	}
@@ -183,14 +267,16 @@ function buildReviewForWindow(
 			activeDays,
 			prevTotalMinutes,
 			prevActiveDays,
-			independentProofCount: independentSuccesses.length,
-			confirmedProgressCount: confirmedProgress.length,
+			independentProofCount: allIndependentSuccesses.length,
+			confirmedProgressCount: allConfirmedProgress.length,
 			activeWeakSpotCount: stillNeedsPractice.length,
 		},
-		independentSuccesses,
-		confirmedProgress: confirmedProgress.slice(0, 25),
+		independentSuccesses: allIndependentSuccesses.slice(0, 25),
+		confirmedProgress: allConfirmedProgress.slice(0, 25),
 		stillNeedsPractice,
-		sharedReflections,
+		// Never persist copied journal reflection text in SQLite reviews — always project live from state.entries
+		// so revoking sharing or deleting an entry immediately leaves zero stale copies anywhere!
+		sharedReflections: [],
 	};
 }
 
@@ -204,9 +290,10 @@ export function getJournalReviewsOverview(now = new Date()): JournalReviewsOverv
 	const missingWindows = windows.filter((w) => !existingKeys.has(w.periodKey));
 
 	if (missingWindows.length > 0) {
+		const ctx = createReviewGenerationContext(now, state);
 		const newlyBuilt: PeriodReviewRecord[] = [];
 		for (const win of missingWindows) {
-			const built = buildReviewForWindow(win, state, now);
+			const built = buildReviewForWindow(win, state, ctx);
 			if (built) newlyBuilt.push(built);
 		}
 		if (newlyBuilt.length > 0) {
@@ -223,16 +310,21 @@ export function getJournalReviewsOverview(now = new Date()): JournalReviewsOverv
 		}
 	}
 
-	// Project sharedReflections live from current entry sharing flags so revoking text or attachment sharing
-	// takes effect immediately even on previously generated reviews!
-	const projectedReviews = state.reviews
+	// Strip any legacy persisted reflection copies on state.reviews so overview.state never leaks revoked/deleted text,
+	// while overview.reviews projects current shared reflections live from state.entries.
+	const cleanState: JournalReviewsState = {
+		...state,
+		reviews: state.reviews.map((r) => (r.sharedReflections.length > 0 ? { ...r, sharedReflections: [] } : r)),
+	};
+
+	const projectedReviews = cleanState.reviews
 		.map((r) => ({
 			...r,
-			sharedReflections: selectJournalReflectionsForReview(state.entries, r.from, r.to),
+			sharedReflections: selectJournalReflectionsForReview(cleanState.entries, r.from, r.to),
 		}))
 		.sort((a, b) => b.to.localeCompare(a.to) || b.periodKey.localeCompare(a.periodKey));
 
-	const sortedEntries = [...state.entries].sort(
+	const sortedEntries = [...cleanState.entries].sort(
 		(a, b) => b.date.localeCompare(a.date) || b.updatedAt.localeCompare(a.updatedAt),
 	);
 
@@ -248,7 +340,7 @@ export function getJournalReviewsOverview(now = new Date()): JournalReviewsOverv
 
 	return {
 		today,
-		state,
+		state: cleanState,
 		reviews: projectedReviews,
 		entries: sortedEntries,
 		unreadNoticeReview: selectUnreadReviewNotice(projectedReviews, today),
@@ -293,28 +385,53 @@ export function mutateJournalReviews(raw: unknown, now = new Date()): JournalRev
 				throw new JournalReviewError("entry object is required.");
 			}
 			const candidate = data.entry as Record<string, unknown>;
-			const id =
-				typeof candidate.id === "string" && candidate.id.trim()
-					? candidate.id.trim()
-					: `jrn_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
+			assertAllowedKeys(candidate, ALLOWED_SAVE_ENTRY_KEYS, "entry");
+
+			let id: string;
+			if (candidate.id !== undefined) {
+				if (typeof candidate.id !== "string" || !ID_RE.test(candidate.id.trim())) {
+					throw new JournalReviewError("Invalid journal entry id.");
+				}
+				id = candidate.id.trim();
+			} else {
+				id = `jrn_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
+			}
+
 			const existing = state.entries.find((e) => e.id === id);
 			if (!existing && state.entries.length >= JOURNAL_ENTRIES_MAX) {
 				throw new JournalReviewError(`At most ${JOURNAL_ENTRIES_MAX} journal entries are supported.`);
 			}
 
-			// Normalize attachments: default `shared: false` on new attachments so nothing is ever shared by accident
+			// Sharing is strictly controlled via `update_sharing` only:
+			// - New entries & new attachments ALWAYS start private (`false`).
+			// - Editing an existing entry preserves server-side sharing flags so stale tabs can NEVER resurrect revoked shares.
+			const existingAttShareById = new Map(existing?.attachments.map((a) => [a.id, a.shared]) ?? []);
 			let rawAttachments: unknown = [];
 			if (candidate.attachments !== undefined) {
 				if (!Array.isArray(candidate.attachments)) {
 					throw new JournalReviewError("attachments must be an array.");
 				}
 				rawAttachments = candidate.attachments.map((att) => {
-					if (!att || typeof att !== "object" || Array.isArray(att)) return att;
+					if (!att || typeof att !== "object" || Array.isArray(att)) {
+						throw new JournalReviewError("Attachment must be an object.");
+					}
 					const a = att as Record<string, unknown>;
+					if (a.shared !== undefined) {
+						throw new JournalReviewError("Use update_sharing to change attachment sharing.");
+					}
+					let attId: string;
+					if (a.id !== undefined) {
+						if (typeof a.id !== "string" || !ID_RE.test(a.id.trim())) {
+							throw new JournalReviewError("Invalid attachment id.");
+						}
+						attId = a.id.trim();
+					} else {
+						attId = `att_${randomUUID().replace(/-/g, "").slice(0, 10)}`;
+					}
 					return {
 						...a,
-						id: typeof a.id === "string" && a.id.trim() ? a.id.trim() : `att_${randomUUID().replace(/-/g, "").slice(0, 10)}`,
-						shared: a.shared === undefined ? false : a.shared,
+						id: attId,
+						shared: existingAttShareById.get(attId) ?? false,
 					};
 				});
 			}
@@ -325,8 +442,7 @@ export function mutateJournalReviews(raw: unknown, now = new Date()): JournalRev
 				linkedChatIds: candidate.linkedChatIds ?? [],
 				reflectionAnswers: candidate.reflectionAnswers ?? [],
 				attachments: rawAttachments,
-				// New entries default strictly to private (both flags false)
-				sharing: candidate.sharing ?? existing?.sharing ?? { shareTextWithReviews: false, shareTextWithTutor: false },
+				sharing: existing?.sharing ?? { shareTextWithReviews: false, shareTextWithTutor: false },
 				createdAt: existing?.createdAt ?? nowIso,
 				updatedAt: nowIso,
 			});

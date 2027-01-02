@@ -27,6 +27,7 @@ export function writeJournalReviews(
 ): JournalReviewsState {
 	const normalized: JournalReviewsState = {
 		...state,
+		reviews: state.reviews.map((r) => (r.sharedReflections.length > 0 ? { ...r, sharedReflections: [] } : r)),
 		version: JOURNAL_REVIEWS_VERSION,
 		updatedAt: nowIso,
 	};

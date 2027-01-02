@@ -446,11 +446,29 @@ export function parsePeriodReview(
 	if (typeof obj.periodKind !== "string" || !REVIEW_KINDS.has(obj.periodKind)) {
 		return { ok: false, error: "Invalid review periodKind." };
 	}
-	if (typeof obj.periodKey !== "string" || !/^(week:\d{4}-\d{2}-\d{2}|month:\d{4}-\d{2})$/.test(obj.periodKey.trim())) {
-		return { ok: false, error: "Invalid review periodKey." };
-	}
 	if (typeof obj.from !== "string" || !isValidDailyGoalDateKey(obj.from) || typeof obj.to !== "string" || !isValidDailyGoalDateKey(obj.to) || obj.from > obj.to) {
 		return { ok: false, error: "Invalid review date range." };
+	}
+	if (typeof obj.periodKey !== "string") {
+		return { ok: false, error: "Invalid review periodKey." };
+	}
+	const periodKey = obj.periodKey.trim();
+	if (obj.periodKind === "week") {
+		const m = /^week:(\d{4}-\d{2}-\d{2})$/.exec(periodKey);
+		if (!m || !isValidDailyGoalDateKey(m[1]!) || weekStartMon(m[1]!) !== m[1]! || obj.from !== m[1]! || obj.to !== addDailyGoalDays(m[1]!, 6)) {
+			return { ok: false, error: "Invalid weekly review periodKey or bounds." };
+		}
+	} else {
+		const m = /^month:(\d{4})-(\d{2})$/.exec(periodKey);
+		const yr = m ? Number(m[1]) : NaN;
+		const mo = m ? Number(m[2]) : NaN;
+		if (!m || !Number.isInteger(mo) || mo < 1 || mo > 12) {
+			return { ok: false, error: "Invalid monthly review periodKey." };
+		}
+		const expected = monthBounds(yr, mo);
+		if (obj.from !== expected.from || obj.to !== expected.to) {
+			return { ok: false, error: "Monthly review bounds disagree with periodKey." };
+		}
 	}
 	if (typeof obj.label !== "string" || !obj.label.trim() || obj.label.trim().length > 160) {
 		return { ok: false, error: "Invalid review label." };
@@ -492,7 +510,7 @@ export function parsePeriodReview(
 			if (!item || typeof item !== "object" || Array.isArray(item)) return null;
 			const r = item as Record<string, unknown>;
 			if (unknownKey(r, ALLOWED_PROOF_KEYS) !== null) return null;
-			if (typeof r.id !== "string" || typeof r.subject !== "string" || typeof r.topic !== "string" || typeof r.at !== "string") return null;
+			if (typeof r.id !== "string" || typeof r.subject !== "string" || typeof r.topic !== "string" || !isIsoUtc(r.at)) return null;
 			out.push({ id: r.id, subject: r.subject, topic: r.topic, at: r.at });
 		}
 		return out;
@@ -515,13 +533,13 @@ export function parsePeriodReview(
 		stillNeedsPractice.push({ id: r.id, subject: r.subject, title: r.title, reason: r.reason });
 	}
 
-	if (obj.sharedReflections.length > 100) return { ok: false, error: "Too many shared reflections." };
+	if (obj.sharedReflections.length > JOURNAL_ENTRIES_STORAGE_MAX) return { ok: false, error: "Too many shared reflections." };
 	const sharedReflections: PeriodReviewSharedReflection[] = [];
 	for (const item of obj.sharedReflections) {
 		if (!item || typeof item !== "object" || Array.isArray(item)) return { ok: false, error: "Invalid shared reflection." };
 		const r = item as Record<string, unknown>;
 		if (unknownKey(r, ALLOWED_SHARED_REF_KEYS) !== null) return { ok: false, error: "Unknown shared reflection field." };
-		if (typeof r.entryId !== "string" || typeof r.date !== "string" || typeof r.excerpt !== "string" || !Array.isArray(r.sharedAttachments)) {
+		if (typeof r.entryId !== "string" || typeof r.date !== "string" || !isValidDailyGoalDateKey(r.date) || typeof r.excerpt !== "string" || !Array.isArray(r.sharedAttachments)) {
 			return { ok: false, error: "Invalid shared reflection fields." };
 		}
 		if (r.title !== undefined && typeof r.title !== "string") return { ok: false, error: "Invalid shared reflection title." };
@@ -753,44 +771,58 @@ function monthBounds(year: number, month1Based: number): { from: string; to: str
 	};
 }
 
-/** Returns the most recently completed calendar week (Mon–Sun) and calendar month strictly before `today`. */
-export function completedReviewPeriodsForDate(today: string): CompletedReviewWindow[] {
+/**
+ * Returns completed calendar weeks (Mon–Sun) and calendar months strictly before `today`,
+ * covering recent lookback windows so learners returning after a longer absence still receive
+ * missed reviews for every period that had activity or shared reflections.
+ */
+export function completedReviewPeriodsForDate(
+	today: string,
+	lookbackWeeks = 12,
+	lookbackMonths = 12,
+): CompletedReviewWindow[] {
 	if (!isValidDailyGoalDateKey(today)) return [];
+	const windows: CompletedReviewWindow[] = [];
 	const thisWeekMon = weekStartMon(today);
-	const prevWeekFrom = addDailyGoalDays(thisWeekMon, -7);
-	const prevWeekTo = addDailyGoalDays(thisWeekMon, -1);
-	const priorWeekFrom = addDailyGoalDays(prevWeekFrom, -7);
-	const priorWeekTo = addDailyGoalDays(prevWeekFrom, -1);
-
-	const year = Number(today.slice(0, 4));
-	const month = Number(today.slice(5, 7));
-	const prevMonthYear = month === 1 ? year - 1 : year;
-	const prevMonthNum = month === 1 ? 12 : month - 1;
-	const prevMonth = monthBounds(prevMonthYear, prevMonthNum);
-	const priorMonthYear = prevMonthNum === 1 ? prevMonthYear - 1 : prevMonthYear;
-	const priorMonthNum = prevMonthNum === 1 ? 12 : prevMonthNum - 1;
-	const priorMonth = monthBounds(priorMonthYear, priorMonthNum);
-
-	return [
-		{
+	for (let w = 1; w <= Math.max(1, lookbackWeeks); w++) {
+		const from = addDailyGoalDays(thisWeekMon, -7 * w);
+		const to = addDailyGoalDays(from, 6);
+		const prevFrom = addDailyGoalDays(from, -7);
+		const prevTo = addDailyGoalDays(from, -1);
+		windows.push({
 			periodKind: "week",
-			periodKey: `week:${prevWeekFrom}`,
-			from: prevWeekFrom,
-			to: prevWeekTo,
-			prevFrom: priorWeekFrom,
-			prevTo: priorWeekTo,
-			label: `Weekly review · ${prevWeekFrom} – ${prevWeekTo}`,
-		},
-		{
+			periodKey: `week:${from}`,
+			from,
+			to,
+			prevFrom,
+			prevTo,
+			label: `Weekly review · ${from} – ${to}`,
+		});
+	}
+
+	let curYear = Number(today.slice(0, 4));
+	let curMonth = Number(today.slice(5, 7));
+	for (let m = 1; m <= Math.max(1, lookbackMonths); m++) {
+		const year = curMonth === 1 ? curYear - 1 : curYear;
+		const month = curMonth === 1 ? 12 : curMonth - 1;
+		const bounds = monthBounds(year, month);
+		const priorYear = month === 1 ? year - 1 : year;
+		const priorMonth = month === 1 ? 12 : month - 1;
+		const priorBounds = monthBounds(priorYear, priorMonth);
+		windows.push({
 			periodKind: "month",
-			periodKey: prevMonth.key,
-			from: prevMonth.from,
-			to: prevMonth.to,
-			prevFrom: priorMonth.from,
-			prevTo: priorMonth.to,
-			label: prevMonth.label,
-		},
-	];
+			periodKey: bounds.key,
+			from: bounds.from,
+			to: bounds.to,
+			prevFrom: priorBounds.from,
+			prevTo: priorBounds.to,
+			label: bounds.label,
+		});
+		curYear = year;
+		curMonth = month;
+	}
+
+	return windows;
 }
 
 /** STRICT PRIVACY FILTER: Returns ONLY review-shared journal texts and ONLY individually shared attachments. */
@@ -855,35 +887,42 @@ export function selectJournalFieldsForTutor(
 
 export type JournalSearchScope = "private_owner" | "shared_reviews" | "shared_tutor";
 
-/** Privacy-scoped search: shared scopes NEVER search private entries or private attachment labels. */
+/**
+ * Privacy-scoped search: shared scopes NEVER search private entries or private attachments,
+ * AND strip private attachments from every returned entry so filenames & SHA-IDs cannot leak.
+ */
 export function filterJournalForSearch(
 	entries: readonly JournalEntry[],
 	query: string,
 	scope: JournalSearchScope,
 ): JournalEntry[] {
 	const q = query.trim().toLowerCase();
-	return entries.filter((entry) => {
-		if (scope === "shared_reviews" && !entry.sharing.shareTextWithReviews) return false;
-		if (scope === "shared_tutor" && !entry.sharing.shareTextWithTutor) return false;
-		if (!q) return true;
+	const out: JournalEntry[] = [];
+	for (const entry of entries) {
+		if (scope === "shared_reviews" && !entry.sharing.shareTextWithReviews) continue;
+		if (scope === "shared_tutor" && !entry.sharing.shareTextWithTutor) continue;
 		const visibleAttachments =
 			scope === "private_owner"
 				? entry.attachments
 				: entry.attachments.filter((a) => a.shared === true);
-		const haystack = [
-			entry.title ?? "",
-			entry.body,
-			entry.subject ?? "",
-			entry.insights ?? "",
-			entry.difficulties ?? "",
-			entry.nextGoals ?? "",
-			...entry.reflectionAnswers.map((r) => `${r.prompt} ${r.answer}`),
-			...visibleAttachments.map((a) => a.label),
-		]
-			.join("\n")
-			.toLowerCase();
-		return haystack.includes(q);
-	});
+		if (q) {
+			const haystack = [
+				entry.title ?? "",
+				entry.body,
+				entry.subject ?? "",
+				entry.insights ?? "",
+				entry.difficulties ?? "",
+				entry.nextGoals ?? "",
+				...entry.reflectionAnswers.map((r) => `${r.prompt} ${r.answer}`),
+				...visibleAttachments.map((a) => a.label),
+			]
+				.join("\n")
+				.toLowerCase();
+			if (!haystack.includes(q)) continue;
+		}
+		out.push(scope === "private_owner" ? entry : { ...entry, attachments: visibleAttachments });
+	}
+	return out;
 }
 
 export function selectUnreadReviewNotice(

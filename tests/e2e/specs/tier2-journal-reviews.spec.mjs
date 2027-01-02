@@ -90,6 +90,14 @@ test("E09: automatic review appears once on Today, journal works without AI, and
 		await page.getByTestId("journal-save-btn").click();
 		await expect(page.getByTestId("learning-journal-panel")).toContainText("Vector projection insight finally clicked.");
 
+		// Verify saved attachments are directly openable & previewable for the owner
+		const openLinks = page.locator('[data-testid^="open-journal-att-"]');
+		await expect(openLinks).toHaveCount(2);
+		const firstHref = await openLinks.first().getAttribute("href");
+		expect(firstHref).toMatch(/^\/api\/attachments\/[a-f0-9]{64}$/);
+		const attFetch = await page.request.get(stack.baseUrl + firstHref);
+		expect(attFetch.ok()).toBeTruthy();
+
 		// 4. Share text for reviews ONLY (leaving attachments private!)
 		const shareReviewsCheckbox = page.locator('[data-testid^="share-reviews-"]').first();
 		await shareReviewsCheckbox.click();
