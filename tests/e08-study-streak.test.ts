@@ -444,6 +444,40 @@ describe("E08 server persistence, anti-duplicate congratulations across vacation
 			false,
 			"parseStudyStreakRules must reject extra unknown keys like minMinutesPerDays",
 		);
+		assert.equal(
+			core.parseStudyStreakRules({ "": 1, ...core.createDefaultStudyStreakRules(), minMinutesPerDays: 45 }).ok,
+			false,
+			"parseStudyStreakRules must reject empty-string extra keys",
+		);
+		assert.equal(
+			core.parseCustomActivityMilestone({
+				"": 1,
+				id: "cm_1",
+				title: "Valid",
+				category: "endurance",
+				metric: "active_days",
+				target: 5,
+				createdAt: "2027-01-01T10:00:00.000Z",
+				extra: true,
+			}).ok,
+			false,
+			"parseCustomActivityMilestone must reject empty-string extra keys",
+		);
+		assert.equal(
+			core.parseStudyStreakState({ "": 1, ...baseState, extra: true }).ok,
+			false,
+			"parseStudyStreakState must reject empty-string extra keys",
+		);
+		assert.equal(
+			core.parseStudyStreakState({
+				...baseState,
+				celebratedMilestones: {
+					"streak:3": { "": 1, reachedAt: "2027-01-01T10:00:00.000Z", extra: true },
+				},
+			}).ok,
+			false,
+			"parseStudyStreakState must reject empty-string extra keys inside celebratedMilestones",
+		);
 		const badTimestamp = core.parseStudyStreakState({
 			...baseState,
 			celebratedMilestones: { "streak:3": { reachedAt: "1/2/2026" } },

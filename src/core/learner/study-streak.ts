@@ -283,8 +283,8 @@ export function parseStudyStreakRules(
 	}
 	const obj = raw as Record<string, unknown>;
 	const extraRuleKey = unknownKey(obj, ALLOWED_RULES_KEYS);
-	if (extraRuleKey) {
-		return { ok: false, error: `Unknown streak rule field: ${extraRuleKey}` };
+	if (extraRuleKey !== null) {
+		return { ok: false, error: `Unknown streak rule field: ${JSON.stringify(extraRuleKey)}` };
 	}
 	if (
 		typeof obj.minMinutesPerDay !== "number" ||
@@ -354,8 +354,8 @@ export function parseCustomActivityMilestone(
 	}
 	const obj = raw as Record<string, unknown>;
 	const extraMilestoneKey = unknownKey(obj, ALLOWED_CUSTOM_MILESTONE_KEYS);
-	if (extraMilestoneKey) {
-		return { ok: false, error: `Unknown custom milestone field: ${extraMilestoneKey}` };
+	if (extraMilestoneKey !== null) {
+		return { ok: false, error: `Unknown custom milestone field: ${JSON.stringify(extraMilestoneKey)}` };
 	}
 	if (typeof obj.id !== "string" || !/^[a-zA-Z0-9_-]{1,64}$/.test(obj.id.trim())) {
 		return { ok: false, error: "Invalid custom milestone id." };
@@ -419,8 +419,8 @@ export function parseStudyStreakState(
 	}
 	const obj = raw as Record<string, unknown>;
 	const extraStateKey = unknownKey(obj, ALLOWED_STATE_KEYS);
-	if (extraStateKey) {
-		return { ok: false, error: `Unknown study_streak field: ${extraStateKey}` };
+	if (extraStateKey !== null) {
+		return { ok: false, error: `Unknown study_streak field: ${JSON.stringify(extraStateKey)}` };
 	}
 	if (obj.version !== STUDY_STREAK_VERSION) {
 		return { ok: false, error: `study_streak.version must be ${STUDY_STREAK_VERSION}.` };
@@ -456,8 +456,8 @@ export function parseStudyStreakState(
 		}
 		const recObj = rec as Record<string, unknown>;
 		const extraRecKey = unknownKey(recObj, ALLOWED_CELEBRATED_RECORD_KEYS);
-		if (extraRecKey) {
-			return { ok: false, error: `Unknown celebratedMilestones field: ${extraRecKey}` };
+		if (extraRecKey !== null) {
+			return { ok: false, error: `Unknown celebratedMilestones field: ${JSON.stringify(extraRecKey)}` };
 		}
 		if (!isIsoUtc(recObj.reachedAt)) {
 			return { ok: false, error: "celebratedMilestones.reachedAt must be an ISO UTC timestamp." };
