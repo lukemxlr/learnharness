@@ -143,25 +143,110 @@ export function validateDestinationFolder(folder: string, dataDir = PATHS.data):
 	return canonical;
 }
 
-function writeReportFileAtomically(
+export interface AtomicWriteFsDeps {
+	linkSync?: typeof fs.linkSync;
+	openSync?: typeof fs.openSync;
+	writeFileSync?: typeof fs.writeFileSync;
+	fsyncSync?: typeof fs.fsyncSync;
+	closeSync?: typeof fs.closeSync;
+	rmSync?: typeof fs.rmSync;
+}
+
+function writeExclusiveFileNoOverwrite(
+	canonicalFolder: string,
+	filename: string,
+	bytes: Uint8Array,
+	dataDir: string,
+	deps: AtomicWriteFsDeps = {},
+): string {
+	const openSync = deps.openSync ?? fs.openSync;
+	const writeFileSync = deps.writeFileSync ?? fs.writeFileSync;
+	const fsyncSync = deps.fsyncSync ?? fs.fsyncSync;
+	const closeSync = deps.closeSync ?? fs.closeSync;
+	const rmSync = deps.rmSync ?? fs.rmSync;
+
+	const ext = path.extname(filename);
+	const stem = ext ? filename.slice(0, -ext.length) : filename;
+
+	for (let attempt = 0; attempt < 25; attempt++) {
+		const candidate =
+			attempt === 0
+				? filename
+				: attempt <= 20
+					? `${stem}-${attempt + 1}${ext}`
+					: `${stem}-${randomUUID().slice(0, 8)}${ext}`;
+		const targetPath = path.join(/* turbopackIgnore: true */ canonicalFolder, candidate);
+		validateDestinationFolder(canonicalFolder, dataDir);
+		let fd: number;
+		try {
+			// Kernel-atomic non-overwriting creation (O_CREAT | O_EXCL): never overwrites an existing file
+			fd = openSync(/* turbopackIgnore: true */ targetPath, "wx", 0o600);
+		} catch (err) {
+			if ((err as NodeJS.ErrnoException).code === "EEXIST") continue;
+			throw err;
+		}
+		let closed = false;
+		try {
+			writeFileSync(fd, bytes);
+			fsyncSync(fd);
+			closeSync(fd);
+			closed = true;
+			return candidate;
+		} catch (writeErr) {
+			if (!closed) {
+				try {
+					closeSync(fd);
+				} catch {
+					/* ignore close error during cleanup */
+				}
+				closed = true;
+			}
+			try {
+				rmSync(/* turbopackIgnore: true */ targetPath, { force: true });
+			} catch {
+				/* best effort cleanup */
+			}
+			throw writeErr;
+		} finally {
+			if (!closed) {
+				try {
+					closeSync(fd);
+				} catch {
+					/* ignore close error */
+				}
+			}
+		}
+	}
+	throw new ProgressReportError("Could not allocate a unique report filename without overwriting existing files.");
+}
+
+export function writeReportFileAtomically(
 	folder: string,
 	filename: string,
 	bytes: Uint8Array,
 	dataDir = PATHS.data,
+	deps: AtomicWriteFsDeps = {},
 ): { canonicalFolder: string; finalName: string } {
 	const canonicalFolder = validateDestinationFolder(folder, dataDir);
 	if (!filename || /[/\\]/.test(filename) || filename.includes("\0")) {
 		throw new ProgressReportError("Invalid report filename.");
 	}
+	const linkSync = deps.linkSync ?? fs.linkSync;
+	const openSync = deps.openSync ?? fs.openSync;
+	const writeFileSync = deps.writeFileSync ?? fs.writeFileSync;
+	const fsyncSync = deps.fsyncSync ?? fs.fsyncSync;
+	const closeSync = deps.closeSync ?? fs.closeSync;
+	const rmSync = deps.rmSync ?? fs.rmSync;
+
 	const partialPath = path.join(/* turbopackIgnore: true */ canonicalFolder, `.${filename}.${randomUUID()}.partial`);
 	let staged = false;
 	try {
-		const fd = fs.openSync(/* turbopackIgnore: true */ partialPath, "wx", 0o600);
+		const fd = openSync(/* turbopackIgnore: true */ partialPath, "wx", 0o600);
 		try {
-			fs.writeFileSync(fd, bytes);
-			fs.fsyncSync(fd);
+			writeFileSync(fd, bytes);
+			fsyncSync(fd);
 		} finally {
-			fs.closeSync(fd);
+			closeSync(fd);
 		}
 		staged = true;
 		// Re-check folder boundary right before atomic placement
@@ -169,42 +254,39 @@ function writeReportFileAtomically(
 
 		const ext = path.extname(filename);
 		const stem = ext ? filename.slice(0, -ext.length) : filename;
-		let finalName = filename;
-		for (let attempt = 0; attempt < 20; attempt++) {
-			const candidate = attempt === 0 ? filename : `${stem}-${attempt + 1}${ext}`;
+		for (let attempt = 0; attempt < 25; attempt++) {
+			const candidate =
+				attempt === 0
+					? filename
+					: attempt <= 20
+						? `${stem}-${attempt + 1}${ext}`
+						: `${stem}-${randomUUID().slice(0, 8)}${ext}`;
 			const targetPath = path.join(/* turbopackIgnore: true */ canonicalFolder, candidate);
 			try {
 				// Atomic non-overwriting placement via hard link + unlink of partial
-				fs.linkSync(/* turbopackIgnore: true */ partialPath, /* turbopackIgnore: true */ targetPath);
-				fs.rmSync(/* turbopackIgnore: true */ partialPath, { force: true });
+				linkSync(/* turbopackIgnore: true */ partialPath, /* turbopackIgnore: true */ targetPath);
+				rmSync(/* turbopackIgnore: true */ partialPath, { force: true });
 				staged = false;
-				finalName = candidate;
-				return { canonicalFolder, finalName };
+				return { canonicalFolder, finalName: candidate };
 			} catch (err) {
 				const code = (err as NodeJS.ErrnoException).code;
 				if (code === "EEXIST") continue;
-				// Filesystem without hard-link support: check non-existence then rename
+				// Filesystem without hard-link support: NEVER use renameSync (which overwrites).
+				// Remove staging file and write directly with O_CREAT | O_EXCL ("wx").
 				if (code === "EXDEV" || code === "EPERM" || code === "ENOTSUP" || code === "ENOSYS") {
-					if (fs.existsSync(/* turbopackIgnore: true */ targetPath)) continue;
-					fs.renameSync(/* turbopackIgnore: true */ partialPath, /* turbopackIgnore: true */ targetPath);
+					rmSync(/* turbopackIgnore: true */ partialPath, { force: true });
 					staged = false;
-					finalName = candidate;
+					const finalName = writeExclusiveFileNoOverwrite(canonicalFolder, filename, bytes, dataDir, deps);
 					return { canonicalFolder, finalName };
 				}
 				throw err;
 			}
 		}
-		const uniqueName = `${stem}-${randomUUID().slice(0, 8)}${ext}`;
-		fs.renameSync(
-			/* turbopackIgnore: true */ partialPath,
-			/* turbopackIgnore: true */ path.join(/* turbopackIgnore: true */ canonicalFolder, uniqueName),
-		);
-		staged = false;
-		return { canonicalFolder, finalName: uniqueName };
+		throw new ProgressReportError("Could not allocate a unique report filename without overwriting existing files.");
 	} finally {
 		if (staged) {
 			try {
-				fs.rmSync(/* turbopackIgnore: true */ partialPath, { force: true });
+				rmSync(/* turbopackIgnore: true */ partialPath, { force: true });
 			} catch {
 				/* best effort cleanup */
 			}
@@ -881,6 +963,10 @@ export async function runDueScheduledReports(
 				lastFileName?: string;
 				lastError?: string | null;
 				generatedPeriodKeys?: Record<string, string>;
+				expectedDestinationFolder?: string;
+				expectedCadence?: ReportScheduleCadence;
+				expectedFormat?: ReportFormat;
+				expectedTemplateId?: string;
 			}
 		>();
 		const newLogs: ReportDeliveryRecord[] = [];
@@ -951,8 +1037,10 @@ export async function runDueScheduledReports(
 				// Pass full schedule.id as non-truncated disambiguator so two schedules never collide on filename
 				const rendered = await renderReportBytesFromData(data, schedule.format, template.name, schedule.id);
 
-				// Re-check live SQLite state before writing in case schedule was disabled or removed while rendering
-				const liveSchedule = getProgressReportsState().schedules.find((s) => s.id === schedule.id);
+				// Re-check live SQLite state before writing in case schedule or template changed while rendering
+				const liveState = getProgressReportsState();
+				const liveSchedule = liveState.schedules.find((s) => s.id === schedule.id);
+				const liveTemplate = liveState.templates.find((t) => t.id === schedule.templateId);
 				if (!liveSchedule || !liveSchedule.enabled) {
 					result.skipped.push({
 						scheduleId: schedule.id,
@@ -969,6 +1057,21 @@ export async function runDueScheduledReports(
 					});
 					continue;
 				}
+				if (
+					liveSchedule.destinationFolder !== canonicalFolder ||
+					liveSchedule.cadence !== schedule.cadence ||
+					liveSchedule.format !== schedule.format ||
+					liveSchedule.templateId !== schedule.templateId ||
+					!liveTemplate ||
+					liveTemplate.updatedAt !== template.updatedAt
+				) {
+					result.skipped.push({
+						scheduleId: schedule.id,
+						periodKey: period.periodKey,
+						reason: "schedule_changed_during_run",
+					});
+					continue;
+				}
 
 				const { finalName } = writeReportFileAtomically(canonicalFolder, rendered.filename, rendered.bytes, dataDir);
 
@@ -980,6 +1083,10 @@ export async function runDueScheduledReports(
 					lastFileName: finalName,
 					lastError: null,
 					generatedPeriodKeys: { [period.periodKey]: nowIso },
+					expectedDestinationFolder: canonicalFolder,
+					expectedCadence: schedule.cadence,
+					expectedFormat: schedule.format,
+					expectedTemplateId: schedule.templateId,
 				});
 
 				newLogs.push({
@@ -1029,17 +1136,30 @@ export async function runDueScheduledReports(
 				const mergedSchedules = current.schedules.map((s) => {
 					const patch = deliveryPatches.get(s.id);
 					if (!patch) return s;
+					// Only mark period generated if the live schedule still targets the exact same destination/config
+					const stillMatchesDeliveredConfig =
+						patch.expectedDestinationFolder === undefined ||
+						(s.destinationFolder === patch.expectedDestinationFolder &&
+							s.cadence === patch.expectedCadence &&
+							s.format === patch.expectedFormat &&
+							s.templateId === patch.expectedTemplateId);
 					// Preserve ALL live user configuration fields (enabled, destinationFolder, format, cadence, templateId)
 					const next: ReportSchedule = {
 						...s,
 						lastRunAt: patch.lastRunAt,
-						...(patch.lastSuccessAt !== undefined ? { lastSuccessAt: patch.lastSuccessAt } : {}),
-						...(patch.lastPeriodKey !== undefined ? { lastPeriodKey: patch.lastPeriodKey } : {}),
-						...(patch.lastFileName !== undefined ? { lastFileName: patch.lastFileName } : {}),
+						...(stillMatchesDeliveredConfig && patch.lastSuccessAt !== undefined
+							? { lastSuccessAt: patch.lastSuccessAt }
+							: {}),
+						...(stillMatchesDeliveredConfig && patch.lastPeriodKey !== undefined
+							? { lastPeriodKey: patch.lastPeriodKey }
+							: {}),
+						...(stillMatchesDeliveredConfig && patch.lastFileName !== undefined
+							? { lastFileName: patch.lastFileName }
+							: {}),
 						updatedAt: compareReportIsoUtc(s.updatedAt, nowIso) > 0 ? s.updatedAt : nowIso,
 						generatedPeriodKeys: capGeneratedPeriodKeys({
 							...s.generatedPeriodKeys,
-							...(patch.generatedPeriodKeys ?? {}),
+							...(stillMatchesDeliveredConfig ? (patch.generatedPeriodKeys ?? {}) : {}),
 						}),
 					};
 					if (patch.lastError === null) {

@@ -577,7 +577,9 @@ describe("E10 progress reports: preview parity across 5 formats, privacy default
 		);
 		const s3 = s3Res.state.schedules[0]!;
 		const inFlight = server.runDueScheduledReports(jan02);
-		// Disable the schedule immediately while PDF rendering is in flight
+		// Yield past the queue microtask so PDF rendering is genuinely in flight
+		await new Promise((r) => setTimeout(r, 150));
+		// Disable the schedule while PDF rendering is in flight
 		await server.mutateProgressReports(
 			{
 				action: "save_schedule",
@@ -741,5 +743,115 @@ describe("E10 progress reports: preview parity across 5 formats, privacy default
 		assert.equal(Object.keys(updatedWeekly.generatedPeriodKeys).length, 500);
 		assert.ok(updatedWeekly.generatedPeriodKeys["week:2026-12-21"], "Newest 501st key must be retained");
 		assert.equal(core.parseProgressReportsState(stateAfter501).ok, true);
+	});
+
+	it("never overwrites a competing file in the ENOTSUP hardlink fallback and aborts stale delivery when destination folder changes mid-render", async () => {
+		const jan02 = new Date("2027-01-02T10:00:00.000Z");
+
+		// --- P1 #1: Simulated ENOTSUP hardlink fallback with competing file created before open ---
+		const fallbackDir = path.join(tempRoot, "fallback-enotsup");
+		fs.mkdirSync(fallbackDir, { recursive: true });
+		const targetName = "report-race.json";
+		const competitorPath = path.join(fallbackDir, targetName);
+		fs.writeFileSync(competitorPath, "EXISTING_COMPETITOR_CONTENT", "utf8");
+
+		const enotsupLink = () => {
+			const err = Object.assign(new Error("Hard links unsupported"), { code: "ENOTSUP" });
+			throw err;
+		};
+		const placed = server.writeReportFileAtomically(
+			fallbackDir,
+			targetName,
+			new TextEncoder().encode("NEW_REPORT_CONTENT"),
+			dataDir,
+			{ linkSync: enotsupLink },
+		);
+		assert.notEqual(placed.finalName, targetName, "Fallback must disambiguate instead of overwriting competitor");
+		assert.equal(
+			fs.readFileSync(competitorPath, "utf8"),
+			"EXISTING_COMPETITOR_CONTENT",
+			"Competitor file content must remain completely untouched",
+		);
+		assert.equal(fs.readFileSync(path.join(fallbackDir, placed.finalName), "utf8"), "NEW_REPORT_CONTENT");
+
+		// --- P1 #2: Changing destinationFolder from A to B while PDF render is in flight ---
+		const folderA = path.join(tempRoot, "dest-folder-a");
+		const folderB = path.join(tempRoot, "dest-folder-b");
+		fs.mkdirSync(folderA, { recursive: true });
+		fs.mkdirSync(folderB, { recursive: true });
+
+		const tpl = (
+			await server.mutateProgressReports(
+				{
+					action: "save_template",
+					template: {
+						name: "Folder switch check",
+						periodPreset: "month",
+						subjects: [],
+						goalIds: [],
+						sections: ["study_time"],
+						format: "pdf",
+						includePersonalProfile: false,
+						includePrivateJournal: false,
+						includePrivateJournalAttachments: false,
+					},
+				},
+				jan02,
+			)
+		).state.templates[0]!;
+
+		const sched = (
+			await server.mutateProgressReports(
+				{
+					action: "save_schedule",
+					schedule: {
+						templateId: tpl.id,
+						cadence: "monthly",
+						format: "pdf",
+						destinationFolder: folderA,
+						enabled: true,
+					},
+				},
+				jan02,
+			)
+		).state.schedules[0]!;
+
+		// Start PDF run targeting folder A, yield so Puppeteer PDF render is genuinely in flight, then switch to folder B
+		const runA = server.runDueScheduledReports(jan02);
+		await new Promise((r) => setTimeout(r, 150));
+		await server.mutateProgressReports(
+			{
+				action: "save_schedule",
+				schedule: {
+					id: sched.id,
+					templateId: sched.templateId,
+					cadence: sched.cadence,
+					format: sched.format,
+					destinationFolder: folderB,
+					enabled: true,
+				},
+			},
+			new Date("2027-01-02T10:00:05.000Z"),
+		);
+		const runAResult = await runA;
+		assert.equal(runAResult.written.length, 0, "Stale run must not write to deselected folder A");
+		assert.equal(
+			runAResult.skipped.some((s) => s.scheduleId === sched.id && s.reason === "schedule_changed_during_run"),
+			true,
+			"Stale run must report schedule_changed_during_run",
+		);
+		assert.equal(fs.readdirSync(folderA).length, 0, "Deselected folder A must stay empty");
+		const stateAfterSwitch = server.getProgressReportsState().schedules.find((s) => s.id === sched.id)!;
+		assert.equal(
+			stateAfterSwitch.generatedPeriodKeys["month:2026-12"],
+			undefined,
+			"Period must remain open for the newly selected folder B",
+		);
+
+		// Next run writes cleanly to folder B while folder A remains empty
+		const runBResult = await server.runDueScheduledReports(jan02);
+		assert.equal(runBResult.written.length, 1);
+		assert.equal(fs.readdirSync(folderA).length, 0);
+		assert.equal(fs.readdirSync(folderB).length, 1);
 	});
 });
