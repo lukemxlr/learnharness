@@ -66,6 +66,12 @@ import {
 } from "../core/learner/journal-reviews.ts";
 import { JOURNAL_REVIEWS_KV_KEY, readJournalReviews } from "../store/sqlite/journal-reviews.ts";
 import {
+	mergeProgressReportsStates,
+	parseProgressReportsState,
+	PROGRESS_REPORTS_VERSION,
+} from "../core/learner/progress-reports.ts";
+import { PROGRESS_REPORTS_KV_KEY, readProgressReports } from "../store/sqlite/progress-reports.ts";
+import {
 	hasBackgroundUsageTable,
 	mergeBackgroundUsageEvents,
 	validateBackgroundUsageEventsTable,
@@ -1189,6 +1195,18 @@ function validateKvStateJsonColumns(db: DatabaseSync, dbPath: string): void {
 			if (!parsed.ok) stagedSemanticFailure(dbPath, location, parsed.error);
 			if (parsed.state.updatedAt !== row.updated_at) {
 				stagedSemanticFailure(dbPath, location, "learning_journal.updatedAt disagrees with kv_state.updated_at");
+			}
+		} else if (key === PROGRESS_REPORTS_KV_KEY) {
+			if (!isStrictIsoUtcTimestamp(row.updated_at)) {
+				stagedSemanticFailure(dbPath, location, "kv_state.updated_at must be a valid ISO-8601 UTC timestamp");
+			}
+			if (payload.version !== PROGRESS_REPORTS_VERSION) {
+				stagedSemanticFailure(dbPath, location, `progress_reports.version must be ${PROGRESS_REPORTS_VERSION}`);
+			}
+			const parsed = parseProgressReportsState(payload);
+			if (!parsed.ok) stagedSemanticFailure(dbPath, location, parsed.error);
+			if (parsed.state.updatedAt !== row.updated_at) {
+				stagedSemanticFailure(dbPath, location, "progress_reports.updatedAt disagrees with kv_state.updated_at");
 			}
 		} else if (key === DAILY_GOAL_KV_KEY) {
 			if (!isStrictIsoUtcTimestamp(row.updated_at)) {
@@ -3125,6 +3143,28 @@ function mergeSqliteDatabasesInStaging(mergedDbPath: string, incomingDbPath: str
 						JOURNAL_REVIEWS_KV_KEY,
 						validatedMergedJournal.state.updatedAt,
 						JSON.stringify(validatedMergedJournal.state),
+					);
+				}
+			}
+			const incReports = incomingDb
+				.prepare("SELECT updated_at, payload_json FROM kv_state WHERE key = ?")
+				.get(PROGRESS_REPORTS_KV_KEY) as { updated_at: string; payload_json: string } | undefined;
+			if (incReports) {
+				const parsedReports = parseProgressReportsState(JSON.parse(incReports.payload_json));
+				if (parsedReports.ok && isStrictIsoUtcTimestamp(incReports.updated_at)) {
+					const currentReports = readProgressReports(targetDb);
+					const mergedReports = mergeProgressReportsStates(currentReports, {
+						...parsedReports.state,
+						updatedAt: incReports.updated_at,
+					});
+					const validatedMergedReports = parseProgressReportsState(mergedReports);
+					if (!validatedMergedReports.ok) {
+						throw new Error(`Progress reports merge failed: ${validatedMergedReports.error}`);
+					}
+					upsertKvState.run(
+						PROGRESS_REPORTS_KV_KEY,
+						validatedMergedReports.state.updatedAt,
+						JSON.stringify(validatedMergedReports.state),
 					);
 				}
 			}

@@ -132,6 +132,7 @@ export * from "./learner/patterns-strategies.ts";
 export * from "./learner/study-modes.ts";
 export * from "./learner/study-streak.ts";
 export * from "./learner/journal-reviews.ts";
+export * from "./learner/progress-reports.ts";
 export * from "./learner/personal-profile.ts";
 export * from "./learner/tutor-context.ts";
 export * from "./language.ts";

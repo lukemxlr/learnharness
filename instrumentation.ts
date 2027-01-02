@@ -42,5 +42,7 @@ export async function register() {
 		markProfileServiceReady(PATHS.data);
 		const { startBackupPlan } = await import("./src/server/backup-plan.ts");
 		startBackupPlan();
+		const { startReportScheduler } = await import("./src/server/progress-reports.ts");
+		startReportScheduler();
 	}
 }
