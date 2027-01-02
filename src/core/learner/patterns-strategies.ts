@@ -264,22 +264,64 @@ function isComparableSummary(item: EvidenceEntry | ComparableEvidenceSummary): i
 	return "independentSolved" in item;
 }
 
+const GENERIC_TASK_MODE_WORDS = new Set([
+	"practice",
+	"exercise",
+	"exercises",
+	"task",
+	"tasks",
+	"problem",
+	"problems",
+	"question",
+	"questions",
+	"drill",
+	"drills",
+	"review",
+	"study",
+	"session",
+	"sessions",
+	"timed",
+	"exam",
+	"exams",
+	"klausur",
+	"klausuren",
+	"test",
+	"tests",
+	"quiz",
+	"quizzes",
+	"übung",
+	"übungen",
+	"aufgabe",
+	"aufgaben",
+	"frage",
+	"fragen",
+	"wiederholung",
+	"training",
+]);
+
 function matchesStrategyTaskType(taskType: string | undefined, item: ComparableEvidenceSummary): boolean {
 	const trimmed = taskType?.trim().toLowerCase();
 	if (!trimmed) return true;
-	const haystack = [item.topic, item.promptSummary ?? "", item.questionMode ?? "", item.sourceKind ?? ""]
-		.join(" ")
-		.toLowerCase();
-	if (haystack.includes(trimmed)) return true;
 	const tokens = trimmed.match(/[\p{L}\p{N}]{2,}/gu) ?? [];
 	if (tokens.length === 0) return false;
-	return tokens.some((token) => {
-		if (haystack.includes(token)) return true;
-		if ((token === "exam" || token === "exams" || token === "klausur" || token === "klausuren") && (item.sourceKind === "exam_sim" || item.questionMode === "exam_task")) {
-			return true;
-		}
+
+	const contentHaystack = `${item.topic} ${item.promptSummary ?? ""}`.toLowerCase();
+	const contentTokens = tokens.filter((t) => !GENERIC_TASK_MODE_WORDS.has(t));
+	const wantsExam = tokens.some((t) => t === "exam" || t === "exams" || t === "klausur" || t === "klausuren");
+	const wantsQuiz = tokens.some((t) => t === "quiz" || t === "quizzes");
+
+	if (wantsExam && item.sourceKind !== "exam_sim" && item.questionMode !== "exam_task") {
 		return false;
-	});
+	}
+	if (wantsQuiz && item.sourceKind !== "quiz" && item.questionMode !== "multiple_choice") {
+		return false;
+	}
+	if (contentTokens.length > 0) {
+		return contentTokens.every((token) => contentHaystack.includes(token));
+	}
+	if (wantsExam || wantsQuiz) return true;
+	const modeHaystack = `${item.questionMode ?? ""} ${item.sourceKind ?? ""}`.toLowerCase();
+	return tokens.some((token) => modeHaystack.includes(token) || contentHaystack.includes(token));
 }
 
 export function computeStrategyObservedTrend(

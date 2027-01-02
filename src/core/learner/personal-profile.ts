@@ -303,20 +303,28 @@ function slugSubjectId(name: string, index: number, used: Set<string>): string {
 	return candidate;
 }
 
+function strategyIdHash(input: string): string {
+	let hash = 0x811c9dc5;
+	for (let i = 0; i < input.length; i++) {
+		hash ^= input.charCodeAt(i);
+		hash = Math.imul(hash, 0x01000193);
+	}
+	return (hash >>> 0).toString(16).padStart(8, "0");
+}
+
 function slugStrategyId(description: string, index: number, used: Set<string>): string {
-	const base =
-		description
-			.toLowerCase()
-			.replace(/[^a-z0-9]+/g, "_")
-			.replace(/^_+|_+$/g, "")
-			.slice(0, 28) || `strategy_${index + 1}`;
-	let candidate = `strat_${base}`;
+	// Never embed description words into strategy IDs so keys cannot leak hints under spoiler protection.
+	let candidate = `strat_${strategyIdHash(`${index}:${description}`)}`;
 	let suffix = 2;
 	while (used.has(candidate)) {
-		candidate = `strat_${base}_${suffix++}`;
+		candidate = `strat_${strategyIdHash(`${index}:${description}:${suffix++}`)}`;
 	}
 	used.add(candidate);
 	return candidate;
+}
+
+function isMeaningfulSubjectName(value: string): boolean {
+	return /[\p{L}\p{N}]/u.test(value);
 }
 
 function isIsoDateString(value: unknown): value is string {
@@ -343,7 +351,7 @@ function sanitizeStrategies(raw: unknown): PersonalLearningStrategy[] | undefine
 			const seenSub = new Set<string>();
 			for (const s of obj.subjects) {
 				const cleaned = cleanString(s, SUBJECT_NAME_MAX_LENGTH);
-				if (!cleaned) continue;
+				if (!cleaned || !isMeaningfulSubjectName(cleaned)) continue;
 				const key = cleaned.toLowerCase();
 				if (seenSub.has(key)) continue;
 				seenSub.add(key);
@@ -716,8 +724,8 @@ export function parsePersonalProfileBody(raw: unknown): ParsePersonalProfileResu
 					}
 					const seenSub = new Set<string>();
 					for (const sub of rawStrat.subjects) {
-						if (typeof sub !== "string" || !sub.trim()) {
-							return { ok: false, error: `preferences.strategies[${i}].subjects must contain non-empty strings.` };
+						if (typeof sub !== "string" || !sub.trim() || !isMeaningfulSubjectName(sub.trim())) {
+							return { ok: false, error: `preferences.strategies[${i}].subjects must contain valid subject names.` };
 						}
 						const trimmedSub = sub.trim();
 						if (trimmedSub.length > SUBJECT_NAME_MAX_LENGTH) {

@@ -29,7 +29,7 @@ function parseSubjectList(selected: string[], customRaw: string): string[] {
 		...customRaw
 			.split(",")
 			.map((s) => s.trim())
-			.filter(Boolean),
+			.filter((s) => /[\p{L}\p{N}]/u.test(s)),
 	];
 	const seen = new Set<string>();
 	const result: string[] = [];

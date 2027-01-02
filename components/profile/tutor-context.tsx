@@ -211,7 +211,7 @@ function Proposal({
 	const parsedStrategySubjects = strategySubjects
 		.split(",")
 		.map((s) => s.trim())
-		.filter(Boolean);
+		.filter((s) => /[\p{L}\p{N}]/u.test(s));
 	const prior = subjectId
 		? profile.subjects.find((s) => s.id === subjectId)?.instructions
 		: profile.preferences.freeformNotes;

@@ -97,24 +97,41 @@ export function sessionTutorContext(chatId: string): TutorContextView {
 			if (w.status === "active") add("history.watchpoint." + w.id, "Area to check", w.title);
 		for (const o of history.listObservations())
 			if (o.userConfirmed && o.status === "confirmed") add("history.observation." + o.id, "Study note", o.statement);
-		const redact = (f: TutorField): TutorField => {
-			if (!hidden) return f;
-			if (f.key.startsWith("preferences.strategy.")) {
-				return { key: f.key, label: "Learning strategy", value: "Hidden until the task is complete" };
+		const redactKey = (key: string, idx: number) =>
+			hidden && key.startsWith("preferences.strategy.") ? `preferences.strategy.hidden_${idx + 1}` : key;
+		const redactList = (list: TutorField[]): TutorField[] =>
+			list.map((f, idx) => {
+				if (!hidden) return f;
+				if (f.key.startsWith("preferences.strategy.")) {
+					return { key: redactKey(f.key, idx), label: "Learning strategy", value: "Hidden until the task is complete" };
+				}
+				if (!f.key.startsWith("preferences.") || f.key === "preferences.freeformNotes") {
+					return { key: f.key, label: f.label.split(" · ").at(-1)!, value: "Hidden until the task is complete" };
+				}
+				return f;
+			});
+		const redactKeyArray = (keys: string[]) =>
+			hidden ? keys.filter((k) => !k.startsWith("preferences.strategy.")) : keys;
+		const redactExpiry = (expiry: Record<string, string>) => {
+			if (!hidden) return expiry;
+			const filtered: Record<string, string> = {};
+			for (const [k, v] of Object.entries(expiry)) {
+				if (!k.startsWith("preferences.strategy.")) filtered[k] = v;
 			}
-			if (!f.key.startsWith("preferences.") || f.key === "preferences.freeformNotes") {
-				return { key: f.key, label: f.label.split(" · ").at(-1)!, value: "Hidden until the task is complete" };
-			}
-			return f;
+			return filtered;
 		};
 		const requests = readContext<TutorReceipt[]>(db, RECEIPTS + chatId, []);
 		return {
-			rules,
-			session,
+			rules: {
+				...rules,
+				excluded: redactKeyArray(rules.excluded),
+				expiry: redactExpiry(rules.expiry),
+			},
+			session: redactKeyArray(session),
 			protected: hidden,
-			fields: fields.map(redact),
-			preview: prepared.fields.map(redact),
-			requests: requests.map((r) => ({ ...r, fields: r.fields.map(redact) })),
+			fields: redactList(hidden ? fields.filter((f) => !f.key.startsWith("preferences.strategy.")) : fields),
+			preview: redactList(prepared.fields),
+			requests: requests.map((r) => ({ ...r, fields: redactList(r.fields) })),
 		};
 	});
 }
@@ -196,14 +213,17 @@ export function changeTutorContext(raw: unknown) {
 						data.scopeKind === undefined || data.scopeKind === "all" || data.scopeKind === "subjects",
 						"Invalid strategy scope.",
 					);
+					const hasAlnum = (s: string) => /[\p{L}\p{N}]/u.test(s);
 					const rawSubjects = Array.isArray(data.subjects)
-						? data.subjects.filter((s): s is string => typeof s === "string" && s.trim().length > 0).map((s) => s.trim())
-						: data.scopeKind === undefined && proposal.subject
-							? [proposal.subject]
+						? data.subjects
+								.filter((s): s is string => typeof s === "string" && s.trim().length > 0 && hasAlnum(s.trim()))
+								.map((s) => s.trim())
+						: data.scopeKind === undefined && proposal.subject && hasAlnum(proposal.subject)
+							? [proposal.subject.trim()]
 							: [];
 					const scopeKind = data.scopeKind ?? (rawSubjects.length > 0 ? "subjects" : "all");
 					if (scopeKind === "subjects") {
-						requireValue(rawSubjects.length > 0, "Enter at least one subject for subject scope.");
+						requireValue(rawSubjects.length > 0, "Enter at least one valid subject for subject scope.");
 					}
 					const taskType = typeof data.taskType === "string" && data.taskType.trim() ? data.taskType.trim() : undefined;
 					const nowIso = new Date().toISOString();

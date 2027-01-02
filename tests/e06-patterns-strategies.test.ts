@@ -371,7 +371,7 @@ describe("E06 personal strategies, tutor isolation, non-causal trends, and C03 p
 		server.changeTutorContext({ action: "exclude", chatId: physChat.id, key: "preferences.strategy.strat_phys", excluded: true });
 		assert.doesNotMatch(server.buildTutorMemoryBriefForChat(stores.chatStore.getChat(physChat.id)!) ?? "", /free-body diagram/);
 
-		// Spoiler protection hides strategy description AND taskType during an active problem (Finding 2)
+		// Spoiler protection hides strategy description, taskType AND key during an active problem (Findings 2 + P1 key leak)
 		const stratWithSpoilerTaskType = server.getPersonalProfile();
 		server.savePersonalProfile({
 			...stratWithSpoilerTaskType,
@@ -380,7 +380,7 @@ describe("E06 personal strategies, tutor isolation, non-causal trends, and C03 p
 				strategies: [
 					...(stratWithSpoilerTaskType.preferences.strategies ?? []),
 					{
-						id: "strat_spoiler_type",
+						id: "strat_use_substitution",
 						description: "Check inner derivative first.",
 						scopeKind: "all",
 						subjects: [],
@@ -392,9 +392,25 @@ describe("E06 personal strategies, tutor isolation, non-causal trends, and C03 p
 						createdAt: now,
 						updatedAt: now,
 					},
+					{
+						description: "Use substitution right away",
+						scopeKind: "all",
+						subjects: [],
+						active: true,
+						origin: "self",
+						usageCount: 0,
+						subjectiveRating: "unrated",
+						createdAt: now,
+						updatedAt: now,
+					},
 				],
 			},
-		});
+		} as unknown);
+		const savedAfterOpaque = server.getPersonalProfile().preferences.strategies ?? [];
+		const autoGenStrat = savedAfterOpaque.find((s) => s.description === "Use substitution right away");
+		assert.ok(autoGenStrat, "Auto-generated strategy should be saved");
+		assert.doesNotMatch(autoGenStrat.id, /substitution/i, "Auto-generated strategy ID must be opaque and never embed description words");
+
 		function tool(name: string, id: string, input: JsonObject) {
 			return [
 				{ ...fauxAssistantMessage([fauxToolCall(name, input, { id })], { stopReason: "toolUse" }), id: "pose-" + id },
@@ -413,7 +429,8 @@ describe("E06 personal strategies, tutor isolation, non-causal trends, and C03 p
 		stores.chatStore.saveMessages(physChat.id, tool("problem", "p_strat", { statement: "Solve", mode: "recall", modelSolution: "1" }));
 		const shieldedJson = JSON.stringify(server.sessionTutorContext(physChat.id));
 		assert.doesNotMatch(shieldedJson, /Estimate the magnitude/);
-		assert.doesNotMatch(shieldedJson, /Use substitution/, "Spoiler protection must redact strategy taskType as well as description");
+		assert.doesNotMatch(shieldedJson, /Use substitution/i, "Spoiler protection must redact strategy taskType as well as description");
+		assert.doesNotMatch(shieldedJson, /use_substitution|substitution/i, "Spoiler protection must never leak descriptive strategy IDs in keys");
 	});
 
 	it("preserves strategy expiry across pause, save, and reactivate (Finding 1) and rejects empty subject-scoped tutor strategies (Finding 3)", () => {
@@ -450,22 +467,46 @@ describe("E06 personal strategies, tutor isolation, non-causal trends, and C03 p
 		const [firstProp, secondProp] = proposals;
 		assert.ok(firstProp && secondProp);
 
-		// Finding 3: scopeKind="subjects" with empty subjects must be rejected, NEVER widened to "all"
-		assert.throws(
-			() =>
-				server.changeTutorContext({
-					action: "accept",
-					id: firstProp.id,
-					at: firstProp.at,
-					target: "strategy",
-					value: firstProp.value,
-					scopeKind: "subjects",
-					subjects: [],
-					baseline: server.getPersonalProfile().updatedAt,
-				}),
-			/subject/i,
+		// Finding 3 + re-review P2: scopeKind="subjects" with empty OR comma-only subjects must be rejected
+		for (const badSubjects of [[], [",,,"], [" , - , "]]) {
+			assert.throws(
+				() =>
+					server.changeTutorContext({
+						action: "accept",
+						id: firstProp.id,
+						at: firstProp.at,
+						target: "strategy",
+						value: firstProp.value,
+						scopeKind: "subjects",
+						subjects: badSubjects,
+						baseline: server.getPersonalProfile().updatedAt,
+					}),
+				/subject/i,
+			);
+		}
+		assert.equal(
+			core.parsePersonalProfileBody({
+				preferences: {
+					strategies: [
+						{
+							id: "strat_comma_bad",
+							description: "Check units",
+							scopeKind: "subjects",
+							subjects: [",,,"],
+							active: true,
+							origin: "self",
+							usageCount: 0,
+							subjectiveRating: "unrated",
+							createdAt: "2026-12-15T00:00:00.000Z",
+							updatedAt: "2026-12-15T00:00:00.000Z",
+						},
+					],
+				},
+			}).ok,
+			false,
+			"parsePersonalProfileBody must reject punctuation/comma-only subject entries",
 		);
-		assert.equal(server.getPersonalProfile().preferences.strategies, undefined, "Rejected empty-subject accept must not save strategy");
+		assert.equal(server.getPersonalProfile().preferences.strategies, undefined, "Rejected empty/comma-only subject accept must not save strategy");
 
 		// Finding 1: accept with expiry, expire it, pause -> save -> reactivate -> expiry must remain intact!
 		const futureUntil = new Date(Date.now() + 60_000).toISOString();
@@ -692,6 +733,24 @@ describe("E06 personal strategies, tutor isolation, non-causal trends, and C03 p
 		assert.equal(strictTrend.comparableSince, 1, "Unrelated Geometry task must not count for a Factoring strategy");
 		assert.equal(strictTrend.independentSolvedSince, 0, "rung: null must not count as verified independent R0 solve");
 		assert.equal(strictTrend.tutorObservation, undefined, "Unrelated same-subject observation must not attach to strategy");
+
+		// Re-review P2: taskType "Factoring practice" must NOT match a Geometry task solely via sourceKind="practice"
+		const factoringPracticeStrategy: import("../src/core/index.ts").PersonalLearningStrategy = {
+			...factoringStrategy,
+			taskType: "Factoring practice",
+		};
+		const geometryR0 = makeEvidence({
+			id: "ev_geom_r0",
+			at: "2026-12-18T10:00:00.000Z",
+			subject: "Mathematics",
+			topic: "Geometry",
+			sourceKind: "practice",
+			promptSummary: "Find the area of a right triangle",
+			original: { outcome: "solved", rung: "R0", missClass: null, verdict: "Solved", gradingMethod: "ai_assessment" },
+		});
+		const geomOnlyTrend = core.computeStrategyObservedTrend(factoringPracticeStrategy, [geometryR0]);
+		assert.equal(geomOnlyTrend.comparableSince, 0, "Geometry practice task must NOT match 'Factoring practice'");
+		assert.equal(geomOnlyTrend.independentSolvedSince, 0);
 	});
 
 	it("preserves strategies and error pattern decisions across V2 backup export and restore", async () => {
