@@ -467,8 +467,14 @@ describe("E06 personal strategies, tutor isolation, non-causal trends, and C03 p
 		const [firstProp, secondProp] = proposals;
 		assert.ok(firstProp && secondProp);
 
-		// Finding 3 + re-review P2: scopeKind="subjects" with empty OR comma-only subjects must be rejected
-		for (const badSubjects of [[], [",,,"], [" , - , "]]) {
+		// Finding 3 + re-review P2: scopeKind="subjects" OR omitted scopeKind with invalid/empty subjects must be rejected (never widened to "all")
+		for (const payload of [
+			{ scopeKind: "subjects", subjects: [] },
+			{ scopeKind: "subjects", subjects: [",,,"] },
+			{ scopeKind: "subjects", subjects: [" , - , "] },
+			{ subjects: [",,,"] },
+			{ subjects: [] },
+		]) {
 			assert.throws(
 				() =>
 					server.changeTutorContext({
@@ -477,8 +483,7 @@ describe("E06 personal strategies, tutor isolation, non-causal trends, and C03 p
 						at: firstProp.at,
 						target: "strategy",
 						value: firstProp.value,
-						scopeKind: "subjects",
-						subjects: badSubjects,
+						...payload,
 						baseline: server.getPersonalProfile().updatedAt,
 					}),
 				/subject/i,
@@ -505,6 +510,29 @@ describe("E06 personal strategies, tutor isolation, non-causal trends, and C03 p
 			}).ok,
 			false,
 			"parsePersonalProfileBody must reject punctuation/comma-only subject entries",
+		);
+		const sanitizedInvalidScope = core.sanitizePersonalProfile({
+			preferences: {
+				strategies: [
+					{
+						id: "strat_corrupt_scope",
+						description: "Physics only strategy",
+						scopeKind: "subjects",
+						subjects: [",,,"],
+						active: true,
+						origin: "self",
+						usageCount: 0,
+						subjectiveRating: "unrated",
+						createdAt: "2026-12-15T00:00:00.000Z",
+						updatedAt: "2026-12-15T00:00:00.000Z",
+					},
+				],
+			},
+		});
+		assert.equal(
+			sanitizedInvalidScope.preferences.strategies,
+			undefined,
+			"sanitizePersonalProfile must drop subject-scoped strategies with no valid subjects rather than widening to 'all'",
 		);
 		assert.equal(server.getPersonalProfile().preferences.strategies, undefined, "Rejected empty/comma-only subject accept must not save strategy");
 
@@ -751,6 +779,24 @@ describe("E06 personal strategies, tutor isolation, non-causal trends, and C03 p
 		const geomOnlyTrend = core.computeStrategyObservedTrend(factoringPracticeStrategy, [geometryR0]);
 		assert.equal(geomOnlyTrend.comparableSince, 0, "Geometry practice task must NOT match 'Factoring practice'");
 		assert.equal(geomOnlyTrend.independentSolvedSince, 0);
+
+		// Whole-word matching: "Factoring practice" must NOT match substring "Refactoring"
+		const allScopeFactoring: import("../src/core/index.ts").PersonalLearningStrategy = {
+			...factoringPracticeStrategy,
+			scopeKind: "all",
+			subjects: [],
+		};
+		const refactoringTask = makeEvidence({
+			id: "ev_refactoring_r0",
+			at: "2026-12-19T10:00:00.000Z",
+			subject: "Computer Science",
+			topic: "Refactoring",
+			sourceKind: "practice",
+			promptSummary: "Clean up duplicated helper methods",
+			original: { outcome: "solved", rung: "R0", missClass: null, verdict: "Solved", gradingMethod: "ai_assessment" },
+		});
+		const refactoringTrend = core.computeStrategyObservedTrend(allScopeFactoring, [refactoringTask]);
+		assert.equal(refactoringTrend.comparableSince, 0, "Substring 'Refactoring' must NOT match whole-word token 'Factoring'");
 	});
 
 	it("preserves strategies and error pattern decisions across V2 backup export and restore", async () => {

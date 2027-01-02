@@ -305,7 +305,7 @@ function matchesStrategyTaskType(taskType: string | undefined, item: ComparableE
 	const tokens = trimmed.match(/[\p{L}\p{N}]{2,}/gu) ?? [];
 	if (tokens.length === 0) return false;
 
-	const contentHaystack = `${item.topic} ${item.promptSummary ?? ""}`.toLowerCase();
+	const contentWords = new Set(`${item.topic} ${item.promptSummary ?? ""}`.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []);
 	const contentTokens = tokens.filter((t) => !GENERIC_TASK_MODE_WORDS.has(t));
 	const wantsExam = tokens.some((t) => t === "exam" || t === "exams" || t === "klausur" || t === "klausuren");
 	const wantsQuiz = tokens.some((t) => t === "quiz" || t === "quizzes");
@@ -317,11 +317,11 @@ function matchesStrategyTaskType(taskType: string | undefined, item: ComparableE
 		return false;
 	}
 	if (contentTokens.length > 0) {
-		return contentTokens.every((token) => contentHaystack.includes(token));
+		return contentTokens.every((token) => contentWords.has(token));
 	}
 	if (wantsExam || wantsQuiz) return true;
-	const modeHaystack = `${item.questionMode ?? ""} ${item.sourceKind ?? ""}`.toLowerCase();
-	return tokens.some((token) => modeHaystack.includes(token) || contentHaystack.includes(token));
+	const modeWords = new Set(`${item.questionMode ?? ""} ${item.sourceKind ?? ""}`.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []);
+	return tokens.some((token) => modeWords.has(token) || contentWords.has(token));
 }
 
 export function computeStrategyObservedTrend(

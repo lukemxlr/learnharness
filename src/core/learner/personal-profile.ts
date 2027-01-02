@@ -359,7 +359,8 @@ function sanitizeStrategies(raw: unknown): PersonalLearningStrategy[] | undefine
 				if (subjects.length >= PERSONAL_PROFILE_MAX_SUBJECTS) break;
 			}
 		}
-		const effectiveScopeKind: StrategyScopeKind = scopeKind === "subjects" && subjects.length > 0 ? "subjects" : "all";
+		if (scopeKind === "subjects" && subjects.length === 0) continue;
+		const effectiveScopeKind: StrategyScopeKind = scopeKind;
 		const rawId = cleanString(obj.id, 64);
 		const id =
 			rawId && /^[a-zA-Z0-9_-]+$/.test(rawId) && !usedIds.has(rawId)

@@ -214,14 +214,19 @@ export function changeTutorContext(raw: unknown) {
 						"Invalid strategy scope.",
 					);
 					const hasAlnum = (s: string) => /[\p{L}\p{N}]/u.test(s);
-					const rawSubjects = Array.isArray(data.subjects)
-						? data.subjects
+					const subjectsProvided = data.subjects !== undefined;
+					if (subjectsProvided) {
+						requireValue(Array.isArray(data.subjects), "Strategy subjects must be a list.");
+					}
+					const rawSubjects = subjectsProvided
+						? (data.subjects as unknown[])
 								.filter((s): s is string => typeof s === "string" && s.trim().length > 0 && hasAlnum(s.trim()))
 								.map((s) => s.trim())
 						: data.scopeKind === undefined && proposal.subject && hasAlnum(proposal.subject)
 							? [proposal.subject.trim()]
 							: [];
-					const scopeKind = data.scopeKind ?? (rawSubjects.length > 0 ? "subjects" : "all");
+					const scopeKind =
+						data.scopeKind ?? (subjectsProvided || Boolean(proposal.subject) ? "subjects" : "all");
 					if (scopeKind === "subjects") {
 						requireValue(rawSubjects.length > 0, "Enter at least one valid subject for subject scope.");
 					}
