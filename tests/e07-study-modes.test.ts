@@ -613,4 +613,114 @@ describe("E07 server persistence, non-destructive overlays, rejection safety, an
 		assert.equal(resetEffective?.mode.reviewTypes, undefined);
 		assert.equal(resetEffective?.mode.dailyGoalMode, "inherit");
 	});
+
+	it("preserves historical overrides across future scheduling, does not resurrect expired pauses on later activations, honors custom Vacation daily goals in D04, and validates activate_now for normal", () => {
+		// Counterexample 1 (P1): Vacation Dec 1–12 + manual Exam phase Dec 1–10; scheduling a future Vacation on Dec 18
+		// must NOT prune Exam phase and distort Dec 5 daily goal or trigger a false 12-day re-entry.
+		const dec01 = new Date("2026-12-01T10:00:00.000Z");
+		const dec18 = new Date("2026-12-18T10:00:00.000Z");
+		server.mutateStudyModes(
+			{
+				action: "schedule_mode",
+				modeId: "vacation",
+				kind: "range",
+				startDate: "2026-12-01",
+				endDate: "2026-12-12",
+				excludedDates: [],
+			},
+			dec01,
+		);
+		server.mutateStudyModes(
+			{
+				action: "activate_now",
+				modeId: "exam_sprint",
+				endDate: "2026-12-10",
+			},
+			dec01,
+		);
+		assert.equal(server.getDailyLearningTime({ date: "2026-12-05", now: dec18 }).goalMinutes, 60);
+
+		const afterFutureSched = server.mutateStudyModes(
+			{
+				action: "schedule_mode",
+				modeId: "vacation",
+				kind: "range",
+				startDate: "2027-01-10",
+				endDate: "2027-01-15",
+				excludedDates: [],
+			},
+			dec18,
+		);
+		assert.equal(afterFutureSched.reentry, null, "Only 2 days (Dec 11–12) were actually paused, so no re-entry");
+		assert.equal(
+			server.getDailyLearningTime({ date: "2026-12-05", now: dec18 }).goalMinutes,
+			60,
+			"Historical Dec 5 daily goal must remain 60 min after scheduling a future Vacation",
+		);
+
+		// Counterexample 2 (P1): Expired manual Vacation Dec 1–4; activating Exam phase on Dec 20 must NOT
+		// overwrite its end date to Dec 20 and falsely resurrect a 4-day re-entry.
+		resetStudyModes();
+		const dec20 = new Date("2026-12-20T10:00:00.000Z");
+		server.mutateStudyModes(
+			{
+				action: "activate_now",
+				modeId: "vacation",
+				endDate: "2026-12-04",
+			},
+			dec01,
+		);
+		assert.equal(server.getStudyModesOverview(dec20).reentry, null);
+		const afterLateExam = server.mutateStudyModes(
+			{
+				action: "activate_now",
+				modeId: "exam_sprint",
+				endDate: "2026-12-28",
+			},
+			dec20,
+		);
+		assert.equal(
+			afterLateExam.reentry,
+			null,
+			"Activating Exam phase on Dec 20 must not resurrect an expired Dec 1–4 Vacation as re-entry",
+		);
+
+		// Counterexample 3 (P2): Customizing Vacation to 30 min/day must carry 30 min into D04 (not pause all 7 days)
+		resetStudyModes();
+		const today = core.toDateKey(new Date());
+		server.mutateStudyModes({
+			action: "save_mode",
+			mode: {
+				id: "vacation",
+				name: "Vacation",
+				templateKind: "vacation",
+				dailyGoalMode: "custom",
+				dailyGoalMinutes: 30,
+				pauseStreak: true,
+				reviews: "paused",
+				newTopics: "paused",
+				reminders: "off",
+				prioritySubjects: [],
+				priorityGoalIds: [],
+				mockExams: "paused",
+			},
+		});
+		server.mutateStudyModes({ action: "activate_now", modeId: "vacation" });
+		assert.equal(server.getDailyLearningTime({ date: today }).goalMinutes, 30);
+		const week = server.getWeek();
+		assert.equal(week.modeOverrides?.pausedDays, undefined, "Custom 30 min Vacation must not mark all 7 days as paused in D04");
+		assert.equal(week.modeOverrides?.dayTargets?.[today], 30, "D04 must receive Vacation's custom 30 min daily goal");
+
+		// Counterexample 4 (P2): activate_now with modeId="normal" must still validate/reject invalid extra fields
+		assert.throws(
+			() =>
+				server.mutateStudyModes({
+					action: "activate_now",
+					modeId: "normal",
+					endDate: 123,
+				}),
+			"activate_now for normal with invalid endDate must throw and leave active Vacation untouched",
+		);
+		assert.equal(server.getActiveStudyMode()?.mode.id, "vacation");
+	});
 });

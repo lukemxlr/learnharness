@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { toDateKey } from "../core/activity/index-model.ts";
-import { addDailyGoalDays, isValidDailyGoalDateKey } from "../core/daily-goal.ts";
+import { isValidDailyGoalDateKey } from "../core/daily-goal.ts";
 import type { GoalWithReadiness } from "../core/contracts/goals.ts";
 import type { CompetencyDerivedState, CompetencyRecord } from "../core/contracts/learner.ts";
 import type { ReviewPool } from "../core/learner/mixed-review.ts";
@@ -12,7 +12,6 @@ import {
 	createBuiltinStudyModes,
 	parseStudyMode,
 	parseStudyModeSchedule,
-	REENTRY_WINDOW_DAYS,
 	resolveActiveStudyMode,
 	STUDY_MODE_SCHEDULES_MAX_COUNT,
 	STUDY_MODES_MAX_COUNT,
@@ -41,20 +40,12 @@ export class StudyModeError extends Error {
 const BUILTIN_ID_SET = new Set<string>(BUILTIN_STUDY_MODE_IDS);
 
 function pruneHistoricalSchedules(schedules: readonly StudyModeSchedule[], today: string): StudyModeSchedule[] {
-	const cutoff = addDailyGoalDays(today, -REENTRY_WINDOW_DAYS);
-	// Drop cancelled schedules and expired/ended schedules older than the re-entry window.
-	let kept = schedules.filter((s) => {
-		if (s.status === "cancelled") return false;
-		if (s.status === "ended") {
-			const ended = s.endedEarlyAt ?? s.endDate;
-			return Boolean(ended && ended >= cutoff);
-		}
-		if (s.endDate && s.endDate < cutoff) return false;
-		return true;
-	});
-	// If still at capacity, prune oldest non-active schedules so learners are never locked out.
+	// Always drop cancelled schedules (they never apply to active or historical dates).
+	let kept = schedules.filter((s) => s.status !== "cancelled");
+	// Preserve historical schedules below capacity so past daily goals and re-entry overrides stay accurate.
+	// Only prune oldest non-active/expired schedules once at capacity so learners are never locked out.
 	while (kept.length >= STUDY_MODE_SCHEDULES_MAX_COUNT) {
-		const endedIdx = kept.findIndex((s) => s.status !== "active" || Boolean(s.endDate && s.endDate < today));
+		const endedIdx = kept.findIndex((s) => s.status === "ended" || Boolean(s.endDate && s.endDate < today));
 		if (endedIdx < 0) break;
 		kept = [...kept.slice(0, endedIdx), ...kept.slice(endedIdx + 1)];
 	}
@@ -182,7 +173,17 @@ export function mutateStudyModes(raw: unknown, now = new Date()): StudyModesOver
 		} else if (action === "activate_now") {
 			const modeId = typeof data.modeId === "string" ? data.modeId.trim() : "";
 			if (!modeId || !modeIds.has(modeId)) throw new StudyModeError("Study mode not found.", 404);
+			const endDate = optionalDateField(data.endDate, "endDate");
+			const linkedGoalId = optionalStringField(data.linkedGoalId, "linkedGoalId");
 			if (modeId === "normal") {
+				if (
+					endDate !== undefined ||
+					linkedGoalId !== undefined ||
+					data.dailyGoalMinutesOverride !== undefined ||
+					data.prioritySubjectsOverride !== undefined
+				) {
+					throw new StudyModeError("Activating Normal mode does not accept schedule overrides.");
+				}
 				// Switching to Normal ends any currently active manual/range/weekly override cleanly for today
 				const nextSchedules = state.schedules.map((s) => {
 					if (s.status !== "active") return s;
@@ -196,8 +197,6 @@ export function mutateStudyModes(raw: unknown, now = new Date()): StudyModesOver
 				});
 				writeStudyModes(db, { ...state, schedules: nextSchedules });
 			} else {
-				const endDate = optionalDateField(data.endDate, "endDate");
-				const linkedGoalId = optionalStringField(data.linkedGoalId, "linkedGoalId");
 				const parsed = parseStudyModeSchedule(
 					{
 						id: `sch_${randomUUID().replace(/-/g, "").slice(0, 12)}`,
@@ -220,12 +219,14 @@ export function mutateStudyModes(raw: unknown, now = new Date()): StudyModesOver
 					modeIds,
 				);
 				if (!parsed.ok) throw new StudyModeError(parsed.error);
-				// End any prior active manual override, then prune stale historical schedules so limit never locks out.
-				const closed = state.schedules.map((s) =>
-					s.kind === "manual" && s.status === "active"
-						? { ...s, status: "ended" as const, endedEarlyAt: today, updatedAt: nowIso }
-						: s,
-				);
+				// End any prior active manual override (only mark endedEarlyAt if it was still active today, never overwrite an expired endDate).
+				const closed = state.schedules.map((s) => {
+					if (s.kind !== "manual" || s.status !== "active") return s;
+					if (s.endDate && s.endDate < today) {
+						return { ...s, status: "ended" as const, updatedAt: nowIso };
+					}
+					return { ...s, status: "ended" as const, endedEarlyAt: today, updatedAt: nowIso };
+				});
 				const pruned = pruneHistoricalSchedules(closed, today);
 				if (pruned.length >= STUDY_MODE_SCHEDULES_MAX_COUNT) {
 					throw new StudyModeError("Too many active schedules. Cancel an unused schedule first.");
@@ -277,6 +278,13 @@ export function mutateStudyModes(raw: unknown, now = new Date()): StudyModesOver
 			const scheduleId = typeof data.scheduleId === "string" ? data.scheduleId.trim() : "";
 			const existing = state.schedules.find((s) => s.id === scheduleId);
 			if (!existing) throw new StudyModeError("Schedule not found.", 404);
+			if (
+				existing.status !== "active" ||
+				(existing.endDate && existing.endDate < today) ||
+				(existing.startDate && existing.startDate > today)
+			) {
+				throw new StudyModeError("Schedule is not currently active.");
+			}
 			const nextSchedules = state.schedules.map((s) => {
 				if (s.id !== scheduleId) return s;
 				if (s.kind === "weekly") {

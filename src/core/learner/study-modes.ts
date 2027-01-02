@@ -794,7 +794,7 @@ export function computeWeekModeOverrides(state: StudyModesState, today: string):
 		const date = addDailyGoalDays(today, i);
 		const resolved = resolveEffectiveStudyMode(state, date);
 		if (!resolved) continue;
-		if (isPauseMode(resolved.mode)) {
+		if (resolved.effectiveDailyGoalMode === "paused") {
 			pausedDays.push(date);
 			dayTargets[date] = null;
 		} else if (resolved.effectiveDailyGoalMode === "custom" && resolved.effectiveDailyGoalMinutes !== undefined) {
@@ -975,11 +975,12 @@ export function computePostPauseReentry(
 		let endedOn: string | undefined;
 		let pauseDays = 0;
 		if (schedule.endedEarlyAt && schedule.endedEarlyAt <= today) {
-			endedOn = schedule.endedEarlyAt;
+			endedOn =
+				schedule.endDate && schedule.endDate < schedule.endedEarlyAt ? schedule.endDate : schedule.endedEarlyAt;
 			const dayBeforeEnd = addDailyGoalDays(schedule.endedEarlyAt, -1);
 			const lastPausedDay = schedule.endDate && schedule.endDate < dayBeforeEnd ? schedule.endDate : dayBeforeEnd;
 			pauseDays = countActualPausedDaysForSchedule(state, schedule, schedule.startDate, lastPausedDay, true);
-		} else if (schedule.status === "active" && schedule.endDate && schedule.endDate < today) {
+		} else if (schedule.endDate && schedule.endDate < today) {
 			endedOn = schedule.endDate;
 			pauseDays = countActualPausedDaysForSchedule(state, schedule, schedule.startDate, schedule.endDate, true);
 		}
