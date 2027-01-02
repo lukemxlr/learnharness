@@ -10,8 +10,10 @@ import {
 	HINT_STYLES,
 	PERSONAL_PROFILE_DAILY_GOAL_MAX,
 	PERSONAL_PROFILE_DAILY_GOAL_MIN,
+	reviewTypes,
 	type ExplanationDepth,
 	type HintStyle,
+	type ReviewType,
 	type StudyMode,
 	type StudyModeDailyGoalSetting,
 	type StudyModeMockExamSetting,
@@ -26,15 +28,26 @@ const INPUT_CLASS =
 
 const WEEKDAY_LABELS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] as const;
 
-function parseSubjects(raw: string): string[] {
-	return [
-		...new Set(
-			raw
-				.split(",")
-				.map((s) => s.trim())
-				.filter((s) => /[\p{L}\p{N}]/u.test(s)),
-		),
-	];
+function parseSubjectsStrict(raw: string): { ok: true; subjects: string[] } | { ok: false; error: string } {
+	const trimmed = raw.trim();
+	if (!trimmed) return { ok: true, subjects: [] };
+	const parts = raw.split(",").map((s) => s.trim());
+	const valid: string[] = [];
+	const seen = new Set<string>();
+	for (const part of parts) {
+		if (!part) continue;
+		if (!/[\p{L}\p{N}]/u.test(part)) {
+			return { ok: false, error: "Enter valid priority subject names (letters or numbers)." };
+		}
+		if (!seen.has(part.toLowerCase())) {
+			seen.add(part.toLowerCase());
+			valid.push(part);
+		}
+	}
+	if (valid.length === 0) {
+		return { ok: false, error: "Enter valid priority subject names (letters or numbers)." };
+	}
+	return { ok: true, subjects: valid };
 }
 
 function summarizeMode(mode: StudyMode): string {
@@ -46,6 +59,8 @@ function summarizeMode(mode: StudyMode): string {
 	parts.push(`Reviews: ${mode.reviews}`);
 	parts.push(`New topics: ${mode.newTopics}`);
 	parts.push(`Mock exams: ${mode.mockExams}`);
+	if (mode.reminders !== "normal") parts.push(`Reminders: ${mode.reminders}`);
+	if (mode.reviewTypes && mode.reviewTypes.length > 0) parts.push(`Review types: ${mode.reviewTypes.join(", ")}`);
 	if (mode.prioritySubjects.length > 0) parts.push(`Priority: ${mode.prioritySubjects.join(", ")}`);
 	return parts.join(" · ");
 }
@@ -76,6 +91,7 @@ export function StudyModesSection({ initial }: { initial?: StudyModesOverview })
 	const [reminders, setReminders] = useState<StudyModeReminderSetting>("normal");
 	const [mockExams, setMockExams] = useState<StudyModeMockExamSetting>("normal");
 	const [prioritySubjects, setPrioritySubjects] = useState("");
+	const [selectedReviewTypes, setSelectedReviewTypes] = useState<ReviewType[]>([...reviewTypes]);
 	const [tempDepth, setTempDepth] = useState<ExplanationDepth | "">("");
 	const [tempHints, setTempHints] = useState<HintStyle | "">("");
 
@@ -138,6 +154,7 @@ export function StudyModesSection({ initial }: { initial?: StudyModesOverview })
 		setReminders(mode.reminders);
 		setMockExams(mode.mockExams);
 		setPrioritySubjects(mode.prioritySubjects.join(", "));
+		setSelectedReviewTypes(mode.reviewTypes?.length ? [...mode.reviewTypes] : [...reviewTypes]);
 		setTempDepth(mode.temporaryPreferences?.explanationDepth ?? "");
 		setTempHints(mode.temporaryPreferences?.hintStyle ?? "");
 	}
@@ -154,11 +171,17 @@ export function StudyModesSection({ initial }: { initial?: StudyModesOverview })
 		setReminders("reduced");
 		setMockExams("paused");
 		setPrioritySubjects("");
+		setSelectedReviewTypes([...reviewTypes]);
 		setTempDepth("");
 		setTempHints("");
 	}
 
 	async function handleSaveMode(existing?: StudyMode) {
+		const subjectsCheck = parseSubjectsStrict(prioritySubjects);
+		if (!subjectsCheck.ok) {
+			setError(subjectsCheck.error);
+			return;
+		}
 		const payload: Record<string, unknown> = {
 			...(existing ? { id: existing.id, templateKind: existing.templateKind, builtin: existing.builtin } : { templateKind: "custom" }),
 			name: modeName.trim(),
@@ -169,8 +192,11 @@ export function StudyModesSection({ initial }: { initial?: StudyModesOverview })
 			newTopics,
 			reminders,
 			mockExams,
-			prioritySubjects: parseSubjects(prioritySubjects),
+			prioritySubjects: subjectsCheck.subjects,
 			priorityGoalIds: existing?.priorityGoalIds ?? [],
+			...(selectedReviewTypes.length > 0 && selectedReviewTypes.length < reviewTypes.length
+				? { reviewTypes: selectedReviewTypes }
+				: {}),
 			...(tempDepth || tempHints
 				? {
 						temporaryPreferences: {
@@ -284,6 +310,28 @@ export function StudyModesSection({ initial }: { initial?: StudyModesOverview })
 						placeholder="e.g., Physics, Mathematics"
 					/>
 				</label>
+				<div className="space-y-1 sm:col-span-2">
+					<span className="font-medium">Mixed review task types</span>
+					<div className="flex flex-wrap gap-3">
+						{reviewTypes.map((kind) => {
+							const checked = selectedReviewTypes.includes(kind);
+							return (
+								<label key={kind} className="inline-flex min-h-11 items-center gap-1.5">
+									<input
+										type="checkbox"
+										checked={checked}
+										onChange={(e) =>
+											setSelectedReviewTypes((prev) =>
+												e.target.checked ? [...prev, kind] : prev.filter((item) => item !== kind),
+											)
+										}
+									/>
+									<span>{kind}</span>
+								</label>
+							);
+						})}
+					</div>
+				</div>
 				<label className="space-y-1">
 					<span className="font-medium">Temporary explanation depth (optional)</span>
 					<select className={INPUT_CLASS} value={tempDepth} onChange={(e) => setTempDepth(e.target.value as ExplanationDepth | "")}>
@@ -463,20 +511,18 @@ export function StudyModesSection({ initial }: { initial?: StudyModesOverview })
 											<span>Schedule</span>
 										</Button>
 									)}
-									{mode.id !== "normal" && (
-										<Button
-											type="button"
-											variant="ghost"
-											size="sm"
-											disabled={busy}
-											data-testid={`study-mode-edit-${mode.id}`}
-											onClick={() => openEdit(mode)}
-											className="min-h-11 text-xs"
-										>
-											Edit
-										</Button>
-									)}
-									{mode.builtin && mode.id !== "normal" && (
+									<Button
+										type="button"
+										variant="ghost"
+										size="sm"
+										disabled={busy}
+										data-testid={`study-mode-edit-${mode.id}`}
+										onClick={() => openEdit(mode)}
+										className="min-h-11 text-xs"
+									>
+										Edit
+									</Button>
+									{mode.builtin && (
 										<Button
 											type="button"
 											variant="ghost"

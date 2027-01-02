@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { toDateKey } from "../core/activity/index-model.ts";
-import { isValidDailyGoalDateKey } from "../core/daily-goal.ts";
+import { addDailyGoalDays, isValidDailyGoalDateKey } from "../core/daily-goal.ts";
 import type { GoalWithReadiness } from "../core/contracts/goals.ts";
 import type { CompetencyDerivedState, CompetencyRecord } from "../core/contracts/learner.ts";
 import type { ReviewPool } from "../core/learner/mixed-review.ts";
@@ -12,10 +12,12 @@ import {
 	createBuiltinStudyModes,
 	parseStudyMode,
 	parseStudyModeSchedule,
+	REENTRY_WINDOW_DAYS,
 	resolveActiveStudyMode,
 	STUDY_MODE_SCHEDULES_MAX_COUNT,
 	STUDY_MODES_MAX_COUNT,
 	type ActiveStudyModeView,
+	type StudyModeSchedule,
 	type StudyModesOverview,
 	type StudyModesState,
 } from "../core/learner/study-modes.ts";
@@ -37,6 +39,43 @@ export class StudyModeError extends Error {
 }
 
 const BUILTIN_ID_SET = new Set<string>(BUILTIN_STUDY_MODE_IDS);
+
+function pruneHistoricalSchedules(schedules: readonly StudyModeSchedule[], today: string): StudyModeSchedule[] {
+	const cutoff = addDailyGoalDays(today, -REENTRY_WINDOW_DAYS);
+	// Drop cancelled schedules and expired/ended schedules older than the re-entry window.
+	let kept = schedules.filter((s) => {
+		if (s.status === "cancelled") return false;
+		if (s.status === "ended") {
+			const ended = s.endedEarlyAt ?? s.endDate;
+			return Boolean(ended && ended >= cutoff);
+		}
+		if (s.endDate && s.endDate < cutoff) return false;
+		return true;
+	});
+	// If still at capacity, prune oldest non-active schedules so learners are never locked out.
+	while (kept.length >= STUDY_MODE_SCHEDULES_MAX_COUNT) {
+		const endedIdx = kept.findIndex((s) => s.status !== "active" || Boolean(s.endDate && s.endDate < today));
+		if (endedIdx < 0) break;
+		kept = [...kept.slice(0, endedIdx), ...kept.slice(endedIdx + 1)];
+	}
+	return kept;
+}
+
+function optionalDateField(value: unknown, fieldName: string): string | undefined {
+	if (value === undefined || value === null || value === "") return undefined;
+	if (typeof value !== "string" || !isValidDailyGoalDateKey(value.trim())) {
+		throw new StudyModeError(`Invalid ${fieldName}.`);
+	}
+	return value.trim();
+}
+
+function optionalStringField(value: unknown, fieldName: string): string | undefined {
+	if (value === undefined || value === null || value === "") return undefined;
+	if (typeof value !== "string" || !value.trim()) {
+		throw new StudyModeError(`Invalid ${fieldName}.`);
+	}
+	return value.trim();
+}
 
 export function getStudyModesState(): StudyModesState {
 	return withAppReadTransaction((db) => readStudyModes(db));
@@ -104,7 +143,12 @@ export function mutateStudyModes(raw: unknown, now = new Date()): StudyModesOver
 			const parsed = parseStudyMode({
 				...candidate,
 				id,
-				...(builtinTemplate ? { templateKind: builtinTemplate.templateKind, builtin: true } : {}),
+				...(builtinTemplate
+					? {
+							builtin: true,
+							...(candidate.templateKind === undefined ? { templateKind: builtinTemplate.templateKind } : {}),
+						}
+					: {}),
 			});
 			if (!parsed.ok) throw new StudyModeError(parsed.error);
 			const exists = state.modes.some((m) => m.id === parsed.mode.id);
@@ -152,7 +196,8 @@ export function mutateStudyModes(raw: unknown, now = new Date()): StudyModesOver
 				});
 				writeStudyModes(db, { ...state, schedules: nextSchedules });
 			} else {
-				const endDate = typeof data.endDate === "string" && data.endDate.trim() ? data.endDate.trim() : undefined;
+				const endDate = optionalDateField(data.endDate, "endDate");
+				const linkedGoalId = optionalStringField(data.linkedGoalId, "linkedGoalId");
 				const parsed = parseStudyModeSchedule(
 					{
 						id: `sch_${randomUUID().replace(/-/g, "").slice(0, 12)}`,
@@ -162,9 +207,7 @@ export function mutateStudyModes(raw: unknown, now = new Date()): StudyModesOver
 						...(endDate ? { endDate } : {}),
 						excludedDates: [],
 						status: "active",
-						...(typeof data.linkedGoalId === "string" && data.linkedGoalId.trim()
-							? { linkedGoalId: data.linkedGoalId.trim() }
-							: {}),
+						...(linkedGoalId ? { linkedGoalId } : {}),
 						...(data.dailyGoalMinutesOverride !== undefined
 							? { dailyGoalMinutesOverride: data.dailyGoalMinutesOverride }
 							: {}),
@@ -177,35 +220,37 @@ export function mutateStudyModes(raw: unknown, now = new Date()): StudyModesOver
 					modeIds,
 				);
 				if (!parsed.ok) throw new StudyModeError(parsed.error);
-				if (state.schedules.length >= STUDY_MODE_SCHEDULES_MAX_COUNT) {
-					throw new StudyModeError("Schedule limit reached. Remove an old schedule first.");
-				}
-				// End any prior active manual override so the new manual activation is unambiguous
-				const nextSchedules = state.schedules.map((s) =>
+				// End any prior active manual override, then prune stale historical schedules so limit never locks out.
+				const closed = state.schedules.map((s) =>
 					s.kind === "manual" && s.status === "active"
 						? { ...s, status: "ended" as const, endedEarlyAt: today, updatedAt: nowIso }
 						: s,
 				);
-				writeStudyModes(db, { ...state, schedules: [...nextSchedules, parsed.schedule] });
+				const pruned = pruneHistoricalSchedules(closed, today);
+				if (pruned.length >= STUDY_MODE_SCHEDULES_MAX_COUNT) {
+					throw new StudyModeError("Too many active schedules. Cancel an unused schedule first.");
+				}
+				writeStudyModes(db, { ...state, schedules: [...pruned, parsed.schedule] });
 			}
 		} else if (action === "schedule_mode") {
 			if (data.kind !== "range" && data.kind !== "weekly") {
 				throw new StudyModeError("Scheduled modes must use kind 'range' or 'weekly'.");
 			}
-			if (state.schedules.length >= STUDY_MODE_SCHEDULES_MAX_COUNT) {
-				throw new StudyModeError("Schedule limit reached. Remove an old schedule first.");
+			const pruned = pruneHistoricalSchedules(state.schedules, today);
+			if (pruned.length >= STUDY_MODE_SCHEDULES_MAX_COUNT) {
+				throw new StudyModeError("Too many active schedules. Cancel an unused schedule first.");
 			}
 			const parsed = parseStudyModeSchedule(
 				{
 					id: `sch_${randomUUID().replace(/-/g, "").slice(0, 12)}`,
 					modeId: data.modeId,
 					kind: data.kind,
-					startDate: data.startDate,
-					endDate: data.endDate,
+					startDate: optionalDateField(data.startDate, "startDate"),
+					endDate: optionalDateField(data.endDate, "endDate"),
 					weekdays: data.weekdays,
 					excludedDates: data.excludedDates ?? [],
 					status: "active",
-					linkedGoalId: data.linkedGoalId,
+					linkedGoalId: optionalStringField(data.linkedGoalId, "linkedGoalId"),
 					dailyGoalMinutesOverride: data.dailyGoalMinutesOverride,
 					prioritySubjectsOverride: data.prioritySubjectsOverride,
 					createdAt: nowIso,
@@ -214,7 +259,7 @@ export function mutateStudyModes(raw: unknown, now = new Date()): StudyModesOver
 				modeIds,
 			);
 			if (!parsed.ok) throw new StudyModeError(parsed.error);
-			writeStudyModes(db, { ...state, schedules: [...state.schedules, parsed.schedule] });
+			writeStudyModes(db, { ...state, schedules: [...pruned, parsed.schedule] });
 		} else if (action === "update_schedule_exceptions") {
 			const scheduleId = typeof data.scheduleId === "string" ? data.scheduleId.trim() : "";
 			const existing = state.schedules.find((s) => s.id === scheduleId);
@@ -246,9 +291,8 @@ export function mutateStudyModes(raw: unknown, now = new Date()): StudyModesOver
 			if (!state.schedules.some((s) => s.id === scheduleId)) throw new StudyModeError("Schedule not found.", 404);
 			writeStudyModes(db, {
 				...state,
-				schedules: state.schedules.map((s) =>
-					s.id === scheduleId ? { ...s, status: "cancelled" as const, updatedAt: nowIso } : s,
-				),
+				schedules: state.schedules.filter((s) => s.id !== scheduleId),
+				dismissedReentryScheduleIds: state.dismissedReentryScheduleIds.filter((id) => id !== scheduleId),
 			});
 		} else if (action === "accept_exam_proposal") {
 			const goalId = typeof data.goalId === "string" ? data.goalId.trim() : "";
@@ -256,10 +300,8 @@ export function mutateStudyModes(raw: unknown, now = new Date()): StudyModesOver
 			if (!goal || goal.status !== "active" || goal.kind !== "exam" || !goal.examDate) {
 				throw new StudyModeError("Exam goal not available.", 404);
 			}
-			const startDate =
-				typeof data.startDate === "string" && data.startDate.trim() ? data.startDate.trim() : today;
-			const endDate =
-				typeof data.endDate === "string" && data.endDate.trim() ? data.endDate.trim() : goal.examDate;
+			const startDate = optionalDateField(data.startDate, "startDate") ?? today;
+			const endDate = optionalDateField(data.endDate, "endDate") ?? goal.examDate;
 			const prioritySubjectsOverride =
 				data.prioritySubjects !== undefined
 					? data.prioritySubjects
@@ -268,6 +310,10 @@ export function mutateStudyModes(raw: unknown, now = new Date()): StudyModesOver
 						: undefined;
 			if (data.prioritySubjects !== undefined && (!Array.isArray(data.prioritySubjects) || data.prioritySubjects.length === 0)) {
 				throw new StudyModeError("Enter at least one valid priority subject.");
+			}
+			const pruned = pruneHistoricalSchedules(state.schedules, today);
+			if (pruned.length >= STUDY_MODE_SCHEDULES_MAX_COUNT) {
+				throw new StudyModeError("Too many active schedules. Cancel an unused schedule first.");
 			}
 			const parsed = parseStudyModeSchedule(
 				{
@@ -291,7 +337,7 @@ export function mutateStudyModes(raw: unknown, now = new Date()): StudyModesOver
 			delete nextDismissed[goal.id];
 			writeStudyModes(db, {
 				...state,
-				schedules: [...state.schedules, parsed.schedule],
+				schedules: [...pruned, parsed.schedule],
 				dismissedExamProposalGoalIds: nextDismissed,
 			});
 		} else if (action === "dismiss_exam_proposal") {

@@ -401,6 +401,7 @@ export function projectDailyLearningTimeSeries(input: {
 	nowMs: number;
 	goalId?: string | null;
 	activity: DailyActivityEstimate;
+	goalMinutesForDate?: (dateKey: string) => number | null;
 }): DailyLearningTimeDay[] {
 	if (!isValidDailyGoalDateKey(input.from) || !isValidDailyGoalDateKey(input.to) || input.from > input.to) {
 		throw new RangeError("Invalid date range");
@@ -408,7 +409,10 @@ export function projectDailyLearningTimeSeries(input: {
 	const days: DailyLearningTimeDay[] = [];
 	let current = input.from;
 	for (let guard = 0; guard < 3700; guard++) {
-		days.push(projectDailyLearningTime({ ...input, date: current }));
+		const stateForDay = input.goalMinutesForDate
+			? { ...input.state, dailyGoalMinutes: input.goalMinutesForDate(current) }
+			: input.state;
+		days.push(projectDailyLearningTime({ ...input, state: stateForDay, date: current }));
 		if (current === input.to) return days;
 		current = addDailyGoalDays(current, 1);
 	}

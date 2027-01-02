@@ -6,7 +6,7 @@
 
 import { getPersonalProfile } from "./personal-profile.ts";
 import { getStudyModesState } from "./study-modes.ts";
-import { applyModeToDailyGoalTarget, resolveActiveStudyMode } from "../core/learner/study-modes.ts";
+import { effectiveDailyGoalForDate } from "../core/learner/study-modes.ts";
 import { withAppTransaction } from "../store/sqlite/db.ts";
 import { readPersonalProfile, writePersonalProfile } from "../store/sqlite/personal-profile.ts";
 import { PERSONAL_PROFILE_DAILY_GOAL_MIN, PERSONAL_PROFILE_DAILY_GOAL_MAX } from "../core/learner/personal-profile.ts";
@@ -99,9 +99,14 @@ function loadState(): DailyGoalState {
 // Keep the target in the voluntary profile only; an active study mode overlays it temporarily without mutating normal settings.
 export function projectionState(dateKey = toDateKey(new Date())): DailyGoalState {
 	const normalTarget = getPersonalProfile().preferences.dailyGoalMinutes ?? null;
-	const active = resolveActiveStudyMode(getStudyModesState(), dateKey);
-	const { effectiveTarget } = applyModeToDailyGoalTarget(normalTarget, active);
+	const effectiveTarget = effectiveDailyGoalForDate(getStudyModesState(), normalTarget, dateKey);
 	return { ...loadState(), dailyGoalMinutes: effectiveTarget };
+}
+
+export function dailyGoalTargetForDateResolver(): (dateKey: string) => number | null {
+	const normalTarget = getPersonalProfile().preferences.dailyGoalMinutes ?? null;
+	const modes = getStudyModesState();
+	return (dateKey: string) => effectiveDailyGoalForDate(modes, normalTarget, dateKey);
 }
 
 function ensureNow(now?: Date): Date {
@@ -521,9 +526,10 @@ export function getDailyLearningTimeSeries(options: {
 	if (from > to) throw new DailyGoalError("from must not be after to.");
 	if (to > addDailyGoalDays(from, 365)) throw new DailyGoalError("Date range must not exceed 366 days.");
 	const goalId = normalizeReadGoalId(options.goalId);
-	const state = projectionState();
+	const state = projectionState(to);
 	const activity = collectActivityEstimate();
-	return projectDailyLearningTimeSeries({ from, to, state, nowMs: nowDate.getTime(), goalId, activity });
+	const goalMinutesForDate = dailyGoalTargetForDateResolver();
+	return projectDailyLearningTimeSeries({ from, to, state, nowMs: nowDate.getTime(), goalId, activity, goalMinutesForDate });
 }
 
 export function getDailyGoalSnapshot(options: {

@@ -12,7 +12,7 @@ import type { RecommendationsByBudget, RecommendedAction } from "../contracts/ac
 import type { GoalWithReadiness } from "../contracts/goals.ts";
 import type { CompetencyDerivedState, CompetencyRecord } from "../contracts/learner.ts";
 import { addDailyGoalDays, isValidDailyGoalDateKey } from "../daily-goal.ts";
-import type { WeekSettings } from "../weekly-plan.ts";
+import type { WeekModeOverrides } from "../weekly-plan.ts";
 import { planReview, reviewTypes, type ReviewPool, type ReviewStep, type ReviewType } from "./mixed-review.ts";
 import {
 	EXPLANATION_DEPTHS,
@@ -226,6 +226,11 @@ export function createDefaultStudyModesState(nowIso = "1970-01-01T00:00:00.000Z"
 }
 
 const BUILTIN_SET = new Set<string>(BUILTIN_STUDY_MODE_IDS);
+const BUILTIN_TEMPLATE_KINDS: Readonly<Record<BuiltinStudyModeId, StudyModeTemplateKind>> = {
+	normal: "normal",
+	vacation: "vacation",
+	exam_sprint: "exam",
+};
 const TEMPLATE_KIND_SET = new Set<string>(["normal", "vacation", "exam", "custom"]);
 const DAILY_GOAL_MODE_SET = new Set<string>(["inherit", "paused", "custom"]);
 const REVIEWS_SET = new Set<string>(["normal", "intensive", "paused"]);
@@ -272,6 +277,13 @@ export function parseStudyMode(raw: unknown): { ok: true; mode: StudyMode } | { 
 	const name = obj.name.trim();
 	if (typeof obj.templateKind !== "string" || !TEMPLATE_KIND_SET.has(obj.templateKind)) {
 		return { ok: false, error: "Invalid study mode templateKind." };
+	}
+	if (Object.hasOwn(BUILTIN_TEMPLATE_KINDS, id)) {
+		if (obj.templateKind !== BUILTIN_TEMPLATE_KINDS[id as BuiltinStudyModeId]) {
+			return { ok: false, error: `Built-in mode "${id}" must keep templateKind "${BUILTIN_TEMPLATE_KINDS[id as BuiltinStudyModeId]}".` };
+		}
+	} else if (obj.templateKind === "normal") {
+		return { ok: false, error: "Custom study modes cannot use templateKind 'normal'." };
 	}
 	if (typeof obj.dailyGoalMode !== "string" || !DAILY_GOAL_MODE_SET.has(obj.dailyGoalMode)) {
 		return { ok: false, error: "Invalid dailyGoalMode." };
@@ -678,8 +690,9 @@ export function sanitizeStudyModesState(raw: unknown): StudyModesState {
 	};
 }
 
-export function scheduleMatchesDate(schedule: StudyModeSchedule, dateKey: string): boolean {
-	if (schedule.status !== "active") return false;
+export function scheduleMatchesDate(schedule: StudyModeSchedule, dateKey: string, includeEndedBeforeCutoff = false): boolean {
+	if (schedule.status === "cancelled") return false;
+	if (!includeEndedBeforeCutoff && schedule.status !== "active") return false;
 	if (schedule.endedEarlyAt && dateKey >= schedule.endedEarlyAt) return false;
 	if (schedule.excludedDates.includes(dateKey)) return false;
 	if (schedule.startDate && dateKey < schedule.startDate) return false;
@@ -696,11 +709,15 @@ const SCHEDULE_KIND_RANK: Record<StudyModeScheduleKind, number> = {
 	weekly: 1,
 };
 
-export function resolveActiveStudyMode(state: StudyModesState, today: string): ActiveStudyModeView | null {
-	if (!isValidDailyGoalDateKey(today)) return null;
+function resolveModeForDateInternal(
+	state: StudyModesState,
+	dateKey: string,
+	includeEndedBeforeCutoff: boolean,
+): ActiveStudyModeView | null {
+	if (!isValidDailyGoalDateKey(dateKey)) return null;
 	const modeById = new Map(state.modes.map((m) => [m.id, m]));
 	const matching = state.schedules
-		.filter((s) => scheduleMatchesDate(s, today) && modeById.has(s.modeId))
+		.filter((s) => scheduleMatchesDate(s, dateKey, includeEndedBeforeCutoff) && modeById.has(s.modeId))
 		.sort(
 			(a, b) =>
 				SCHEDULE_KIND_RANK[b.kind] - SCHEDULE_KIND_RANK[a.kind] ||
@@ -729,6 +746,67 @@ export function resolveActiveStudyMode(state: StudyModesState, today: string): A
 	};
 }
 
+export function resolveActiveStudyMode(state: StudyModesState, today: string): ActiveStudyModeView | null {
+	return resolveModeForDateInternal(state, today, false);
+}
+
+/** Resolves whichever mode applied on a given date (including ended schedules before their endedEarlyAt cutoff). */
+export function resolveModeForDate(state: StudyModesState, dateKey: string): ActiveStudyModeView | null {
+	return resolveModeForDateInternal(state, dateKey, true);
+}
+
+/** Returns the active scheduled/manual mode, or the customizable "normal" template settings when in Normal mode. */
+export function resolveEffectiveStudyMode(state: StudyModesState, today: string): ActiveStudyModeView | null {
+	const active = resolveActiveStudyMode(state, today);
+	if (active) return active;
+	const normalMode = state.modes.find((m) => m.id === "normal");
+	if (!normalMode) return null;
+	return {
+		mode: normalMode,
+		schedule: {
+			id: "normal",
+			modeId: normalMode.id,
+			kind: "manual",
+			excludedDates: [],
+			status: "active",
+			createdAt: state.updatedAt,
+			updatedAt: state.updatedAt,
+		},
+		effectiveDailyGoalMode: normalMode.dailyGoalMode,
+		...(normalMode.dailyGoalMinutes !== undefined ? { effectiveDailyGoalMinutes: normalMode.dailyGoalMinutes } : {}),
+		effectivePrioritySubjects: normalMode.prioritySubjects,
+	};
+}
+
+export function effectiveDailyGoalForDate(
+	state: StudyModesState,
+	normalTarget: number | null,
+	dateKey: string,
+): number | null {
+	const active = resolveModeForDate(state, dateKey) ?? resolveEffectiveStudyMode(state, dateKey);
+	return applyModeToDailyGoalTarget(normalTarget, active).effectiveTarget;
+}
+
+export function computeWeekModeOverrides(state: StudyModesState, today: string): WeekModeOverrides {
+	const pausedDays: string[] = [];
+	const dayTargets: Record<string, number | null> = {};
+	for (let i = 0; i < 7; i++) {
+		const date = addDailyGoalDays(today, i);
+		const resolved = resolveEffectiveStudyMode(state, date);
+		if (!resolved) continue;
+		if (isPauseMode(resolved.mode)) {
+			pausedDays.push(date);
+			dayTargets[date] = null;
+		} else if (resolved.effectiveDailyGoalMode === "custom" && resolved.effectiveDailyGoalMinutes !== undefined) {
+			dayTargets[date] = resolved.effectiveDailyGoalMinutes;
+		}
+	}
+	return {
+		...(pausedDays.length > 0 ? { pausedDays } : {}),
+		...(Object.keys(dayTargets).length > 0 ? { dayTargets } : {}),
+	};
+}
+
 export function isPauseMode(mode: StudyMode): boolean {
 	return mode.templateKind === "vacation" || mode.dailyGoalMode === "paused" || mode.pauseStreak;
 }
@@ -738,11 +816,24 @@ export function isDatePausedByStudyMode(state: StudyModesState, dateKey: string)
 	return Boolean(active && isPauseMode(active.mode));
 }
 
-function countEffectiveRangeDays(startDate: string, endDate: string, excludedDates: readonly string[]): number {
-	if (endDate < startDate) return 0;
-	const total = diffDays(startDate, endDate) + 1;
-	const excludedInside = excludedDates.filter((d) => d >= startDate && d <= endDate).length;
-	return Math.max(0, total - excludedInside);
+function countActualPausedDaysForSchedule(
+	state: StudyModesState,
+	schedule: StudyModeSchedule,
+	fromDate: string,
+	toDate: string,
+	includeEndedBeforeCutoff: boolean,
+): number {
+	if (toDate < fromDate) return 0;
+	const span = Math.min(366, diffDays(fromDate, toDate) + 1);
+	let count = 0;
+	for (let i = 0; i < span; i++) {
+		const dateKey = addDailyGoalDays(fromDate, i);
+		const resolved = resolveModeForDateInternal(state, dateKey, includeEndedBeforeCutoff);
+		if (resolved && resolved.schedule.id === schedule.id && isPauseMode(resolved.mode)) {
+			count++;
+		}
+	}
+	return count;
 }
 
 export function computeUpcomingPausePrep(
@@ -761,13 +852,13 @@ export function computeUpcomingPausePrep(
 			if (!mode || !isPauseMode(mode)) return false;
 			const lead = diffDays(today, s.startDate);
 			if (lead < 1 || lead > PAUSE_PREP_LEAD_DAYS) return false;
-			return countEffectiveRangeDays(s.startDate, s.endDate, s.excludedDates) >= LONG_PAUSE_MIN_DAYS;
+			return countActualPausedDaysForSchedule(state, s, s.startDate, s.endDate, false) >= LONG_PAUSE_MIN_DAYS;
 		})
 		.sort((a, b) => a.startDate!.localeCompare(b.startDate!))[0];
 
 	if (!upcoming || !upcoming.startDate || !upcoming.endDate) return null;
 	const mode = modeById.get(upcoming.modeId)!;
-	const pauseDays = countEffectiveRangeDays(upcoming.startDate, upcoming.endDate, upcoming.excludedDates);
+	const pauseDays = countActualPausedDaysForSchedule(state, upcoming, upcoming.startDate, upcoming.endDate, false);
 	const items: PausePrepItem[] = [];
 
 	for (const session of recentSessions) {
@@ -887,10 +978,10 @@ export function computePostPauseReentry(
 			endedOn = schedule.endedEarlyAt;
 			const dayBeforeEnd = addDailyGoalDays(schedule.endedEarlyAt, -1);
 			const lastPausedDay = schedule.endDate && schedule.endDate < dayBeforeEnd ? schedule.endDate : dayBeforeEnd;
-			pauseDays = countEffectiveRangeDays(schedule.startDate, lastPausedDay, schedule.excludedDates);
+			pauseDays = countActualPausedDaysForSchedule(state, schedule, schedule.startDate, lastPausedDay, true);
 		} else if (schedule.status === "active" && schedule.endDate && schedule.endDate < today) {
 			endedOn = schedule.endDate;
-			pauseDays = countEffectiveRangeDays(schedule.startDate, schedule.endDate, schedule.excludedDates);
+			pauseDays = countActualPausedDaysForSchedule(state, schedule, schedule.startDate, schedule.endDate, true);
 		}
 		if (!endedOn || pauseDays < LONG_PAUSE_MIN_DAYS) continue;
 		const daysSinceEnd = diffDays(endedOn, today);
@@ -987,6 +1078,7 @@ export function applyModeToRecommendations(
 	const priorityGoals = new Set(mode.priorityGoalIds);
 
 	const filterAndRank = (actions: RecommendedAction[]): RecommendedAction[] => {
+		if (mode.reminders === "off") return [];
 		const next: RecommendedAction[] = [];
 		for (const action of actions) {
 			const isNewTopic = action.kind === "roadmap_node" || action.kind === "start_session";
@@ -1010,7 +1102,8 @@ export function applyModeToRecommendations(
 
 			next.push(delta === 0 ? action : { ...action, priorityScore: action.priorityScore + delta });
 		}
-		return next.sort((a, b) => b.priorityScore - a.priorityScore);
+		const sorted = next.sort((a, b) => b.priorityScore - a.priorityScore);
+		return mode.reminders === "reduced" ? sorted.slice(0, 1) : sorted;
 	};
 
 	const result = {} as Record<string, RecommendedAction[]>;
@@ -1019,19 +1112,4 @@ export function applyModeToRecommendations(
 		result[key] = filterAndRank(list);
 	}
 	return result as RecommendationsByBudget;
-}
-
-export function applyModeToWeekSettings(
-	settings: WeekSettings,
-	state: StudyModesState,
-	today: string,
-): WeekSettings {
-	const extraOff = new Set(settings.daysOff);
-	for (let i = 0; i < 7; i++) {
-		const date = addDailyGoalDays(today, i);
-		if (isDatePausedByStudyMode(state, date)) {
-			extraOff.add(date);
-		}
-	}
-	return { ...settings, daysOff: [...extraOff].sort() };
 }

@@ -161,6 +161,7 @@ export function DashboardPage({
 	}, [skippedIds, budget]);
 
 	useServerEvent("learner-memory-changed", () => void refresh());
+	useServerEvent("daily-goal-changed", () => void refresh());
 	useServerEvent("goals-changed", () => void refresh());
 	useServerEvent("activity-index-changed", () => void refresh());
 	useServerEvent("chats-changed", () => void refresh());

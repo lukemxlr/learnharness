@@ -24,7 +24,14 @@ export function WeeklyPlan({ initial }: { initial: View }) {
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState("");
 	const { goals, today, learned, revision } = view;
-	const proposed = planWeek(preview ? settings : defaults(view), goals, today, preview ? target : view.target, learned);
+	const proposed = planWeek(
+		preview ? settings : defaults(view),
+		goals,
+		today,
+		preview ? target : view.target,
+		learned,
+		view.modeOverrides,
+	);
 	const units = preview ? proposed.units : view.units;
 	const byId = new Map(goals.map(goal => [goal.id, goal]));
 	const scheduled = new Map<string, number>();

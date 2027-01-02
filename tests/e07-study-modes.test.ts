@@ -203,6 +203,76 @@ describe("E07 study modes core scheduling, recurrence, exceptions, and overlays"
 		assert.ok(reentry.quickReviewSteps.length >= 1);
 		assert.ok(reentry.multiDayPlan.length >= 1);
 		assert.equal(reentry.multiDayPlan[0]!.date, "2026-12-15");
+
+		// Finding 2 (P1): corrupted built-in templateKind must be rejected by parseStudyModesState
+		const corrupted = {
+			...base,
+			modes: base.modes.map((m) => (m.id === "vacation" ? { ...m, templateKind: "normal" } : m)),
+		};
+		assert.equal(core.parseStudyModesState(corrupted).ok, false, "Built-in vacation cannot change templateKind to normal");
+
+		// Finding 3 (P1): weekly vacation (Mondays only Jan 4-10, 2027) = 1 actual paused day -> NO re-entry
+		const weeklyMonVac: import("../src/core/index.ts").StudyModesState = {
+			...base,
+			schedules: [
+				{
+					id: "sch_mon_only",
+					modeId: "vacation",
+					kind: "weekly",
+					startDate: "2027-01-04",
+					endDate: "2027-01-10",
+					weekdays: [0],
+					excludedDates: [],
+					status: "active",
+					createdAt: "2027-01-01T10:00:00.000Z",
+					updatedAt: "2027-01-01T10:00:00.000Z",
+				},
+			],
+		};
+		assert.equal(
+			core.computePostPauseReentry(weeklyMonVac, "2027-01-11", pool, [], 25),
+			null,
+			"Weekly 1-day-per-week vacation must not trigger >=3-day re-entry",
+		);
+
+		// Finding 3 (P1): Jan 4-6 Vacation completely overridden by manual Exam phase -> 0 actual paused days -> NO prep, NO re-entry
+		const overriddenVac: import("../src/core/index.ts").StudyModesState = {
+			...base,
+			schedules: [
+				{
+					id: "sch_vac_overridden",
+					modeId: "vacation",
+					kind: "range",
+					startDate: "2027-01-04",
+					endDate: "2027-01-06",
+					excludedDates: [],
+					status: "active",
+					createdAt: "2027-01-01T10:00:00.000Z",
+					updatedAt: "2027-01-01T10:00:00.000Z",
+				},
+				{
+					id: "sch_manual_override",
+					modeId: "exam_sprint",
+					kind: "manual",
+					startDate: "2027-01-04",
+					endDate: "2027-01-06",
+					excludedDates: [],
+					status: "active",
+					createdAt: "2027-01-02T10:00:00.000Z",
+					updatedAt: "2027-01-02T10:00:00.000Z",
+				},
+			],
+		};
+		assert.equal(
+			core.computeUpcomingPausePrep(overriddenVac, "2027-01-02", [], [], []),
+			null,
+			"Vacation completely overridden by Exam phase must not trigger pause prep",
+		);
+		assert.equal(
+			core.computePostPauseReentry(overriddenVac, "2027-01-07", pool, [], 25),
+			null,
+			"Vacation completely overridden by Exam phase must not trigger re-entry",
+		);
 	});
 });
 
@@ -290,7 +360,15 @@ describe("E07 server persistence, non-destructive overlays, rejection safety, an
 	});
 
 	it("validates strictly and preserves study_modes across V2 backup export and merge restore", async () => {
-		// Reject invalid inputs: punctuation-only priority subject, inverted dates, deleting built-in template
+		// Reject invalid inputs: punctuation-only priority subject, inverted dates, deleting built-in template, non-string endDate (Finding 7)
+		assert.throws(() =>
+			server.mutateStudyModes({
+				action: "activate_now",
+				modeId: "vacation",
+				endDate: 123,
+			}),
+			"Non-string endDate must be rejected instead of silently creating an indefinite activation",
+		);
 		assert.throws(() =>
 			server.mutateStudyModes({
 				action: "save_mode",
@@ -361,5 +439,178 @@ describe("E07 server persistence, non-destructive overlays, rejection safety, an
 		const afterRestore = server.getStudyModesState();
 		assert.ok(afterRestore.modes.some((m) => m.id === "custom_calm" && m.dailyGoalMinutes === 20));
 		assert.ok(afterRestore.schedules.some((s) => s.modeId === "vacation" && s.excludedDates.includes("2027-03-04")));
+	});
+
+	it("preserves normal daily goal across D04 weekly plan accept during Vacation, respects paused days in D04, projects multi-day series per date, and never locks out after 60 cancelled schedules", () => {
+		const today = core.toDateKey(new Date());
+		const tomorrow = core.addDailyGoalDays(today, 1);
+		const yesterday = core.addDailyGoalDays(today, -1);
+
+		// Finding 1 (P1) + Finding 6 (D04 paused days):
+		server.savePersonalProfile({
+			...server.getPersonalProfile(),
+			preferences: { dailyGoalMinutes: 35 },
+		});
+		const activated = server.mutateStudyModes({ action: "activate_now", modeId: "vacation" });
+		assert.equal(activated.active?.mode.id, "vacation");
+
+		const week = server.getWeek();
+		const settings = {
+			availability: [60, 60, 60, 60, 60, 60, 60],
+			daysOff: [],
+			unit: 25,
+			review: 10,
+			mock: 0,
+			deadlines: [],
+		};
+		const planned = core.planWeek(settings, week.goals, week.today, week.target, week.learned, week.modeOverrides);
+		assert.equal(planned.days[0]!.available, 0, "Active vacation day must appear as day off in D04 planWeek");
+		const status = server.changeWeek({
+			action: "accept",
+			revision: week.revision,
+			today: week.today,
+			previousTarget: week.target,
+			target: week.target,
+			settings,
+			units: planned.units,
+		});
+		assert.equal(status, 200);
+
+		server.mutateStudyModes({ action: "end_active_early", scheduleId: activated.active!.schedule.id });
+		assert.equal(
+			server.getPersonalProfile().preferences.dailyGoalMinutes,
+			35,
+			"Accepting D04 weekly plan during Vacation must NEVER overwrite normal daily goal",
+		);
+		assert.equal(server.getDailyLearningTime({ date: today }).goalMinutes, 35);
+
+		// Finding 5 (P2): multi-day series applies mode overlay per date, not today's overlay to all dates
+		server.clearPersonalProfile("all");
+		const examToday = server.mutateStudyModes({
+			action: "activate_now",
+			modeId: "exam_sprint",
+			endDate: today,
+		});
+		assert.equal(examToday.active?.mode.id, "exam_sprint");
+		const series = server.getDailyLearningTimeSeries({ from: yesterday, to: tomorrow });
+		assert.equal(series.length, 3);
+		assert.equal(series[0]!.goalMinutes, null, "Yesterday must not receive today's temporary Exam phase goal");
+		assert.equal(series[1]!.goalMinutes, 60, "Today receives active Exam phase 60 min goal");
+		assert.equal(series[2]!.goalMinutes, null, "Tomorrow (after endDate) must return null, matching single-day projection");
+		server.mutateStudyModes({ action: "end_active_early", scheduleId: examToday.active!.schedule.id });
+
+		// Finding 4 (P1): 60+ cancelled schedules must NOT permanently lock out further activations
+		for (let i = 0; i < 65; i++) {
+			const res = server.mutateStudyModes({
+				action: "schedule_mode",
+				modeId: "vacation",
+				kind: "range",
+				startDate: "2028-01-01",
+				endDate: "2028-01-03",
+				excludedDates: [],
+			});
+			const newest = res.state.schedules.at(-1)!;
+			server.mutateStudyModes({ action: "cancel_schedule", scheduleId: newest.id });
+		}
+		const afterManyCancels = server.mutateStudyModes({ action: "activate_now", modeId: "vacation" });
+		assert.equal(afterManyCancels.active?.mode.id, "vacation", "Cancelled schedules must never lock out new activations");
+	});
+
+	it("allows customizing and resetting the Normal template, enforces reminders/reviewTypes, and rejects corrupted built-in templateKind via save_mode", () => {
+		const today = core.toDateKey(new Date());
+
+		// Built-in templateKind mismatch must be rejected on save_mode too
+		assert.throws(() =>
+			server.mutateStudyModes({
+				action: "save_mode",
+				mode: {
+					id: "vacation",
+					name: "Vacation",
+					templateKind: "normal",
+					dailyGoalMode: "paused",
+					pauseStreak: true,
+					reviews: "paused",
+					newTopics: "paused",
+					reminders: "off",
+					prioritySubjects: [],
+					priorityGoalIds: [],
+					mockExams: "paused",
+				},
+			}),
+		);
+
+		// Customize Normal mode: reminders="reduced", reviewTypes=["Errors"], dailyGoalMode="custom" (45 min)
+		server.mutateStudyModes({
+			action: "save_mode",
+			mode: {
+				id: "normal",
+				name: "Normal",
+				templateKind: "normal",
+				dailyGoalMode: "custom",
+				dailyGoalMinutes: 45,
+				pauseStreak: false,
+				reviews: "normal",
+				newTopics: "normal",
+				reminders: "reduced",
+				prioritySubjects: [],
+				priorityGoalIds: [],
+				mockExams: "normal",
+				reviewTypes: ["Errors"],
+			},
+		});
+
+		const effective = core.resolveEffectiveStudyMode(server.getStudyModesState(), today);
+		assert.equal(effective?.mode.id, "normal");
+		assert.deepEqual(effective?.mode.reviewTypes, ["Errors"]);
+		assert.equal(server.getDailyLearningTime({ date: today }).goalMinutes, 45);
+		assert.equal(server.getWeek().modeOverrides?.dayTargets?.[today], 45);
+
+		const sampleRecs = {
+			"10": [],
+			"25": [
+				{
+					id: "r1",
+					kind: "blind_retest" as const,
+					title: "Retest A",
+					reason: "Due",
+					estimatedMinutes: 10,
+					priorityScore: 90,
+					launch: { type: "navigate" as const, href: "/memory" },
+				},
+				{
+					id: "r2",
+					kind: "roadmap_node" as const,
+					title: "Topic B",
+					reason: "Next",
+					estimatedMinutes: 15,
+					priorityScore: 70,
+					launch: { type: "navigate" as const, href: "/exams" },
+				},
+			],
+			"45": [],
+			"60": [],
+			"90": [],
+			unlimited: [],
+		};
+		const reducedRecs = core.applyModeToRecommendations(sampleRecs, effective);
+		assert.equal(reducedRecs["25"]?.length, 1, "reminders='reduced' should cap proactive suggestions to top 1");
+
+		// reminders="off" suppresses proactive suggestions completely
+		server.mutateStudyModes({
+			action: "save_mode",
+			mode: {
+				...effective!.mode,
+				reminders: "off",
+			},
+		});
+		const offEffective = core.resolveEffectiveStudyMode(server.getStudyModesState(), today);
+		assert.equal(core.applyModeToRecommendations(sampleRecs, offEffective)["25"]?.length, 0);
+
+		// Reset Normal restores defaults
+		server.mutateStudyModes({ action: "reset_template", modeId: "normal" });
+		const resetEffective = core.resolveEffectiveStudyMode(server.getStudyModesState(), today);
+		assert.equal(resetEffective?.mode.reminders, "normal");
+		assert.equal(resetEffective?.mode.reviewTypes, undefined);
+		assert.equal(resetEffective?.mode.dailyGoalMode, "inherit");
 	});
 });

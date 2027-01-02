@@ -4,7 +4,7 @@ import {
 	type ActivityKind, type ActivityInsightsPayload,
 } from "../core/index.ts";
 import { getActivityInsights, getOrBuildActivityIndex } from "./activity-index.ts";
-import { collectActivityEstimate, projectionState } from "./daily-goal.ts";
+import { collectActivityEstimate, dailyGoalTargetForDateResolver, projectionState } from "./daily-goal.ts";
 import { stores } from "./stores.ts";
 
 export function getProgressActivity(options: {
@@ -33,7 +33,8 @@ export function getProgressActivity(options: {
 		if (id) (k === "exam" ? exams : chats).add(id);
 		return true;
 	});
-	const times = projectDailyLearningTimeSeries({from, to, goalId, state, activity, nowMs: now.getTime()});
+	const goalMinutesForDate = dailyGoalTargetForDateResolver();
+	const times = projectDailyLearningTimeSeries({from, to, goalId, state, activity, nowMs: now.getTime(), goalMinutesForDate});
 	const subjectOf = (item: {subject?: string; goalId?: string}) =>
 		item.subject?.trim() || subjects.get(item.goalId ?? "") || "Unassigned";
 	const entriesBySubject = new Map<string, typeof state.entries>();

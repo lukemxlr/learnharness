@@ -36,7 +36,7 @@ import { eligibleProfileFields, type TutorField } from "../core/learner/tutor-co
 import { readRules } from "../store/sqlite/tutor-context.ts";
 import { readPersonalProfile } from "../store/sqlite/personal-profile.ts";
 import { readStudyModes } from "../store/sqlite/study-modes.ts";
-import { applyModeToProfileForTutor, resolveActiveStudyMode } from "../core/learner/study-modes.ts";
+import { applyModeToProfileForTutor, resolveEffectiveStudyMode } from "../core/learner/study-modes.ts";
 import { toDateKey } from "../core/activity/index-model.ts";
 import { daysUntilDate } from "../core/goals/readiness.ts";
 import { computeUserAdjustmentStats } from "../core/learner/accuracy.ts";
@@ -2163,7 +2163,7 @@ export function prepareTutorContext(chat: ChatRecord) {
 		profile: readPersonalProfile(db),
 		studyModes: readStudyModes(db),
 	}));
-	const activeMode = resolveActiveStudyMode(studyModes, toDateKey(new Date()));
+	const activeMode = resolveEffectiveStudyMode(studyModes, toDateKey(new Date()));
 	const effectiveProfile = applyModeToProfileForTutor(profile, activeMode);
 	const session = chat.learningContext?.contextExclusions ?? [];
 	const excluded = new Set([...session,...rules.excluded]);

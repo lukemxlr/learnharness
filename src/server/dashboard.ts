@@ -14,8 +14,9 @@ import { effectiveSettings, stores } from "./stores.ts";
 import { errorRecovery, resolveLearnerSettings } from "../core/learner/status.ts";
 import type { ReviewPool, ReviewTopic } from "../core/learner/mixed-review.ts";
 import { listErrorNotes } from "./error-notes.ts";
-import { applyModeToRecommendations } from "../core/learner/study-modes.ts";
-import { getActiveStudyMode, getStudyModesOverview } from "./study-modes.ts";
+import { toDateKey } from "../core/activity/index-model.ts";
+import { applyModeToRecommendations, resolveEffectiveStudyMode } from "../core/learner/study-modes.ts";
+import { getStudyModesOverview, getStudyModesState } from "./study-modes.ts";
 
 export function skippedRecommendationIds(req: Request) {
 	const raw = new URL(req.url).searchParams.get("skip") ?? "";
@@ -33,13 +34,13 @@ export function getStudyRecommendations(now: Date, skippedIds?: ReadonlySet<stri
 	const recentlyShown = recentCardSolutions(new Map(Object.entries(memory.canonicalCompetencyIds ?? {})));
 	const active = buildRecommendationSnapshot({ ...memory, goals, flashcards, skippedIds,
 		recentlyShown: id => recentlyShown(id, now.getTime()) }, budget);
-	const activeMode = getActiveStudyMode(now);
+	const effectiveMode = resolveEffectiveStudyMode(getStudyModesState(), toDateKey(now));
 	return {
 		memory,
 		goals,
 		flashcards,
 		...active,
-		recommendations: applyModeToRecommendations(active.recommendations, activeMode),
+		recommendations: applyModeToRecommendations(active.recommendations, effectiveMode),
 	};
 }
 

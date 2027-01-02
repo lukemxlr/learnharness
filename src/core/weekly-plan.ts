@@ -10,6 +10,7 @@ export type WeekSettings = {
 };
 export type WeekGoal = { id: string; title: string; examDate?: string; minutes: number };
 export type WeekUnit = { goalId: string; kind: "study" | "review" | "mock"; minutes: number; date: string | null };
+export type WeekModeOverrides = { pausedDays?: string[]; dayTargets?: Record<string, number | null> };
 
 export interface WeekView {
 	today: string;
@@ -19,13 +20,21 @@ export interface WeekView {
 	revision: string | null;
 	settings: WeekSettings | null;
 	units: WeekUnit[];
+	modeOverrides?: WeekModeOverrides;
 }
 
-export function planWeek(settings: WeekSettings, goals: WeekGoal[], today: string, target: number | null, learned: number) {
-	const first = allocateWeek(settings, goals, today, target, learned, false);
+export function planWeek(
+	settings: WeekSettings,
+	goals: WeekGoal[],
+	today: string,
+	target: number | null,
+	learned: number,
+	modeOverrides?: WeekModeOverrides,
+) {
+	const first = allocateWeek(settings, goals, today, target, learned, false, modeOverrides);
 	if (!first.plan.missing) return first.plan;
 	// The first deadline with a different shortfall decides. Keep the earliest schedule on ties.
-	const packed = allocateWeek(settings, goals, today, target, learned, true);
+	const packed = allocateWeek(settings, goals, today, target, learned, true, modeOverrides);
 	for (const [i, shortfall] of first.shortfalls.entries()) {
 		const alternative = packed.shortfalls[i]!;
 		if (shortfall !== alternative) return alternative < shortfall ? packed.plan : first.plan;
@@ -33,12 +42,24 @@ export function planWeek(settings: WeekSettings, goals: WeekGoal[], today: strin
 	return first.plan;
 }
 
-function allocateWeek(settings: WeekSettings, goals: WeekGoal[], today: string, target: number | null, learned: number, bestFit: boolean) {
+function allocateWeek(
+	settings: WeekSettings,
+	goals: WeekGoal[],
+	today: string,
+	target: number | null,
+	learned: number,
+	bestFit: boolean,
+	modeOverrides?: WeekModeOverrides,
+) {
 	const mondayIndex = (new Date(today + "T12:00:00Z").getUTCDay() + 6) % 7;
+	const pausedSet = new Set(modeOverrides?.pausedDays ?? []);
+	const dayTargets = modeOverrides?.dayTargets ?? {};
 	const days = Array.from({ length: 7 }, (_, index) => {
 		const date = addDailyGoalDays(today, index);
-		const available = settings.daysOff.includes(date) ? 0 : settings.availability[(mondayIndex + index) % 7]!;
-		const remaining = Math.max(0, Math.min(available, target ?? available) - (index ? 0 : learned));
+		const isOff = settings.daysOff.includes(date) || pausedSet.has(date);
+		const available = isOff ? 0 : settings.availability[(mondayIndex + index) % 7]!;
+		const dayTarget = Object.hasOwn(dayTargets, date) ? dayTargets[date]! : target;
+		const remaining = Math.max(0, Math.min(available, dayTarget ?? available) - (index ? 0 : learned));
 		return { date, available, remaining };
 	});
 	const budget = days.map(day => day.remaining);

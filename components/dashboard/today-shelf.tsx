@@ -101,7 +101,13 @@ export function TodayShelf({ snapshot, localDay, resumeId, suggestions, budget, 
 					</p>}
 				</>}
 				{tab === "Suggestions" && <>
-					{snapshot.reviewPool && <MixedReview key={budget} pool={snapshot.reviewPool} budget={budget}/>}
+					{snapshot.reviewPool && (() => {
+						const modeReviewTypes =
+							snapshot.studyModes?.active?.mode.reviewTypes ??
+							snapshot.studyModes?.state.modes.find((m) => m.id === "normal")?.reviewTypes;
+						const typesKey = modeReviewTypes?.join(",") ?? "";
+						return <MixedReview key={`${budget}:${typesKey}`} pool={snapshot.reviewPool} budget={budget} defaultTypes={modeReviewTypes} />;
+					})()}
 					{suggestions.map(action => (
 						<div key={action.id} className="flex flex-wrap items-center justify-between gap-3 py-4">
 							<div className="min-w-0 flex-[1_1_16rem] space-y-1">

@@ -75,12 +75,12 @@ export function ReviewHost({children}:{children:ReactNode}) {
 	</ReviewContext.Provider>;
 }
 
-export function MixedReview({pool,budget}:{pool:ReviewPool;budget:TimeBudget}) {
+export function MixedReview({pool,budget,defaultTypes}:{pool:ReviewPool;budget:TimeBudget;defaultTypes?:readonly ReviewType[]}) {
 	const host=useContext(ReviewContext);
 	const [time,setTime]=useState(String(budget));
 	const [subject,setSubject]=useState("");
 	const [goalId,setGoalId]=useState("");
-	const [types,setTypes]=useState<readonly ReviewType[]>(reviewTypes);
+	const [types,setTypes]=useState<readonly ReviewType[]>(()=>(defaultTypes?.length ? defaultTypes : reviewTypes));
 	if(!host || (!pool.topics.length&&!pool.cards.length)) return null;
 	const goals=new Map(pool.cardGoals.map(g=>[g.id,{title:g.title,subject:g.subject}]));
 	for(const t of pool.topics) if(t.goalId) goals.set(t.goalId,{title:t.goalTitle ?? t.title,subject:t.subject});
